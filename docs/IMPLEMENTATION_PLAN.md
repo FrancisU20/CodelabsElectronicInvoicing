@@ -1,0 +1,120 @@
+# Plan de implementación · CodelabsElectronicInvoicing
+
+**Base:** `docs/architecture/ARCHITECTURE_v3_4.md` · **Reglas:** `AGENTS.md`
+**Modelo de trabajo:** Codex implementa una tarea por PR → reporte en `docs/reports/` → revisión del arquitecto (Claude) → Francisco fusiona y, cuando aplica, despliega.
+
+---
+
+## 1. Principios
+
+- **Tareas del tamaño de un PR:** entre 300 y 800 líneas netas, revisables en una sesión.
+- **Primero el dominio, después la nube:** cada protocolo crítico se implementa y se prueba con fakes antes de tocar AWS.
+- **Las pruebas de §17 son la meta:** cada tarea indica qué pruebas P-xx deja escritas o habilita.
+- **Sin despliegues por Codex:** Francisco ejecuta `cdk deploy` y las pruebas de integración en `dev`.
+
+## 2. Tareas
+
+### Etapa 0 · Fundaciones
+
+| Tarea | Alcance | Criterio de terminado | Arquitectura |
+|---|---|---|---|
+| **T0.1** Repositorio y calidad | Estructura de §4 de `AGENTS.md`; `pyproject.toml` con `uv`; `ruff`, `mypy --strict`, `pytest`, `hypothesis`; pre-commit; workflow de CI (lint, tipos y pruebas unitarias en cada PR) | CI en verde con una prueba trivial; `uv run` reproduce todo localmente | — |
+| **T0.2** Núcleo de dominio | `domain/`: clave de acceso de 49 dígitos con módulo 11; fecha civil por zona IANA (`America/Guayaquil`, `Pacific/Galapagos`); hash canónico de payload; `admissionKey`; `UUIDv5` de filas; codificación `SEQ#` de 20 dígitos; estados fiscales y de entrega como enums con sus transiciones permitidas | Pruebas con `hypothesis`: clave siempre de 49 dígitos con verificador válido; padding ordenable (9→10, 99→100); medianoche en Galápagos; transiciones inválidas rechazadas | §2.2, §4.1, §5, §6.1 |
+| **T0.3** Puertos y fakes | `ports/` (`ObjectStore`, `StateStore`, `Queue`, `ControlParams`, `SriClient`, `EmailSender`, `XmlSigner`, `Clock`, `FaultInjector`) y sus fakes con semántica real: `If-None-Match`, transacciones todo-o-nada, condiciones, lectura fuerte | Pruebas de contrato que **cada fake y cada adaptador futuro** deben pasar (`tests/contracts/`) | §3, §7 |
+| **T0.4** Infraestructura base (CDK) | Stacks: `FoundationStack` (tabla `invoicing` con PITR y GSIs, buckets con versionado, Object Lock y Bucket Keys según §7.5, parámetro SSM de control de correo); `EvidenceStack` (buckets de destino); `CiOidcStack` (roles OIDC por cuenta con trust exacto); runbook de creación de las cuatro cuentas | `cdk synth` sin errores; pruebas de aserciones CDK (políticas, Object Lock, PITR, trust OIDC con `sub` exacto); runbook en `docs/runbooks/accounts.md` | §1.1, §1.2, §7.5, §12 |
+| **T0.5** Spike del firmante XAdES | Comparar una librería Python y `xades4j` (Java) firmando una factura XML de ejemplo; verificador independiente; script local `tools/spike_sign_and_send.py` que Francisco ejecuta con **su** certificado contra `celcer` | Informe comparativo en el reporte; XML firmado que valida contra el XSD; **evidencia de Francisco**: `RECIBIDA` y `AUTORIZADO` en pruebas. El certificado nunca entra al repositorio. | §2.2, ADR 011 |
+| **T0.6** Simuladores | `simulators/sri`: recepción y autorización SOAP con escenarios configurables (`RECIBIDA`, `DEVUELTA` por código, código 70, timeout, respuesta perdida, sin coincidencias, latencia). `simulators/email`: aceptación, 5xx tras aceptación, eventos tardíos, quejas fuera de orden | Ambos simuladores usables desde las pruebas y desplegables en `dev`; escenarios documentados | §1.1, §5.1, §10 |
+
+**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco despliega `dev` y `evidence`.
+
+### Etapa 2 · Factura individual de punta a punta
+
+La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código; ver §15 de la arquitectura.
+
+| Tarea | Alcance | Pruebas que deja escritas | Arquitectura |
+|---|---|---|---|
+| **T2.1** Admisión en cuatro pasos | Caso de uso y handler `POST …/invoices`: anchor, reserva exclusiva, colisión, decisión `COMMITTED`/`SUPERSEDED`, activación idempotente, lectura autocorrectiva, replay `202` con `Idempotent-Replay` | P-02 (a)(b)(c) con fakes; P-09 para documentos | §4.1, §6.2 |
+| **T2.2** Activador, outbox y reconciliador de admisiones | `admission-activator`, `outbox-publisher` (solo `INTENT#`), estados de intención hasta `DONE`, abandono condicional | P-03 (DLQ y expiración) con fakes | §3, §7.1 |
+| **T2.3** Turno de serie y adjudicación | `COUNTER` con `inFlightSeq`/`turnVersion`, `ORDER_HOLD`, `GAP_DECISION_REQUIRED`, `gap-resolutions` (`WAIT`, `SKIP_AND_CONTINUE`), `claim/` | P-14 (a)(c)(d) | §7.2 |
+| **T2.4** Generador XML y `signer` | XML de factura 2.1.0, validación XSD, función `signer` con vínculo documento–emisor–ambiente, cotejo de certificado, ABAC | P-07 (parte de certificados) | §2, §9 |
+| **T2.5** Despacho SOAP | Cliente de recepción, limitador (slots + tasa), `SUBMITTING`, attempts request/result, R1 con `attemptId` nuevo, `RECONCILING` | P-04; P-14 (b)(e) | §5.1, §7.3, §8 |
+| **T2.6** Autorización | `authorization-poller`, `authorized/`, escalamiento | P-04 (parte de autorización) | §4, §5.1 |
+| **T2.7** Feed | Escritura transaccional con `lastSeq`, lectura `BETWEEN`, cursor firmado, `410`, snapshot | P-11 completa | §6.1 |
+| **T2.8** Entrega y correo | RIDE PDF, `delivered/`, diario `deliveries/`, `GuardedEmailSender`, SES, circuit breaker, `email-events-ingress` con barrera, generaciones de ingreso | P-12 (a)(c)(d); P-13 | §10 |
+| **T2.9** Seguridad M2M | Cognito, bloqueo de cliente (`T0`), URLs de descarga sin caché, matriz de aislamiento | P-10; P-07 completa | §9 |
+| **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK; integración en `dev` (Francisco) | §3, §8, §11 |
+
+### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
+
+| Etapa | Tareas previstas |
+|---|---|
+| **3 · Seis familias** | Adaptadores XML por tipo; correcciones, reentregas y anulaciones con clave de negocio; P-05 (sin restauración), P-06, P-09 completa |
+| **4 · Masivo** | Lotes en línea y por manifiesto, `batch-importer` con checkpoint, contadores transaccionales; P-02 en lotes, P-08, P-15 |
+| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-05, P-12 (b), ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
+
+## 3. Flujo por tarea
+
+1. Francisco abre la tarea en Codex con el **prompt de arranque** (§5).
+2. Codex implementa en su rama, ejecuta lint, tipos y pruebas, y escribe el reporte.
+3. Francisco me envía el **reporte + el diff** (o el enlace del PR si el repositorio está en GitHub y me da acceso).
+4. Reviso contra la arquitectura y los invariantes de `AGENTS.md` y devuelvo un dictamen: **Aprobado**, **Cambios menores** o **Cambios requeridos**, con la lista exacta de correcciones.
+5. Si hay cambios, Francisco le pasa a Codex mi dictamen con el **prompt de corrección** (§5).
+6. Con el dictamen "Aprobado", Francisco fusiona y, si aplica, despliega y ejecuta las pruebas de integración.
+
+## 4. Plantilla de reporte (`docs/reports/T<x>.<n>.md`)
+
+```markdown
+# T<x>.<n> · <título>
+
+## Resumen
+<qué se implementó, en 3–5 líneas>
+
+## Archivos
+| Archivo | Cambio |
+|---|---|
+
+## Invariantes de AGENTS.md tocados
+| # | Cómo se garantiza | Prueba que lo demuestra |
+|---|---|---|
+
+## Pruebas
+- Nuevas: <lista>
+- Pruebas P-xx de §17 cubiertas: <total / parcial / ninguna>
+- Salida de: ruff check, ruff format --check, mypy src, pytest -m "not integration"
+  <pegar salida resumida>
+
+## Desviaciones de la arquitectura
+<ninguna | sección, qué y por qué>
+
+## Preguntas para el arquitecto
+<lista o "ninguna">
+
+## Pendiente para Francisco
+<despliegues, pruebas de integración, datos o credenciales necesarias>
+```
+
+## 5. Prompts
+
+**Arranque de una tarea:**
+
+```
+Lee AGENTS.md, docs/IMPLEMENTATION_PLAN.md y las secciones de
+docs/architecture/ARCHITECTURE_v3_4.md citadas por la tarea T<x>.<n>.
+Implementa únicamente la tarea T<x>.<n> según su alcance y criterio de terminado.
+Respeta los invariantes de AGENTS.md §5 y cita la sección de arquitectura en el
+código donde los implementes. Escribe primero las pruebas del criterio de
+terminado. Al final ejecuta lint, tipos y pruebas, y crea
+docs/reports/T<x>.<n>.md con la plantilla del plan. Si encuentras una ambigüedad
+en la arquitectura, no la resuelvas: regístrala en "Preguntas para el arquitecto"
+y aplica la opción más conservadora.
+```
+
+**Corrección tras mi revisión:**
+
+```
+Aplica las correcciones del dictamen adjunto de la revisión de T<x>.<n>, una por
+una y en el orden indicado. No hagas cambios fuera de ese alcance. Actualiza
+docs/reports/T<x>.<n>.md con una sección "Correcciones de la revisión" que
+indique, para cada punto del dictamen, qué cambiaste y qué prueba lo demuestra.
+Vuelve a ejecutar lint, tipos y pruebas y pega la salida.
+```

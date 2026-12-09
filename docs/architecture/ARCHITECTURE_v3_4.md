@@ -1,0 +1,880 @@
+# CodelabsElectronicInvoicing
+## Arquitectura de una API SaaS de comprobantes electrónicos del SRI (Ecuador) sobre AWS
+
+**CodeLabs · Versión 3.4 (diseño cerrado para implementar el piloto) · 9 de diciembre de 2026**
+
+> **Objetivo:** segura, escalable y barata; 100 % serverless en AWS; sin costo fijo de cómputo.
+> **Convención:** documento en español; identificadores técnicos (endpoints, tablas, atributos, colas, funciones y código) en inglés.
+> **Estado documental:** diseño cerrado. **Estado de pruebas:** todas las pruebas de §17 están propuestas; **ninguna se ha ejecutado**.
+> **Marcas:** `[PUB]` tarifa pública regional · `[COT]` cotización comercial pendiente · `[MED]` consumo o valor que se mide en el piloto.
+
+---
+
+## 0. Resumen de cambios
+
+### 0.1 Decisiones vigentes de v1 a v3.1
+
+- **Plataforma:** Lambda arm64, Parameter Store `SecureString`, SQS fair queues y SES como plan A con Brevo como plan B.
+- **Cuentas:** cuatro cuentas en AWS Organizations: administración (sin cargas), `dev`, `prod` y `evidence`.
+- **Certificados reales:** solo en `prod`. La certificación ante el SRI se hace desde `prod` con el ambiente fiscal `CERTIFICATION`.
+- **Numeración:**
+  - el ERP es el dueño;
+  - adjudicación condicional en `claim/`;
+  - evidencia por revisión e intento fuera de PITR;
+  - conflictos detectados después del `202` reportados como resultado asíncrono.
+- **Firma:** función `signer` separada, con ABAC y cotejo del certificado en cada firma.
+- **Procesamiento:**
+  - outbox con intenciones hasta `DONE`;
+  - `SUBMITTING` con fencing;
+  - limitador SOAP por llamadas simultáneas y por llamadas por segundo;
+  - contadores de lote transaccionales.
+- **Feed:** `lastSeq` y `SK = SEQ#<20 dígitos>`.
+- **Seguridad:** token de 4 h y bloqueo de API en ≤ 60 s.
+- **Correo:** desde la emisión, con ámbitos de supresión separados por dirección, emisor y cuenta.
+- **Archivo:** XML y PDF entregado con hash en S3 Standard, replicados a `evidence`.
+
+### 0.2 Cierres documentales que se conservan sin cambios
+
+H-01, H-03, H-16, H-20, H-24 y H-27 (verificación de la v3.1).
+
+### 0.3 Cambios de v3.1 a v3.2
+
+Los 11 hallazgos parciales: **H-02, H-05, H-07, H-08, H-09, H-10, H-12, H-13, H-14, H-25 y H-31**.
+
+### 0.4 Cambios de v3.2 a v3.3
+
+Tres bloqueos de la verificación de la v3.2 y la corrección del presupuesto:
+
+1. **Reserva exclusiva por propietario** (H-02, H-05), con activación explícita de la admisión y de la reserva y recuperación del caso `COMMITTED + PENDING`.
+2. **Generaciones de ingreso** (H-13) que separan los eventos persistidos de los aplicados en los cortes del correo.
+3. **Turno de serie** conservado hasta el resultado de la recepción (H-09).
+4. **Presupuesto** (H-25): subtotal de 1 millón corregido a USD 537,65 y marcas `[PUB]`, `[MED]` y `[COT]` separadas.
+
+Se incorpora además el pulido opcional. La tabla de cierre está en **§18**.
+
+### 0.5 Cambios de v3.3 a v3.4
+
+Tres intercalaciones de la verificación de la v3.3:
+
+1. **Cambio legítimo de propietario tras un abandono** durante la recuperación (§7.4, paso 3).
+2. **Barrera de supresión** antes del PUT en el ingreso normal (§10.4).
+3. **Intento nuevo tras R1** con el turno retenido (§7.2).
+
+Más el etiquetado de `F` en §13.3. Tabla de cierre en **§18.0**.
+
+---
+
+## 1. Decisión
+
+API REST asíncrona en AWS con **API Gateway HTTP API, Lambda arm64, DynamoDB on-demand, SQS Standard con fair queues, S3 y SES**, con Brevo como respaldo. Un repositorio, dominio modular, despliegue con AWS CDK.
+
+El contrato separa tres hechos independientes:
+
+1. **Solicitud aceptada:** existe la decisión de admisión `COMMITTED` en S3 (§4.1). Es la **única frontera de confirmación**.
+2. **Comprobante autorizado:** respuesta oficial del SRI.
+3. **Entrega al receptor:** correo o entrega física registrada por el ERP.
+
+**Se conserva del diseño original:**
+- Outbox en la transacción local de PowerBuilder.
+- `202` solo después de la custodia durable.
+- Un único dueño por serie.
+- Bytes firmados guardados antes de SOAP.
+- Estado fiscal separado del estado de entrega.
+- Un mismo motor para emisión individual y masiva.
+
+### 1.1 Cuentas y ambientes fiscales
+
+| Cuenta | Función | Cargas de trabajo |
+|---|---|---|
+| Administración | Organizations, SCP, IAM Identity Center, facturación | Ninguna |
+| `dev` | Desarrollo y pruebas automatizadas | Aplicación completa con simulador del SRI y de correo |
+| `prod` | Clientes y certificación ante el SRI | Aplicación completa, dos ambientes fiscales |
+| `evidence` | Réplica de evidencias, admisiones, entregas y supresiones | Solo buckets de destino y sus claves |
+
+| Aspecto | `dev` | `prod` · `CERTIFICATION` | `prod` · `PRODUCTION` |
+|---|---|---|---|
+| Destino SOAP | Simulador | `celcer.sri.gob.ec` (ambiente 1) | `cel.sri.gob.ec` (ambiente 2) |
+| Certificados | Sintéticos | Reales del emisor | Reales del emisor |
+| Colas, roles, destinos, series | Propios | Propios del ambiente fiscal | Propios del ambiente fiscal |
+| Correo | `SimulatedEmailSender`; allowlist exacta para envíos reales | Allowlist del emisor | SES (plan A) y Brevo (plan B) |
+| Webhooks de correo | Endpoint y secreto propios | Propios | Propios |
+
+**Reglas:**
+- Ningún certificado real entra a `dev`.
+- `fiscalEnvironment`, `issuerId` y `activationGeneration` se fijan al admitir.
+- Al promover un emisor se incrementa `activationGeneration`. El trabajo de la generación anterior solo se procesa en `CERTIFICATION` o se cancela.
+- El `signer` verifica el ambiente en el XML y en la clave de acceso. Cada despachador SOAP tiene su destino fijo.
+- La promoción a `PRODUCTION` exige doble aprobación.
+
+### 1.2 Despliegue
+
+- CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada ambiente fiscal de `prod` es un conjunto de recursos propio.
+- **GitHub Actions con OIDC:**
+  - roles por cuenta;
+  - trust de `prod` con `aud = sts.amazonaws.com` y `sub` exacto del entorno protegido `production`;
+  - acciones fijadas por SHA y promoción por digest;
+  - `PassRole`, CloudFormation y bootstrap CDK acotados;
+  - cuenta y región verificadas en `synth` y `deploy`.
+- Prueba negativa en CI: `dev` no tiene permisos en `prod` ni en `evidence`.
+- Acceso humano con IAM Identity Center y MFA.
+
+---
+
+## 2. Requisitos del esquema ecuatoriano
+
+La ficha técnica del SRI es la **2.34 (julio de 2026)**. La **transmisión inmediata** rige desde el 1 de enero de 2026 y se mide desde la generación hasta el primer intento y hasta la recepción efectiva.
+[Catálogo oficial y XSD](https://www.sri.gob.ec/nl-BE/facturacion-electronica) · [Transmisión inmediata](https://www.sri.gob.ec/detalle-noticias?idnoticia=1240&marquesina=1)
+
+| Código | Comprobante | XSD publicados | Qué valida el módulo |
+|---|---|---|---|
+| 01 | Factura | 1.0.0, 1.1.0, 2.0.0, 2.1.0 | Adquirente, detalle, descuentos, bases, impuestos, totales, pagos y campos sectoriales. Transporte: código auxiliar por ítem y placa en `infoFactura` (anexo 25). |
+| 03 | Liquidación de compra | 1.0.0, 1.1.0 | Vendedor, detalle, causal y valores. Bloqueada en `PRODUCTION` hasta el criterio de §10.3. |
+| 04 | Nota de crédito | 1.0.0, 1.1.0 | Documento afectado, motivo, valor y tributos. |
+| 05 | Nota de débito | 1.0.0 | Documento afectado, motivos, valores e impuestos. |
+| 06 | Guía de remisión | 1.0.0, 1.1.0 | Transportista, placa, fechas, partida, destinatarios y bienes. |
+| 07 | Retención | 1.0.0, 2.0.0 | Sujeto retenido, período, sustentos, bases, códigos, porcentajes y valores (versión ATS). |
+
+- Contrato JSON discriminado por `documentType`, con decimal exacto.
+- El servidor selecciona el perfil XSD según fecha, régimen y emisor. Un perfil se habilita solo con casos autorizados en `CERTIFICATION`.
+
+### 2.1 Matriz de cumplimiento
+
+| Obligación | Reflejo en el producto | Evidencia para liberar |
+|---|---|---|
+| Registro del proveedor | Establecimiento y actividad exclusivos según NAC-DGERCGC26-00000027 | RUC actualizado y constancia |
+| Identificación del proveedor | Campo `RUC Proveedor` en información adicional y en el RIDE (anexo 26) | XML y RIDE de los seis tipos |
+| Habilitación y firma | Ambiente, establecimientos, puntos, certificado vigente, titular y facultad | Firma aceptada en `CERTIFICATION` |
+| Transmisión inmediata | Firma y envío en cuanto hay trabajo; contrapresión antes de aceptar carga no despachable | Marcas de admisión, firma, intentos y recepción |
+| Notificación y archivo | Matriz de §10.3; conservación de 7 años; exportación | XML, PDF entregado con hash, eventos de entrega, restauración probada |
+| Corrección y anulación | Original, causa, revisiones y respuesta oficial | Expediente conciliado |
+
+Fuentes: [RO suplemento 335](https://www.registroficial.gob.ec/quinto-suplemento-no-335/) · [Registro de proveedores](https://www.sri.gob.ec/detalle-noticias?idnoticia=1318&marquesina=1) · [Resolución 233](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/32be159b-8d66-47ad-86da-4d674321da7a/NAC-DGERCGC18-00000233.pdf) · [FAQ SRI](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/cef82829-f261-4374-a45c-96adb2c3ace8/Preguntas%2Bfrecuentes%2Bfacturaci%EF%BF%BDn%2Belectr%EF%BF%BDnica.pdf#page=6)
+
+### 2.2 Clave de acceso, fecha, firma y servicios
+
+- **Clave de 49 dígitos:** fecha ddmmaaaa (8), tipo (2), RUC (13), ambiente (1), establecimiento (3), punto (3), secuencial (9), código numérico (8), tipo de emisión (1) y verificador módulo 11 (1).
+- **Fecha civil** según la zona IANA del establecimiento (`America/Guayaquil` o `Pacific/Galapagos`).
+- Componentes de la clave persistidos antes del primer envío.
+- **Firma XAdES-BES 1.3.2 enveloped**, con verificación de los bytes finales.
+
+| Ambiente SRI | Recepción | Autorización |
+|---|---|---|
+| 1 · Pruebas | [WSDL](https://celcer.sri.gob.ec/comprobantes-electronicos-ws/RecepcionComprobantesOffline?wsdl) | [WSDL](https://celcer.sri.gob.ec/comprobantes-electronicos-ws/AutorizacionComprobantesOffline?wsdl) |
+| 2 · Producción | [WSDL](https://cel.sri.gob.ec/comprobantes-electronicos-ws/RecepcionComprobantesOffline?wsdl) | [WSDL](https://cel.sri.gob.ec/comprobantes-electronicos-ws/AutorizacionComprobantesOffline?wsdl) |
+
+- `validarComprobante` y `autorizacionComprobante`. Los lotes se despachan como envíos SOAP individuales.
+- **Código 70 y rechazos corregibles:** según la ficha vigente; las causales de retransmisión están en §5.1.
+- **Anulaciones:** expediente, sin anulación automática.
+[Ficha 2.34](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf) · [Resolución 14](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar?id=137046a6-787c-47fb-a2d7-176595d292dc&nombre=NAC-DGERCGC25-00000014.pdf) · [Reforma 17](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar?id=e98fc8a6-299e-4ea9-8de7-2f6c70dbb4f5&nombre=NAC-DGERCGC25-00000017.pdf)
+
+---
+
+## 3. Componentes
+
+| Componente | Responsabilidad | Permisos clave |
+|---|---|---|
+| `api` | JWT, bloqueo de cliente, autorización cliente ↔ emisor, validación, **admisión en cuatro pasos (§4.1)**, activación, consultas, emisión de URLs de descarga | `admissions/`: crear anchor y decisión `COMMITTED` (solo `If-None-Match`); transacciones de admisión; sin certificados |
+| `admission-activator` | Activa admisiones con decisión `COMMITTED` sin activar (reintento de la `api`, lecturas que se autocorrigen, restauración) | Lectura de `admissions/`; transacción de activación |
+| `outbox-publisher` | Publica **solo ítems `INTENT#`** en estado `PENDING` | Colas e intenciones |
+| `issue-interactive` / `issue-bulk` | Despacho serializado por serie, adjudicación, XML, XSD, `signer`, SOAP de recepción | Sin claves privadas |
+| `signer` | Vínculo documento–emisor–ambiente, cotejo del certificado, firma | Única con acceso a certificados |
+| `authorization-poller` | `autorizacionComprobante` | Sin certificados |
+| `batch-importer` | Filas del manifiesto o del anchor; **solo lotes activados** | Lectura de `manifests/` y `admissions/` |
+| `delivery-worker` | RIDE, `GuardedEmailSender`, **diario de entregas en S3 (§10.5)** | Envío SES/Brevo; escritura en `deliveries/` |
+| `email-events-ingress` | Eventos SES y webhook Brevo; verificación del ambiente; custodia en S3 antes del acuse | Sin permiso de envío; escritura en `email-events/` y `suppressions/` |
+| `reconciler` | Intenciones vencidas, documentos y entregas inciertos, decisiones `ABANDONED`, huecos de serie | Lectura y escritura de estado; decisión `ABANDONED` en `admissions/` |
+| `restore-orchestrator` | Procedimiento de §7.4 con compuertas manuales | Solo durante una restauración |
+
+**Control de correo fuera de la tabla:** parámetro SSM `/invoicing/<env>/email/control` (§10.4). Sobrevive a PITR porque no está en DynamoDB.
+
+```mermaid
+flowchart TD
+    ERP["ERP + outbox y diario de numeración"] --> CONN["Conector (HTTPS saliente)"]
+    CONN --> API["HTTP API + api"]
+    CONN -. "manifiesto" .-> S3UP["S3 staging/"]
+    API --> ANCH["S3 admissions/ anchor"]
+    API --> PEND["DynamoDB: ADMISSION_PENDING + reservas"]
+    API --> DEC["S3 admissions/ decisión COMMITTED"]
+    DEC --> ACT["Activación: HEADER ACCEPTED + INTENT + feed"]
+    ACTV["admission-activator"] --> ACT
+    ACT --> PUB["Streams → outbox-publisher (solo INTENT)"]
+    REC["reconciler"] --> DEC
+    PUB --> QI["SQS issue-interactive / issue-bulk"]
+    QI --> WRK["issue-interactive / issue-bulk"]
+    WRK --> CLAIM["S3 claim/"]
+    WRK --> SIG["signer"]
+    WRK --> LIM["Limitador SOAP"]
+    WRK --> SRIR["SRI recepción"]
+    WRK --> EVID["S3 signed/ y attempts/"]
+    PUB --> QA["SQS authorization"] --> AUTH["authorization-poller"] --> SRIA["SRI autorización"]
+    PUB --> QD["SQS delivery"] --> MAIL["delivery-worker"]
+    MAIL --> DLV["S3 deliveries/"]
+    CTRL["SSM email/control"] --> MAIL
+    MAIL --> SES["Plan A: SES"]
+    MAIL -. "envíos nuevos, fallo clasificado" .-> BREVO["Plan B: Brevo"]
+    SES --> ING["email-events-ingress"]
+    BREVO --> ING
+    ING --> SUP["S3 email-events/ y suppressions/"]
+    ANCH --> REPL["Réplica a evidence"]
+    DEC --> REPL
+    EVID --> REPL
+    DLV --> REPL
+    SUP --> REPL
+```
+
+---
+
+## 4. Recorrido de una venta
+
+1. **ERP.**
+   - PowerBuilder confirma en una transacción local la venta, la pareja `(fiscalSeries, sequential) ↔ externalId` y el pendiente.
+   - El conector publica **en orden de secuencial por serie** y conserva el pendiente hasta recibir `202`.
+2. **Admisión** en cuatro pasos (§4.1). El `202` se responde cuando existe la decisión `COMMITTED`.
+3. **Emisión:**
+   - La intención de emisión nace en la activación. Antes de ella no existe trabajo procesable.
+   - El worker toma el documento con versión y `fenceToken`.
+   - **Toma del turno de la serie** (§7.2): adjudicación en `claim/`, XML, XSD y `signer`.
+   - `signed/`, `attempts/<id>.request.json` y `SUBMITTING`.
+   - Slot y token del limitador, y `validarComprobante`, **siempre con el turno retenido**.
+   - `attempts/<id>.result.json` y liberación condicional del turno según el resultado de la recepción.
+4. **Autorización.**
+   - Primera consulta a 3–5 s.
+   - Un timeout, una consulta sin coincidencias o un código 70 → `RECONCILING`.
+   - La retransmisión solo ocurre por las causales de §5.1. **El tiempo transcurrido no es una causal.**
+5. **Entrega** según la matriz única de §10.3, con diario en S3 (§10.5).
+6. **Cierre.** El conector lee el feed (§6.1).
+
+### 4.1 Admisión con frontera única de confirmación (H-02)
+
+Se aplica a todo POST mutante: documentos, lotes en línea, lotes por manifiesto, correcciones, reentregas y anulaciones.
+
+| Paso | Escritura | Condición | Qué observa el ERP | Si el proceso se detiene aquí |
+|---|---|---|---|---|
+| 0 | `admissionKey = sha256(env, issuerId, clientId, operation, Idempotency-Key)`. Se resuelve la precedencia (§6.2). Se genera el ID candidato (ULID). | — | Nada | Nada persistido |
+| 1 | **Anchor** `admissions/<env>/<issuerId>/<admissionKey>/anchor.json` con ID, operación, clave de negocio, hash canónico y payload (o `manifests/` + `VersionId`) | `If-None-Match: *` | Nada | El reintento lee el anchor y **reutiliza el ID** |
+| 2 | **Transacción de reserva exclusiva:** `ADMISSION#<admissionKey>` (`state = PENDING`, ID); reserva de la clave de negocio (`EXT#`/`BATCHREF#`/…) con `state = RESERVED`, **`ownerAdmissionKey`, `resourceId` y `payloadHash`**; `HEADER` con `fiscalStatus = ADMISSION_PENDING` | Reserva **inexistente**, o existente con `ownerAdmissionKey = admissionKey` **y** `resourceId = ID` (reanudación del mismo propietario). Nunca basta con "mismo hash". | `GET` → `404 ADMISSION_NOT_CONFIRMED` | **Sin trabajo procesable:** no hay `INTENT#` ni evento de feed. Si la condición falla, se aplica la **resolución de colisión** (abajo). |
+| 3 | **Decisión** `admissions/<…>/<admissionKey>/decision.json` = `{outcome: COMMITTED, id, hash, at}`. Antes de escribirla, la `api` relee la reserva con lectura fuerte y exige `ownerAdmissionKey = admissionKey` y `state = RESERVED`. | `If-None-Match: *` | `POST` → `202`. `GET` → `ACCEPTED` (lectura autocorrectiva) | Admisión **confirmada**. Si falta la activación, la completa el `admission-activator`. |
+| 4 | **Transacción de activación (idempotente):** `ADMISSION#.state` `PENDING → ACTIVE`; reserva `RESERVED → ACTIVE`; `HEADER` → `ACCEPTED`; `IDEM#`; `INTENT#` procesable; evento de feed | `ADMISSION#.state = PENDING` **y** `resourceId = ID`; reserva con `ownerAdmissionKey = admissionKey` y `resourceId = ID`. Si `ADMISSION#` ya está `ACTIVE`, no se hace nada. | Estado normal y evento en el feed | Se activa una sola vez: las dos condiciones impiden la doble activación y la activación de un propietario ajeno |
+
+**Resolución de colisión en el paso 2 (H-02, H-05).** Si la transacción falla porque la reserva pertenece a otro `admissionKey`, la `api` relee al ganador con lectura fuerte y aplica la precedencia de §6.2:
+
+| Ganador | Mismo `payloadHash` | Distinto `payloadHash` |
+|---|---|---|
+| `RESERVED` | `409 ADMISSION_IN_PROGRESS` con `Retry-After` | `409 BUSINESS_KEY_CONFLICT` |
+| `ACTIVE` | Replay: `202` con el **ID del ganador** e `Idempotent-Replay: true` | `409 BUSINESS_KEY_CONFLICT` |
+
+- El perdedor escribe `decision.json = {outcome: SUPERSEDED, winnerId}` con `If-None-Match: *`. **Un anchor perdedor nunca puede confirmar**: sin reserva propia, el paso 3 está prohibido.
+- Un reintento con la clave del perdedor lee `SUPERSEDED` y responde según el estado actual del ganador (tabla anterior).
+- Si el perdedor cae antes de escribir `SUPERSEDED`, su anchor queda sin decisión y sin efecto. Un reintento repite la colisión. Si no hay reintento, el anchor expira por ciclo de vida: se crea con el tag `confirmed=false`, que caduca a los 35 días, y el tag pasa a `confirmed=true` al escribir `COMMITTED`.
+- En un lote, la exclusividad de `BATCHREF#` garantiza un solo `batchId` y, por tanto, una sola familia de IDs de fila.
+
+**Reglas:**
+- **Frontera única:** solo una decisión `COMMITTED` en S3 convierte una solicitud en aceptada. Antes no hay `202`, ni intención, ni evento, ni firma, ni SOAP.
+- **Abandono:** el `reconciler` escribe `decision.json = {outcome: ABANDONED}` con `If-None-Match: *` en las admisiones `PENDING` con más de 15 min. **Solo si gana esa escritura**, libera la reserva con un borrado condicionado a `ownerAdmissionKey = admissionKey` y `state = RESERVED`. Como la `api` y el `reconciler` compiten por la misma clave `decision.json`, solo un resultado puede existir. Si la `api` pierde la carrera, responde `409 ADMISSION_ABANDONED` y el cliente reenvía con una nueva `Idempotency-Key`.
+- **Lectura autocorrectiva:** si un `GET` encuentra `ADMISSION_PENDING`, consulta `decision.json` (lectura fuerte en S3). Con `COMMITTED`, responde `ACCEPTED` e invoca la activación idempotente. Sin decisión, responde `404 ADMISSION_NOT_CONFIRMED`.
+- **Respuesta HTTP perdida después del paso 3:** el reintento con la misma `Idempotency-Key` encuentra el anchor y la decisión `COMMITTED`. Responde `202` con el mismo ID y `Location` y la cabecera `Idempotent-Replay: true` (§6.2), y asegura la activación.
+- **Lote en línea:** las filas viajan en el anchor y tienen `documentId = UUIDv5(batchId, position)`. El `batch-importer` solo procesa lotes con la intención `IMPORT` creada en la activación.
+- **Lote por manifiesto:**
+  - la copia inmutable en `manifests/` se hace antes del paso 1 y el anchor guarda su `VersionId`;
+  - **el manifiesto se conserva mientras el anchor esté en su ventana de recuperación** (§7.5) y tiene Object Lock por ese plazo;
+  - un manifiesto sin anchor se elimina a las 24 h, y uno en `staging/` sin copia a `manifests/` nunca fue admitido.
+- **Fuente de recuperación:** `admissions/` (anchor + decisión), replicada a `evidence`. Con ella se reconstruye la admisión con el mismo ID en cualquier punto posterior al paso 3 (§7.4).
+
+---
+
+## 5. Modelo de estados
+
+| Estado | Significado | ¿Público? |
+|---|---|---|
+| `ADMISSION_PENDING` | Reservado; sin decisión | No (`404 ADMISSION_NOT_CONFIRMED`) |
+| `ACCEPTED` | Decisión `COMMITTED` (activado o en activación) | Sí |
+| `ORDER_HOLD` | Espera turno en la serie (§7.2) | Sí |
+| `GAP_DECISION_REQUIRED` | La espera venció y el emisor debe resolver el hueco (§7.2) | Sí |
+| `NUMBER_CLAIMED` | Número adjudicado | Sí |
+| `CONFLICT` | Terminal. Número de otro documento (`SEQUENTIAL_ALREADY_CLAIMED`) u orden inválido (`DATE_ORDER_VIOLATION`) | Sí |
+| `SIGNED` | Revisión firmada archivada | Sí |
+| `SUBMITTING` | Intento registrado antes de SOAP | Sí |
+| `SRI_RECEIVED` | `RECIBIDA` | Sí |
+| `RETURNED` | `DEVUELTA` clasificada | Sí |
+| `RECONCILING` | Timeout, código 70, intento abierto o consulta sin coincidencias | Sí |
+| `AUTH_PENDING` | Recibida, sin resultado de autorización | Sí |
+| `AUTHORIZED` / `NOT_AUTHORIZED` | Resultado oficial | Sí |
+
+### 5.1 Tiempos, escalamiento y retransmisión (H-08)
+
+| Parámetro | Valor inicial | Uso |
+|---|---|---|
+| `soapConnectTimeout` / `soapReadTimeout` | 3 s / 20 s | — |
+| `leaseDuration` | 90 s | ≥ 2 × (connect + read) + persistencia + 30 s |
+| Timeout de la Lambda | 60 s | < lease |
+| `reconcileAlertAfter` | 60 min `[MED]` | **Solo alerta y escalamiento**, nunca autoriza retransmitir |
+| `reconcileEscalateAfter` | 24 h desde `RECIBIDA` o desde el intento | Expediente y gestión con el SRI |
+
+**Causales de retransmisión** (mismos bytes, misma clave):
+
+| Causal | Verificable por | Estado |
+|---|---|---|
+| R1 · El intento demuestra un fallo **antes de enviar bytes** (DNS, conexión o TLS no establecida). La retransmisión usa un `attemptId` nuevo (§7.2). | CodeLabs, con `attempts/` | Vigente |
+| R2 · `DEVUELTA` con un código que, según la ficha vigente, indica que el comprobante no quedó registrado y admite reenvío | CodeLabs con asesor tributario: lista cerrada de códigos de la ficha 2.34 | **Pendiente** (§15). Hasta cerrarla, R2 no se aplica automáticamente. |
+| R3 · Confirmación del SRI por canal oficial de que la clave no está registrada | Operación de CodeLabs, con constancia | Manual |
+
+Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmisión, **ninguna cantidad de consultas sin coincidencias acredita un rechazo**. Nunca se genera nueva clave ni nuevo secuencial para resolver una incertidumbre.
+
+**Entrega:** ledger `deliveryRequestId + deliveryAttemptId` con estados monótonos: `PENDING`, `SENT`, `UNCERTAIN`, `DELIVERED`, `DEFERRED`, `DEFERRED_QUOTA`, `BOUNCED`, `COMPLAINED`, `POSSIBLE_DUPLICATE`, `PHYSICAL_DELIVERY`, `SUPPRESSED`.
+
+---
+
+## 6. Contrato REST
+
+| Operación | Clave de negocio (permanente) |
+|---|---|
+| `POST /v1/issuers/{issuerId}/invoices` (y `purchase-settlements`, `credit-notes`, `debit-notes`, `waybills`, `withholding-certificates`) | `externalId` |
+| `POST /v1/issuers/{issuerId}/batches` (en línea o con `uploadId`) | `batchExternalId` |
+| `POST /v1/issuers/{issuerId}/batch-uploads` | — (no admite; solo entrega la URL de carga) |
+| `POST /v1/documents/{id}/corrections` | `correctionId` |
+| `POST /v1/documents/{id}/deliveries` | `deliveryRequestId` |
+| `POST /v1/documents/{id}/cancellation-requests` | `cancellationRef` |
+| `GET /v1/documents/{documentId}`, `/batches/{batchId}`, `/items` | — |
+| `GET /v1/issuers/{issuerId}/changes?cursor=` y `/snapshot` | — |
+| `POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions` | `gapResolutionId` (§7.2) |
+| `POST /v1/documents/{id}/download-urls` (`variant = signed \| authorized \| ride`) | — (§9) |
+
+### 6.1 Feed de cambios (H-31)
+
+- Cabecera `PK = FEED#<env>#<issuerId>`, `SK = HEAD`, con `lastSeq` numérico.
+- Evento: `SK = SEQ#` + decimal de **20 dígitos con ceros a la izquierda**, con los atributos `seq` (numérico) y `eventId`.
+- **Escritura:** se lee `lastSeq = n` con lectura fuerte y, en un solo `TransactWriteItems`:
+  - `HEAD` con `lastSeq = n+1`, condicionado a `lastSeq = n`;
+  - `Put` de `SEQ#pad(n+1)` con `attribute_not_exists(SK)`;
+  - el cambio de estado.
+- Los eventos solo se crean en la **activación** y en transiciones posteriores, nunca en `ADMISSION_PENDING`.
+- **Lectura:** `Query` con `ConsistentRead=true` y `SK BETWEEN SEQ#pad(cursor+1) AND SEQ#99999999999999999999`, paginando con `LastEvaluatedKey`. Nunca se salta un hueco.
+- **Cursor:** opaco y firmado con HMAC (ambiente, emisor, generación del feed y última secuencia **entregada**). Retención de 30 días; fuera de cobertura → `410 Gone` y resync. Tras un PITR, nueva generación del feed.
+
+### 6.2 Idempotencia, precedencia y códigos (H-05)
+
+**Precedencia al recibir un POST:**
+
+1. **Clave de transporte (`admissionKey`)** con anchor existente:
+   - mismo hash → se sigue su decisión: `COMMITTED` → replay del recurso original; sin decisión → se continúa desde el paso pendiente; `ABANDONED` → `409 ADMISSION_ABANDONED`;
+   - otro hash → `409 IDEMPOTENCY_KEY_REUSED`.
+2. **Clave de negocio** existente (aunque la clave de transporte sea nueva):
+   - `ACTIVE` y mismo hash → **replay del recurso original**, sin crear anchor;
+   - `RESERVED` y mismo hash → `409 ADMISSION_IN_PROGRESS` con `Retry-After`;
+   - otro hash → `409 BUSINESS_KEY_CONFLICT`.
+3. Sin coincidencias → admisión nueva (§4.1).
+
+**La precedencia se impone también al escribir.** La lectura del paso 0 es solo una optimización. La garantía la da la condición exclusiva del paso 2 (`ownerAdmissionKey`): dos solicitudes simultáneas con distinta `Idempotency-Key` y la misma clave de negocio producen **un solo propietario y un solo ID**, y la perdedora recibe la respuesta de la tabla de colisión de §4.1.
+
+**Código unificado del replay:** se devuelve **siempre `202 Accepted`** con el mismo ID, la misma `Location`, el estado actual en el cuerpo y la cabecera `Idempotent-Replay: true`. Esto aplica dentro y fuera del TTL de 30 días y con clave de transporte nueva o repetida. Repetir la misma operación devuelve el mismo recurso.
+
+**Reconstrucción tras PITR** de `CORRREF#`, `DELIVREF#`, `CANCELREF#`, `BATCHREF#` y `EXT#`: las posteriores al punto restaurado salen de las decisiones `COMMITTED` de `admissions/`, porque el anchor contiene la operación y la clave de negocio. Las anteriores están en la tabla restaurada.
+
+**Otros códigos síncronos:** `400` forma, `422` negocio, `429` con `Retry-After`, `503` admisión no disponible. Los conflictos detectados después del `202` son estados con `errorCode`, nunca códigos HTTP tardíos.
+
+---
+
+## 7. Datos e integridad fiscal
+
+### 7.1 DynamoDB (tabla única `invoicing`)
+
+| Entidad | `PK` | `SK` |
+|---|---|---|
+| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`) |
+| Cliente | `CLIENT#<clientId>` | `PROFILE` (`disabledAt`, `tokensValidAfter`, `tokenProfile`) |
+| Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
+| Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |
+| Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `turnVersion`, `lastDispatchedDate`, `openGap`); `EXCEPTION#<seq>` |
+| Documento | `DOC#<documentId>` | `HEADER`, `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
+| Claves de negocio | `ISSUER#<issuerId>#<env>` o `DOC#<documentId>` | `EXT#`, `BATCHREF#`, `CORRREF#`, `DELIVREF#`, `CANCELREF#` (`state`: `RESERVED` \| `ACTIVE`; `ownerAdmissionKey`, `resourceId`, `payloadHash`; sin TTL) |
+| Idempotencia | `IDEM#…` | `REQUEST` (TTL 30 días) |
+| Feed | `FEED#<env>#<issuerId>` | `HEAD` / `SEQ#<20 dígitos>` |
+| Lote | `BATCH#<batchId>` | `HEADER`, `ITEM#<position>`, `COUNTER#<shard>#<state>` |
+| Entrega | `DOC#<documentId>` | `DELIVERY#<deliveryRequestId>#<deliveryAttemptId>` |
+| Supresión | `SUPPRESSION#<recipientHmac>` | `SCOPE#GLOBAL` \| `SCOPE#ISSUER#<issuerId>` (`state`: `PENDING_BARRIER` \| `ACTIVE`, `eventId`) |
+| Salud de correo | `EMAIL_HEALTH#<env>` | `ACCOUNT#<provider>`, `ISSUER#<issuerId>`, `CREDITS#BREVO` |
+| Limitador SOAP | `SOAP_LIMIT#<env>#<operation>` | `SHARD#<k>` |
+
+**Intenciones y efectos (H-07):**
+- Estados `PENDING → CLAIMED → PUBLISHED → DONE`, con `dueAt` en `GSI_DUE` hasta `DONE`.
+- **Efectos locales** (transiciones en DynamoDB): `DONE` se escribe en la misma transacción que el efecto, condicionado a la versión de la intención. Garantiza una transición local única.
+- **Efectos externos** (SOAP, correo): `DONE` solo certifica que **el resultado del intento quedó registrado**, y puede ser incierto. La aceptación por el SRI o el proveedor la decide la evidencia externa: `attempts/` para SOAP y `deliveries/` + `email-events/` para correo. Los intentos inciertos los concilia el `reconciler` con su propia política (§5.1 y §10.1).
+- Un mensaje en DLQ o expirado deja la intención en `PUBLISHED` con `dueAt` vencido. El `reconciler` la republica con el mismo `intentId` y el efecto se deduplica por `intentId`, revisión y evidencia.
+
+**Contadores de lote:** transición de fila condicionada a `rowState` y `ADD` de contadores en la misma transacción (cerrado en la v3.1).
+
+### 7.2 Numeración y orden por serie (H-09)
+
+**Piloto:** el emisor **conserva su punto de emisión actual** y PowerBuilder sigue siendo el **único numerador**.
+
+**Despacho serializado por serie con turno único (H-09):**
+- `SERIES#…/COUNTER` guarda `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `turnVersion` y `lastDispatchedDate`.
+- **Tomar el turno:** actualización condicional con `inFlightSeq` vacío, `nextToDispatch = seq` y `turnVersion = v`. Se escriben `inFlightSeq = seq`, el `attemptId` y `turnVersion = v+1`. Un documento con un número mayor espera en `ORDER_HOLD`.
+- **El dueño conserva el turno** desde la adjudicación, pasando por firma, `SUBMITTING`, **espera del slot y del token del limitador** y llamada a `validarComprobante`, **hasta registrar el resultado de la recepción**. Mientras tanto, ningún otro número de la serie puede tomar el turno: el 1043 produce cero llamadas mientras el 1042 lo conserve.
+- **Liberar y avanzar**, con transición condicional a `turnVersion` y `inFlightAttemptId`:
+
+| Resultado de la recepción | Efecto sobre la serie |
+|---|---|
+| `RECIBIDA` | `nextToDispatch = seq + 1`, `lastDispatchedDate = max(actual, fecha)`, turno liberado |
+| `DEVUELTA` clasificada | Igual que `RECIBIDA`: el número quedó usado y la corrección sigue su propio flujo |
+| Fallo previo al envío de bytes (R1) | El intento se **cierra** con su `result.json` (`PRE_SEND_FAILURE`). El turno y el secuencial se conservan, y la siguiente llamada recibe un **`attemptId` nuevo** mediante una actualización de `COUNTER` condicionada a `turnVersion` y a `inFlightAttemptId = <intento cerrado>`. Cada llamada tiene su propio par `request.json`/`result.json`. |
+| Timeout o respuesta perdida tras un posible envío | **El turno se conserva** con la serie en `RECONCILING`. Se resuelve por consulta de la clave (§5.1) o por la excepción auditada `RELEASE_TURN`, con doble aprobación y constancia. |
+
+- **La serie avanza una sola vez**, al registrar el resultado habilitante (`RECIBIDA` o `DEVUELTA`) del **intento vigente**. La condición `inFlightAttemptId = attemptId` impide que el resultado de un intento cerrado mueva la serie.
+- La autorización fiscal posterior sigue en paralelo y no retiene el turno.
+- `fechaEmision` menor que `lastDispatchedDate` → `CONFLICT DATE_ORDER_VIOLATION`.
+
+**Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
+- La serie pasa a `openGap = 1042` y el 1043 a `GAP_DECISION_REQUIRED`, con un evento en el feed.
+- **Decide el emisor**, a través de su ERP: `POST …/series/{seriesId}/gap-resolutions` con una de estas resoluciones:
+
+| Resolución | Efecto |
+|---|---|
+| `WAIT` | El 1042 existe y se enviará. La serie sigue esperando, con alerta creciente. |
+| `SKIP_AND_CONTINUE` | El 1042 no se emitirá (anulado en el ERP). Se registra el hueco con causa y se despacha el 1043. |
+| `TRANSMIT_OUT_OF_ORDER` | **Deshabilitada en el piloto** hasta disponer de política escrita del emisor y criterio del asesor tributario. Diseño previsto: crea `SERIES#…/EXCEPTION#<seq>` con `gapResolutionId` idempotente, que permite despachar **una sola vez** ese número menor que `nextToDispatch`. La excepción tiene precedencia sobre la regla de turno y exime de `DATE_ORDER_VIOLATION` solo a ese número, sin reducir `nextToDispatch` ni `lastDispatchedDate`. |
+
+- Con `SKIP_AND_CONTINUE`, `nextToDispatch` salta el número con un registro del hueco y su causa.
+- El conector puede responder automáticamente porque conoce su outbox: si el 1042 existe y está pendiente → `WAIT`; si el ERP lo anuló → `SKIP_AND_CONTINUE`.
+- **Política por defecto del emisor (`gapPolicy`):** `WAIT_FOR_ERP`. La tabla la configura el emisor por escrito, con criterio del asesor tributario.
+
+**Tensión explícita:** con `WAIT`, el orden se preserva pero la transmisión inmediata del 1043 se demora. Con `SKIP_AND_CONTINUE` o `TRANSMIT_OUT_OF_ORDER`, se preserva la transmisión inmediata pero aparece un hueco o un desorden. **Ninguna política preserva ambas cosas si el 1042 no llega**; la decisión es del emisor y la registra el sistema.
+
+**Costo operativo de serializar:** como el turno se conserva hasta el resultado de la recepción (incluida la espera del limitador), el throughput por serie queda limitado a ≈ 1 documento por cada ciclo de firma + recepción (≈ 0,5 doc/s a 2 s, ≈ 1.800 doc/h `[MED]`). Un lote de 10.000 en la misma serie de la caja tardaría ≈ 5,5 h y la caja quedaría en la cola de esa serie.
+- **Opción para el emisor que necesite independencia:** habilitar un **segundo punto de emisión** para el masivo. Implica un trámite ante el SRI y configurar la serie en el ERP; no tiene costo AWS adicional.
+
+**Adjudicación en S3:** `claim/<env>/<ruc>/<estab>/<point>/<docType>/<sequential>` con `If-None-Match: *`. Si ya pertenece a otro documento → `CONFLICT SEQUENTIAL_ALREADY_CLAIMED`. La política del bucket prohíbe borrar o expirar.
+
+### 7.3 Evidencia por revisión e intento
+
+- `signed/…/<accessKey>/rev-<n>.xml.gz`, con hash y `VersionId`.
+- `attempts/…/<attemptId>.request.json` y `.result.json`, inmutables.
+- Versionado, Object Lock (gobernanza), fuera de PITR y réplica a `evidence`.
+
+### 7.4 Restauración de DynamoDB
+
+1. **Congelar:**
+   - `/invoicing/<env>/email/control` = `PAUSED_RESTORE` (SSM, fuera de la tabla), esperando el TTL de caché de los workers (10 s);
+   - series congeladas, publicadores detenidos, nueva generación de workers;
+   - `email-events-ingress` en la generación `g` con `S3_ONLY` (§10.4; las barreras de la tabla antigua se reconcilian como supresiones durante el replay de `C1`): guarda eventos y supresiones en S3 y no escribe en ninguna tabla;
+   - el ERP congela sus asignadores o acuerda un corte.
+2. **Restaurar** en una tabla nueva y revalidar índices, TTL, Streams, IAM y PITR. Nueva generación del feed.
+3. **Admisiones (H-02).** Cada `decision.json = COMMITTED` posterior al punto restaurado menos 5 min se procesa así, sin esperar un nuevo POST o GET del ERP:
+   - **Recrear lo ausente** desde el anchor, con el mismo ID y propietario: `ADMISSION#` (`PENDING`), reserva (`RESERVED`, `ownerAdmissionKey`, `resourceId`) y `HEADER` (`ADMISSION_PENDING`).
+   - **Activar** si `ADMISSION#` está en `PENDING`, **tanto si ya existía en la tabla restaurada como si se acaba de recrear**. Este es el caso `COMMITTED + PENDING`: PITR a un instante entre los pasos 2 y 3.
+   - **Omitir** si `ADMISSION#` ya está en `ACTIVE`.
+   - **Comparar siempre** el propietario y el ID de la reserva con el anchor.
+   - **Discrepancia de propietario:** la tabla restaurada muestra la reserva de A y S3 acredita el `COMMITTED` de B para la misma clave de negocio. Antes de bloquear, se lee la `decision.json` de A (lectura fuerte en S3):
+
+| Decisión de A | Acción |
+|---|---|
+| `ABANDONED` o `SUPERSEDED` | Se registra `ADMISSION#A.state` con esa decisión. Se libera **solo** la reserva de A, con un borrado condicionado a `ownerAdmissionKey = A` y `state = RESERVED`. Se recrea la reserva de B con su `ownerAdmissionKey` y su ID original, y se **activa B**, sin un nuevo POST ni GET del ERP. |
+| `COMMITTED` (dos commits incompatibles) | Se mantiene el bloqueo, con incidencia y conciliación manual |
+| Sin decisión, o evidencia incompleta | Se mantiene el bloqueo, con incidencia y conciliación manual |
+
+   - Las decisiones `COMMITTED` se procesan en orden cronológico (`at`), de modo que el abandono de A siempre se evalúa antes de activar a B.
+   - Los lotes se reimportan desde el anchor o desde `manifests/` con IDs de fila determinísticos.
+   - Los anchors sin decisión no se recrean: el cliente reintenta y continúa desde el paso 2.
+4. **Claves de negocio:** salen de los mismos anchors (§6.2).
+5. **Identidad fiscal:** desde `claim/`, `signed/` y `attempts/`, contrastada con el diario del ERP y con consultas al SRI. Se recalculan `nextToDispatch` y `lastDispatchedDate`.
+6. **Entregas (H-07):** desde `deliveries/` (§10.5):
+   - toda solicitud sin estado terminal recibe una intención `PENDING`, **también para comprobantes fiscalmente finales**;
+   - un intento sin `result.json` y sin evento del proveedor queda `UNCERTAIN`.
+7. **Supresiones y reapertura del correo (H-13):** §10.4.
+8. **Reabrir** solo las series conciliadas. Si la réplica en `evidence` no acredita el último envío, la serie queda bloqueada.
+
+### 7.5 S3
+
+| Prefijo | Contenido | Retención | Réplica |
+|---|---|---|---|
+| `staging/` | Cargas sin copiar | 7 días | No |
+| `manifests/` | Manifiestos inmutables | **El mayor entre** cierre del lote + 90 días y la retención de su anchor; 24 h sin anchor | Sí |
+| `admissions/` | Anchor (con payload) y `decision.json` | 90 días tras el estado final (≥ ventana PITR de 35 días) | Sí |
+| `claim/`, `signed/`, `attempts/`, `authorized/`, `delivered/` | Evidencia fiscal | 7 años | Sí |
+| `deliveries/` | Solicitudes e intentos de entrega | 7 años | Sí |
+| `email-events/` | Eventos de entrega, rebote, queja y rechazo (no `send` ni `open`) | 90 días | Sí |
+| `suppressions/gen-<g>/<yyyy>/<mm>/<dd>/<hh>/<eventId>.json` | Ledger de supresiones por generación de ingreso | Hasta su levantamiento | Sí |
+| `raw-sensitive/` | Respuestas crudas con PII | Corta | No |
+
+- Todo en S3 Standard.
+- Bucket Keys activado en los buckets de evidencia y **desactivado** en el de certificados.
+
+---
+
+## 8. Escalabilidad y control de carga
+
+- **Carriles:** `issue-interactive` e `issue-bulk` con concurrencia reservada. **Dentro de una serie manda el despacho serializado (§7.2)**; los carriles sirven entre series y entre emisores.
+- **Fair queues** con `MessageGroupId = issuerId`.
+- **Limitador SOAP:** llamadas simultáneas **y** llamadas por segundo, por ambiente, operación y emisor, con reserva para caja y shards (cerrado en la v3.1). Valores iniciales en `CERTIFICATION`: 2–4 slots y 2 llamadas/s `[MED]`.
+- **Circuit breaker** por ambiente y contrapresión.
+- **Referencia de capacidad** (no es cuota del SRI): 10.000 documentos en 10 min ≈ 67–100 slots y 33–50 llamadas/s, **repartidos en varias series**. En una sola serie aplica el límite de §7.2.
+- **Firmante:** caché acotada; presupuesto STS (600/s) y SSM (40/s); ensayo con caché fría.
+- **Visibilidad SQS** ≥ 6 × timeout + batching; `ReportBatchItemFailures`.
+- Procesos largos con checkpoint, por debajo de 900 s.
+
+---
+
+## 9. Seguridad
+
+- **M2M:** Cognito con client credentials; token de 4 h por defecto y de 24 h solo en integraciones evaluadas; scopes por ruta.
+- **Bloqueo de cliente (H-14):** el instante de referencia es **`T0` = escritura de `disabledAt`**.
+
+| Operación | Regla | Límite medido desde `T0` |
+|---|---|---|
+| Llamadas generales a la API | Caché de ≤ 30 s, lectura fuerte al refrescar, fail-closed | ≤ 60 s |
+| **Solicitud nueva de URL de descarga** (`POST …/download-urls`) | **Sin caché**: lectura fuerte de `CLIENT#/PROFILE` en cada emisión | Denegada desde `T0` + latencia de lectura (segundos) |
+| URL emitida antes de `T0` | Vence a los 5 min del **instante de la verificación de autorización** (`authCheckedAt`). La firma se genera con `expiresIn = 300 s − (ahora − authCheckedAt)`, de modo que el tiempo de generación no alarga el plazo. | ≤ 5 min |
+| Descarga ya iniciada con una URL válida | S3 valida la firma al iniciar la petición; una transferencia en curso puede terminar | Empieza antes de `T0` + 5 min |
+| Firma nueva | El worker verifica el bloqueo antes de iniciar | ≤ 60 s |
+
+  Con esta regla no puede emitirse una segunda URL a los 29 s del bloqueo, porque la emisión no usa caché. El acceso por URL termina como máximo **5 min después de `T0`**.
+- **Firma:**
+  - `signer` con `sts:TagSession` exclusivo y vínculo documento–emisor–ambiente desde la tabla;
+  - cotejo de `activeCertificateVersion`, `activeCertificateFingerprint` y `certificateStatus` en cada firma (lectura fuerte), incluso con la caché caliente;
+  - ABAC por ARN de parámetro y prefijo S3, `kms:Decrypt` condicionado a `PARAMETER_ARN` y `aws:s3:arn`;
+  - Bucket Keys desactivado en certificados;
+  - función dedicada para los emisores que la requieran.
+- **Aislamiento multiempresa:** matriz de pruebas en CI.
+- **Datos personales:**
+  - logs por esquema;
+  - colas y DLQ solo con referencias;
+  - destinatarios en `deliveries/` cifrados con KMS y buscables por HMAC;
+  - revisión LOPDP pendiente (§15).
+- **Red:** Lambdas sin VPC y sin NAT.
+
+---
+
+## 10. Correo transaccional
+
+Interfaz `EmailSender` con `SesEmailSender`, `BrevoEmailSender` y `SimulatedEmailSender`, detrás de `GuardedEmailSender` (control de `dev` antes de instanciar cualquier adaptador; cerrado en la v3.1). Un solo proveedor por intento.
+
+### 10.1 Intento, proveedor y suspensión
+
+1. **Intento:** se registra en `deliveries/` antes del envío (§10.5) y lleva el tag `deliveryAttemptId`. Un 5xx, timeout o respuesta perdida → `UNCERTAIN`. **Política de duplicados:** tras el plazo calibrado con el p99,9 de los eventos `[MED]`, se permite **un** reenvío marcado `POSSIBLE_DUPLICATE`, nunca más.
+2. **Proveedor de los envíos nuevos:** circuit breaker por causa. Desvía a Brevo solo los envíos nuevos y sanos ante fallo técnico, cuota de SES agotada o `FORCE_BREVO`.
+3. **Ámbitos de suspensión** (cerrado en la v3.1):
+   - **dirección:** rebote permanente o queja;
+   - **emisor:** tasa en ventana ≥ 200 envíos, rebotes > 2 % o quejas > 0,05 % `[MED]`; sin conmutación;
+   - **cuenta:** reputación (sin conmutación de los emisores implicados) o fallo técnico (con conmutación).
+
+### 10.2 Dimensionamiento de Brevo y cuota (H-12)
+
+**Créditos requeridos para la contingencia:**
+
+`créditos ≥ pico diario de documentos × destinatarios por documento × avisos por documento × días de autonomía + segundos avisos por corrección + pruebas de humo`
+
+- **Avisos por documento:** 2 en el modelo conservador (firmado y autorizado), porque la entrega empieza en la emisión. Baja a ≈ 1 cuando la autorización ya existe al despachar `[MED]`.
+- **Ejemplo de control:** 1.000 documentos al día × 1 destinatario × 2 avisos × 3 días = **6.000 créditos + pruebas**. El tramo de 5.000/mes no cubre este caso; se necesita el tramo siguiente `[COT]`.
+- **Brevo como proveedor principal todo el mes** (SES sin aprobar): `créditos ≥ documentos del mes × destinatarios × avisos + reenvíos + pruebas`. Por ejemplo, 10.000 documentos × 2 = **20.000 créditos/mes** `[COT]`.
+
+**Cuando se agota el saldo:**
+- **La admisión fiscal nunca se limita por la cuota de correo.** La transmisión al SRI no depende del correo.
+- Saldo `CREDITS#BREVO` actualizado con cada envío y conciliado a diario con el proveedor. Alarmas al 50 %, 20 % y 5 %.
+- Con saldo cero, o sin proveedor disponible:
+  - las entregas pasan a `DEFERRED_QUOTA`;
+  - el feed emite `DELIVERY_DEFERRED`, para que el ERP imprima o entregue el RIDE si el receptor lo necesita;
+  - al recargar, se envían en orden de antigüedad.
+- **Volumen de correo que admite el plan activo:** `saldo ÷ (destinatarios × avisos)` documentos. La API lo expone en `GET /v1/issuers/{issuerId}/delivery-capacity` para que el emisor planifique los cierres.
+
+### 10.3 Matriz única de entrega por caso (H-10)
+
+Esta matriz es la referencia única para §4, §15, §16 y §18.
+
+| Caso | Regla provisional del piloto | `PRODUCTION` | Responsable | Evidencia pendiente |
+|---|---|---|---|---|
+| Factura, notas, retención y guía con correo del receptor | Entrega desde la emisión; aviso autorizado si cambia | **Habilitado** | — | — |
+| Sin correo del receptor | RIDE para entrega física por el ERP, con registro `PHYSICAL_DELIVERY` | **Habilitado** | — | — |
+| **Consumidor final** (sin identificación) | Igual que sin correo; correo si el comprador lo proporciona | **Habilitado** | Asesor tributario | Criterio escrito que confirme la regla |
+| **Solicitud de impreso** por el receptor | El ERP imprime el RIDE archivado en `delivered/` o lo descarga; sin flujo especial | **Habilitado** | Asesor tributario | Criterio escrito |
+| **Liquidación de compra** | Entrega desde la emisión en `CERTIFICATION` | **Bloqueado** | Asesor tributario | Criterio escrito de entrega y firma del vendedor |
+
+### 10.4 Supresiones, pausa y reapertura tras restauración (H-13)
+
+- **Control que sobrevive a la tabla:** el parámetro SSM `/invoicing/<env>/email/control` contiene:
+  - `mode`: `OPEN` \| `PAUSED_RESTORE` \| `FORCE_BREVO`;
+  - un indicador de habilitación por proveedor (`ses`, `brevo`);
+  - **`ingressGeneration`** y su modo (`S3_ONLY` \| `S3_THEN_TABLE`).
+
+  Cada función lo lee con caché de 10 s y **falla cerrado** si no puede leerlo.
+- **Generaciones de ingreso (H-13):**
+  - Cada invocación de `email-events-ingress` fija su generación `g` al empezar.
+  - Escribe cada evento en `suppressions/gen-<g>/<yyyy>/<mm>/<dd>/<hh>/<eventId>.json` (`If-None-Match: *`, replicado). El evento queda **persistido**.
+  - Un evento está **aplicado** cuando el ítem `SUPPRESSION#` de la tabla destino contiene su `eventId`.
+  - Los cortes se definen por **generación sellada y conjunto aplicado**, nunca por el máximo de un ULID.
+- **Ingreso en modo normal (`S3_THEN_TABLE`) con barrera previa (H-13).** Para todo evento que genera supresión, en este orden:
+
+| Paso | Escritura | Si se interrumpe aquí |
+|---|---|---|
+| 1 | **Barrera** en la tabla: `SUPPRESSION#<recipientHmac>/SCOPE#…` con `state = PENDING_BARRIER` y `eventId`, **antes del PUT** | Sin PUT ni acuse; el proveedor reintenta. El destinatario ya está bloqueado. |
+| 2 | PUT `suppressions/gen-<g>/…/<eventId>.json` (persistido) | Barrera vigente; sin acuse |
+| 3 | `PENDING_BARRIER → ACTIVE` (aplicado), condicionado a `eventId` | Barrera vigente; sin acuse |
+| 4 | Acuse al proveedor | — |
+
+  - **Los workers tratan `PENDING_BARRIER` exactamente como una supresión, para ambos proveedores.** Así, ningún evento puede quedar persistido sin efecto en la tabla.
+  - Si falla el paso 1, no hay PUT ni acuse, y el proveedor reintenta.
+  - El `reconciler` concilia las barreras de más de 2 min: con objeto en S3 → paso 3; sin objeto → la barrera se mantiene hasta que el proveedor reenvíe el evento, y a las 24 h pasa a revisión manual. **Mientras no se concilie, el destinatario sigue bloqueado.** Alarma `SUPPRESSION_BARRIER_STALE`.
+  - Los eventos que no generan supresión (entrega, aplazamiento) no llevan barrera.
+  - La generación sellada `g` en `S3_ONLY` no tiene tabla destino: se sigue cubriendo con el replay de `C1`.
+- **Procedimiento de reapertura tras PITR:**
+  1. `mode = PAUSED_RESTORE`; ingreso en la generación `g` con `S3_ONLY` (persiste y acusa; no aplica en ninguna tabla).
+  2. **Sellado de `g`:** el control pasa a la generación `g+1` con `S3_THEN_TABLE` contra la tabla nueva. Las invocaciones nuevas usan `g+1`.
+  3. **Drenaje de `g`:** se espera el timeout máximo de `email-events-ingress` (30 s) + 60 s de margen. Ninguna invocación de `g` puede seguir viva pasado ese plazo, porque Lambda la termina al vencer su timeout.
+  4. **Corte `C1`:** se enumera **todo** el prefijo `suppressions/gen-<g>/` (y las generaciones anteriores pendientes) y cada objeto se aplica por `eventId` en la tabla nueva, sin descartar identificadores menores. `C1` queda acreditado cuando el número de objetos enumerados coincide con el número de `eventId` aplicados.
+  5. **Corte `C2`:** se enumera el prefijo `suppressions/gen-<g+1>/` y se verifica que **todo objeto persistido esté aplicado**. Si falta alguno, se aplica y se repite. `C2` queda acreditado con cero pendientes en una pasada.
+  6. **Listas de los proveedores:** se importan y fusionan la lista de supresión de SES y los contactos bloqueados de Brevo, con cambios desde el punto restaurado menos 1 h.
+  7. **Intentos inciertos:** se concilia cada intento `UNCERTAIN` o `SENT` posterior al punto restaurado con `email-events/`.
+- **Condición común para cualquier proveedor:** `C1` y `C2` acreditados. Cubren las supresiones de **ambos orígenes** (SES y Brevo), porque las dos fluyen por el mismo ledger.
+- **Condición propia de cada proveedor:**
+  - **SES:** paso 6 para SES completo y paso 7 sin pendientes de SES.
+  - **Brevo:** paso 6 para Brevo completo y paso 7 sin pendientes de Brevo.
+  - Cada uno se habilita por separado en el parámetro SSM.
+- **Cobertura de las dos ventanas detectadas:**
+  - **PUT antiguo retenido tras la conmutación:** cae en `gen-<g>`, queda dentro del drenaje y se aplica en `C1`, sea cual sea su ULID.
+  - **Fallo entre S3 y la tabla en `g+1`, antes o después de declarar `C2`:** la barrera del paso 1 ya existe en la tabla nueva **antes del PUT**, de modo que el destinatario está bloqueado aunque el proveedor se habilite antes del siguiente barrido. `C2` sigue verificando cero objetos persistidos sin aplicar.
+- **Comprobación final:** cada envío consulta la supresión con lectura fuerte justo antes de llamar al proveedor, y trata `ACTIVE` y `PENDING_BARRIER` como bloqueo.
+- **Riesgo residual aceptado:** una queja que el proveedor genera mientras un envío ya está en curso.
+
+### 10.5 Diario de entregas fuera de PITR (H-07)
+
+| Objeto | Momento | Contenido |
+|---|---|---|
+| `deliveries/<env>/<documentId>/<deliveryRequestId>/request.json` | Al crear la solicitud (inicial `initial-rev<n>` o reentrega con su `deliveryRequestId`), `If-None-Match: *` | `deliveryRequestId`, `intentId`, revisión, destinatario cifrado + HMAC, origen (sistema o cliente) |
+| `…/<deliveryAttemptId>.attempt.json` | **Antes** de llamar al proveedor | `deliveryAttemptId`, `intentId`, proveedor, revisión, hora |
+| `…/<deliveryAttemptId>.result.json` | Después de la respuesta | `MessageId` o error; `UNCERTAIN` si no hubo respuesta |
+
+- **Recuperación:** toda solicitud sin estado terminal se reconstruye y se reprograma, incluidas las de comprobantes `AUTHORIZED`.
+- Un intento sin `result.json` se concilia por el tag `deliveryAttemptId` en `email-events/` y en el proveedor. Si no se resuelve, queda `UNCERTAIN` con la política de duplicados de §10.1.
+
+### 10.6 Reglas generales
+
+- Eventos y webhooks por ambiente, con rechazo de cualquier evento de otro ambiente (cerrado en la v3.1).
+- Dominio: `From` verificado, `Reply-To` del emisor, DKIM por proveedor, un DMARC y MAIL FROM propio.
+- Alarmas antes de los umbrales de SES (rebotes 5 %/10 %, quejas 0,1 %/0,5 %).
+- Acceso a producción de SES solo en `prod`; mientras tanto, `FORCE_BREVO`.
+
+---
+
+## 11. Observabilidad
+
+- Correlación por `requestId`, `admissionKey`, `documentId`, `intentId`, `attemptId`, `deliveryRequestId` y `deliveryAttemptId`.
+- EMF en grupos de log Standard; sin dimensiones por documento ni por dirección.
+- **Alarmas:**
+  - `ADMISSION_PENDING` > 5 min;
+  - decisión `COMMITTED` sin activar > 2 min;
+  - intenciones vencidas y DLQ;
+  - `RECONCILING` > `reconcileAlertAfter`;
+  - `GAP_DECISION_REQUIRED`;
+  - `CONFLICT`;
+  - limitador SOAP saturado;
+  - throttling;
+  - certificados no coincidentes;
+  - `UNCERTAIN`;
+  - `DEFERRED_QUOTA`;
+  - saldo de Brevo;
+  - control de correo distinto de `OPEN` > 30 min;
+  - conflictos del feed.
+- p50/p95/p99 de admisión, despacho, autorización y entrega.
+
+---
+
+## 12. Recuperación
+
+- PITR en DynamoDB (hasta 35 días).
+- Admisiones, evidencias, entregas y supresiones en S3 versionado con Object Lock y réplica a `evidence`.
+- Control de correo en SSM.
+- Procedimiento de §7.4 y §10.4. RPO/RTO medidos `[MED]`. Una región escritora; RTO pactado por contrato.
+
+---
+
+## 13. Presupuesto (H-25)
+
+**Base:** us-east-1, USD, 30 días, sin capa gratuita, créditos ni impuestos.
+- Modelo de la revisión técnica `[PUB]`: `prod` USD 11,74 fijo + USD 2,62062 por cada 10.000 documentos; `dev` USD 4,14 con 1.000 sintéticos.
+- **Cifras de control de la v3.1:** incremento de USD 0,7227 por cada 10.000; variable `prod` USD 3,34332 por cada 10.000; subtotales AWS de USD 16,21 / 19,22 / 49,31 / 350,21.
+
+### 13.1 Escrituras S3 por flujo (origen)
+
+| Flujo | Antes de SOAP | Después de SOAP | Entrega (2 avisos) | Total |
+|---|---|---|---|---|
+| **Individual** (1 admisión, 1 revisión, 1 intento, autorización, PDF) | anchor, decisión, `claim`, `signed`, `attempt.request` = 5 | `attempt.result`, `authorized`, `delivered` = 3 | `request` + 2 × (`attempt` + `result`) + 2 eventos = 7 | **15** |
+| **Lote de N filas** | anchor y decisión del lote = 2; por fila `claim`, `signed`, `attempt.request` = 3N | 3N | 7N | **13N + 2** (+1 manifiesto si aplica) |
+| **Recuperación** (por evento de restauración) | S3: LIST y GET de `admissions/`, `deliveries/` y `suppressions/` en la ventana; **sin PUT de documentos** (solo los de control). DynamoDB: una transacción de recreación más una de activación por admisión faltante (≈ 16 WRU c/u) | — | — | `[MED]` por evento; no recurrente |
+
+**Supuesto de entrega:** una sola solicitud lógica (`request.json`) por documento para sus dos avisos. Si cada aviso lleva su propio `request.json`, son **16** PUT por documento individual y **14N + 2** por lote. Cada revisión adicional suma `signed` + intento (3 PUT). Cada reenvío de correo suma 2–3 PUT.
+
+### 13.2 Incremento v3.2 por cada 10.000 documentos individuales (2 avisos)
+
+| Partida | Cantidad de uso | Tarifa | USD |
+|---|---|---|---:|
+| PUT de entrega y eventos en origen | 7 × 10.000 `[MED]` | 0,005/1.000 `[PUB]` | 0,3500 |
+| Réplica de esos PUT en destino | 70.000 `[MED]` | 0,005/1.000 `[PUB]` | 0,3500 |
+| Almacenamiento y transferencia de esos objetos | ≈ 3 KB/doc `[MED]` | 0,023/GB-mes y 0,02/GB `[PUB]`/`[COT]` | 0,0013 |
+| Transacciones de reserva y activación | +8 WRU/doc `[MED]` | 0,625/millón `[PUB]` | 0,0500 |
+| Lectura fuerte de supresión antes de cada envío | 20.000 RRU `[MED]` | 0,125/millón `[PUB]` | 0,0025 |
+| **Segundo aviso por SES** | 10.000 correos + 1 GB `[MED]` | 0,10/1.000 + 0,12/GB `[PUB]` | 1,1200 |
+| **Incremento** | | | **1,8738** |
+
+Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido; las tarifas `[PUB]` son públicas de us-east-1. El turno de serie y las generaciones de ingreso de la v3.3 reutilizan escrituras ya contadas (actualizaciones de `COUNTER` dentro de transacciones existentes y el mismo PUT de supresión), así que su incremento es despreciable frente a estas partidas `[MED]`.
+
+**Variable `prod` v3.2:** 3,34332 + 1,8738 = **USD 5,21712 por cada 10.000** (2 avisos). Con 1 aviso: −1,12 (SES) − 0,30 (3 PUT menos en origen y réplica) = **USD 3,79712**.
+
+### 13.3 Escenarios mensuales (2 avisos)
+
+| Documentos/mes `prod` | `prod` | `dev` | **Subtotal AWS** | Recargo `F` | Correo plan B |
+|---:|---:|---:|---:|---:|---|
+| 1.000 | 12,26 | 4,20 | **16,46** | + 0,024 F | Tramo de 5.000/mes, USD 9 `[PUB]`: cubre 1.000 × 2 |
+| 10.000 | 16,96 | 4,20 | **21,16** | + 0,132 F | Tramo ≥ pico × 2 × 3 días (6.000 en el ejemplo) `[COT]` |
+| 100.000 | 63,91 | 4,20 | **68,11** | + 1,212 F | `[COT]` |
+| 1.000.000 | 533,45 | 4,20 | **537,65** | + 12,012 F | `[COT]` o plan privado |
+
+Fórmula del subtotal AWS: `11,74 + 5,21712 × documentosProd / 10.000 + 4,20`.
+
+**Notas del cálculo:**
+- **`dev` (1.000 sintéticos/mes, correo simulado, sin réplica):** 4,14 + 9 PUT/doc × 1.000 × 0,005/1.000 (0,045) + DynamoDB (≈ 0,01) = **4,20**.
+- **Recargo `F`:**
+  - **Valor unitario regional:** tarifa pública `[PUB]` **pendiente de verificar** en la página de precios de SQS para us-east-1; se contrasta con la primera factura.
+  - **Solicitudes calificadas:** consumo `[MED]`. Supuesto: 12 por documento (envío, recepción, borrado y cambio de visibilidad en varias colas) → 120.000 por cada 10.000 en `prod`.
+- **Réplica:** el modelo usa **otra región** (transferencia a USD 0,02/GB `[COT]` según el par). En **la misma región** no hay transferencia y se restan ≈ USD 0,025 por cada 10.000.
+- **KMS con Bucket Keys:** las solicitudes residuales (una por clave de datos de bucket y período) se estiman en < USD 0,01/mes por bucket `[MED]`.
+- **Brevo como principal todo el mes** (SES sin aprobar): se restan los USD 2,24 de SES por cada 10.000 y se suma un tramo ≥ 20.000 créditos/mes para 10.000 documentos `[COT]`.
+
+**Total mensual = subtotal AWS + coeficiente × `F` + plan de correo B.** Con el tramo de entrada (USD 9) a 10.000 documentos son ≈ USD 30,16 + 0,132 F, **pero ese tramo no cubre la contingencia de 6.000 créditos**.
+
+**Pendiente para cerrar el total:**
+- tramo de Brevo `[COT]`;
+- importe de `F` `[MED]`;
+- par de regiones de `evidence` `[COT]`;
+- avisos reales por documento, GB-s, tamaño de artefactos, logs y reintentos `[MED]`;
+- histórico de DynamoDB, PITR y S3, transferencia de salida y soporte AWS.
+
+---
+
+## 14. Decisiones de arquitectura (ADR)
+
+| ADR | Decisión |
+|---|---|
+| 001 | Serverless; procesos fragmentados; funciones separadas por permisos y duración |
+| 002 | DynamoDB on-demand |
+| 003 | Intenciones hasta `DONE`; `DONE` local certifica la transición; los efectos externos se deciden por evidencia en S3 |
+| 004 | SQS Standard + fair queues + carriles + limitador por slots y tasa |
+| 005 | SOAP individual por clave |
+| 006 | SES plan A, Brevo plan B; conmutación de envíos nuevos; dimensionamiento por pico y autonomía; la cuota de correo nunca limita la admisión fiscal |
+| 007 | Parameter Store + KMS por ARN + `signer` con ABAC y cotejo en cada firma |
+| 008 | Token de 4 h; API ≤ 60 s desde `T0`; emisión de URL sin caché; acceso por URL ≤ 5 min desde `T0` |
+| 009 | Matriz única de entrega (§10.3); liquidación bloqueada en `PRODUCTION` hasta el criterio |
+| 010 | XML y PDF entregado con hash en S3 Standard |
+| 011 | Firmante por conformidad XAdES |
+| 012 | Una región, sin VPC, réplica a `evidence` |
+| 013 | Cuatro cuentas; certificados reales solo en `prod`; ambiente fiscal fijado al admitir |
+| 014 | ERP único numerador con el punto actual; turno único por serie hasta el resultado de la recepción; resolución de huecos por el emisor; `TRANSMIT_OUT_OF_ORDER` deshabilitada en el piloto; segundo punto opcional |
+| 015 | Feed con `SEQ#<20 dígitos>` y lectura desde la última secuencia entregada + 1 |
+| 016 | **Frontera única de confirmación:** anchor → reserva exclusiva por propietario → decisión `COMMITTED` en S3 → activación idempotente de la admisión y la reserva; diarios de admisión, entrega y supresión en S3 fuera de PITR; control de correo e `ingressGeneration` en SSM |
+| 017 | Replay unificado: `202` con el recurso original y `Idempotent-Replay: true`; precedencia transporte → negocio → nuevo |
+| 018 | Retransmisión SOAP solo por las causales R1–R3; el tiempo solo escala |
+
+---
+
+## 15. Validaciones pendientes y efecto sobre el piloto
+
+| Tema | Responsable | Evidencia pendiente | Efecto sobre la salida a producción |
+|---|---|---|---|
+| Firmante XAdES conforme | CodeLabs | Comprobante autorizado por tipo en `CERTIFICATION` | **Bloquea** cada tipo sin evidencia |
+| Diario de numeración del ERP | Cliente piloto (ERP) | Pareja `(serie, secuencial) ↔ externalId` persistida y exportable; corte verificable | **Bloquea** la salida |
+| Envío en orden por serie y respuesta de `gap-resolutions` | Cliente piloto (ERP) | Conector que publica en orden y responde `WAIT` o `SKIP_AND_CONTINUE` | **Bloquea** la salida |
+| `gapPolicy` del emisor | Emisor, con asesor tributario | Política escrita | Sin política escrita: `WAIT_FOR_ERP` (orden sobre inmediatez) |
+| Tratamiento de huecos | Asesor tributario | Criterio escrito | No bloquea; sin criterio, `SKIP_AND_CONTINUE` exige aprobación manual |
+| Causal R2 (códigos `DEVUELTA` que admiten reenvío) | CodeLabs con asesor tributario | Lista cerrada de la ficha 2.34 | No bloquea; sin la lista, solo R1 y R3 |
+| Matriz de entrega (§10.3): consumidor final, impreso | Asesor tributario | Criterio escrito | No bloquea; regla provisional habilitada |
+| Matriz de entrega: liquidación de compra | Asesor tributario | Criterio escrito | **Bloquea** liquidaciones en `PRODUCTION` |
+| Segundo punto de emisión para masivo | Emisor | Trámite SRI y configuración ERP | No bloquea la caja; sin él, el masivo comparte el límite de la serie (§7.2) |
+| Capacidad SOAP sostenible | CodeLabs con el SRI | Medición; límite acordado | **Limita** el volumen inicial |
+| Acceso a producción de SES | CodeLabs | Aprobación | No bloquea: `FORCE_BREVO` con el tramo adecuado |
+| Tramo de Brevo | CodeLabs | Cotización ≥ pico × avisos × autonomía | **Bloquea** si no cubre el pico del emisor piloto |
+| `F`, región de `evidence`, avisos reales | CodeLabs | Factura y medición | No bloquea; afecta el precio |
+| Parámetros `[MED]` (`orderHoldMax`, `reconcileAlertAfter`, umbrales, p99,9 de eventos) | CodeLabs | Medición en `CERTIFICATION` | Se sale con los valores conservadores |
+| IP fija | CodeLabs | Confirmación de que no aplica | Si aplica, **bloquea** |
+| LOPDP | CodeLabs | Contratos y región | **Bloquea** la salida |
+
+---
+
+## 16. Plan de implementación
+
+| Etapa | Entregable | Criterio para avanzar |
+|---|---|---|
+| 0 · Fundaciones | Cuatro cuentas, OIDC, simuladores, spike del firmante, solicitud de SES, parámetro SSM de control | Factura autorizada en `CERTIFICATION`; pruebas negativas de `dev` |
+| 1 · Tributación y piloto | Diario y conector del ERP en orden, `gapPolicy`, matriz §10.3, tramo de Brevo | Bloqueos de §15 con responsable y fecha |
+| 2 · Factura individual E2E | Admisión de cuatro pasos, activador, despacho serializado, `signer`, SOAP R1–R3, feed, diario de entregas, correo | P-01, P-02, P-03, P-04, P-10, P-11, P-12 |
+| 3 · Seis familias y revisiones | Correcciones, reentregas y anulaciones con clave de negocio | P-05, P-06, P-07, P-09, P-13 |
+| 4 · Masivo | Lotes en línea y por manifiesto, importador, contadores | P-02 (lotes), P-08, P-14, P-15 |
+| 5 · Producción controlada | Un emisor en `PRODUCTION` con la matriz §10.3 | Todas las pruebas de §17 superadas y §15 sin bloqueos abiertos |
+
+---
+
+## 17. Pruebas de aceptación
+
+**Estado: todas propuestas; ninguna ejecutada.** Una prueba solo pasa a "Ejecutada" con su evidencia adjunta (IDs, logs y resultados).
+
+| ID | Prueba | Resultado requerido | Estado |
+|---|---|---|---|
+| P-01 | Corte de internet, reinicio y replay | Una venta, un documento, una identidad fiscal | Propuesta |
+| P-02 | **Frontera de admisión (H-02, H-05).** En tres variantes (individual, lote en línea y lote por manifiesto): (a) detener la `api` después de cada paso de §4.1, dejando correr Streams, publicador, importador y workers; (b) perder la respuesta HTTP tras el paso 3; (c) **A y B con la misma operación y distinta `Idempotency-Key`, intercaladas antes de reservar**; (d) **PITR al instante exacto entre la reserva y la decisión**, con el `COMMITTED` ya escrito en S3; (e) **cambio de propietario tras un abandono:** A reserva → punto PITR → `ABANDONED` para A y reserva liberada → B reserva, obtiene `COMMITTED` y recibe su `202` → restauración | **Antes de la decisión:** cero admisiones públicas, cero eventos, cero firmas y cero SOAP. **Después:** el mismo ID se recupera y se activa una sola vez. En (c): **un solo ID de negocio y una sola activación**; el perdedor recibe `ADMISSION_IN_PROGRESS` o el ID ganador. En (d): **el `restore-orchestrator` activa sin un nuevo POST ni GET**. En (e): A queda `ABANDONED`, su reserva se libera condicionalmente y **B se activa con su ID original**, sin bloqueo de serie ni un nuevo POST. El manifiesto sigue disponible durante la ventana del anchor. | Propuesta |
+| P-03 | **Efectos externos (H-07).** Mensaje en DLQ y mensaje expirado. **Secuencia 1:** SES acepta la reentrega de una factura `AUTHORIZED`, se pierde la respuesta y ocurre PITR antes del evento del proveedor. | **Una transición local por intención** y, ante incertidumbre externa, **como máximo un reenvío marcado** `POSSIBLE_DUPLICATE`. La solicitud original se recupera desde `deliveries/` con su `deliveryRequestId` y queda `UNCERTAIN` hasta conciliarse por el tag; como máximo un `POSSIBLE_DUPLICATE`. | Propuesta |
+| P-04 | Timeout tras el envío; 2 h de consultas sin coincidencias | `RECONCILING` sostenido; alerta a los 60 min; **cero retransmisiones** sin R1–R3 | Propuesta |
+| P-05 | Restauración antes del 1042 con pendiente en el ERP, dos revisiones y un worker antiguo | Un dueño por número, un número por venta; solo se reabren series conciliadas | Propuesta |
+| P-06 | Lote de certificación retenido durante la promoción del emisor | Cero firmas con ambiente 2 y cero llamadas a `cel` | Propuesta |
+| P-07 | Referencias cruzadas entre emisores; certificado rotado con la caché caliente | Nada aparece en otro ámbito; `CERTIFICATE_NOT_ACTIVE` | Propuesta |
+| P-08 | Conflicto de número después del `202` | `CONFLICT` en `GET` y en el feed; ningún `409` tardío | Propuesta |
+| P-09 | **Replay (H-05):** repetir corrección, reentrega, lote y anulación después de 30 días, con la misma y con otra `Idempotency-Key`; PITR y repetición | `202` + `Idempotent-Replay: true` con el mismo recurso en todos los casos; contenido distinto → `409 BUSINESS_KEY_CONFLICT`; referencias reconstruidas desde `admissions/` | Propuesta |
+| P-10 | **Bloqueo (H-14):** bloquear en `T0`; pedir una URL nueva a `T0` + 29 s; descargar con una URL emitida en `T0` − 10 s | URL nueva denegada; la URL previa deja de servir a los 5 min de su emisión; API denegada en ≤ 60 s | Propuesta |
+| P-11 | **Feed (H-31).** (a) Insertar 1–105; leer desde los cursores 0, 9, 10, 99 y 100 con páginas de 1, 3, 4 y 7. (b) Insertar 1–99; leer desde el cursor 0 con páginas de 7; confirmar 100–105 durante la lectura; si una página termina sin `LastEvaluatedKey` antes del commit, reconsultar desde el cursor. | (a) Desde el cursor `c`, el **sufijo** entregado es exactamente `[c+1..105]`; con el cursor 99, `[100..105]`; sin omisiones ni repeticiones. (b) El prefijo consumido más el sufijo posterior dan exactamente `[1..105]`; nunca se entrega 101 antes que 100. | Propuesta |
+| P-12 | **Supresión tras PITR (H-13).** (a) **Secuencia 2:** entra una queja después del último conteo y antes de la reapertura. (b) **Retener un PUT de la generación `g` hasta después de la conmutación**, con un ULID menor que los ya aplicados. (c) **Detener una invocación de `g+1` entre S3 y DynamoDB.** (d) **Fallo de la escritura en la tabla después de declarar `C2` y antes de habilitar el proveedor**, con un worker listo para enviar a ese destinatario. | En (a)–(c), **la supresión está aplicada en la tabla nueva antes de habilitar cualquier envío** a ese destinatario. En (d), **la barrera `PENDING_BARRIER` bloquea el envío** con los dos proveedores hasta conciliar. `C1` y `C2` se acreditan por conteo de enumerados frente a aplicados. Cada proveedor se reabre solo con su condición. | Propuesta |
+| P-13 | SES acepta y devuelve error; evento de otro ambiente; envío en `dev` fuera de la allowlist; saldo de Brevo en cero | `UNCERTAIN`; evento rechazado; simulador usado; `DEFERRED_QUOTA` sin afectar la admisión fiscal | Propuesta |
+| P-14 | **Orden (H-09).** (a) **Bloquear el 1042 después de registrar el intento y antes de obtener el slot.** (b) Timeout del 1042 tras un posible envío. (c) 1043 listo con el 1042 sin admitir; vence `orderHoldMax`; el ERP responde `WAIT` y `SKIP_AND_CONTINUE`. (d) Fecha decreciente. (e) **R1 seguido de `RECIBIDA`:** el primer intento del 1042 falla antes de enviar bytes y el segundo obtiene `RECIBIDA`. | (a) **El 1043 produce cero llamadas** mientras el 1042 conserve el turno. (b) El turno se conserva en `RECONCILING` hasta la consulta o `RELEASE_TURN`. (c) `GAP_DECISION_REQUIRED`; cada resolución produce su efecto; `TRANSMIT_OUT_OF_ORDER` rechazada en el piloto. (d) `DATE_ORDER_VIOLATION`. (e) Dos `attemptId` distintos, cada uno con su par request/result; la serie avanza una sola vez con el segundo; **cero llamadas del 1043 entre ambos**. Throughput por serie medido. | Propuesta |
+| P-15 | Lote de 10.000 en varias series con reinicio a mitad, caché fría y latencia SOAP reducida | Contadores exactos; tasa SOAP ≤ límite; SLO de caja sostenido; costo por 1.000 medido | Propuesta |
+
+**Objetivos internos:**
+- Admisión individual p95 < 1 s (dos PUT condicionales y dos transacciones) `[MED]`.
+- Cero duplicados fiscales.
+- Trazabilidad completa de cada documento.
+- API ≤ 60 s y URLs ≤ 5 min desde `T0`.
+
+---
+
+## 18. Tabla de cierre
+
+### 18.0 Intercalaciones de la verificación de la v3.3 (cerradas en la v3.4)
+
+| ID | Sección cambiada | Criterio de aceptación | Evidencia pendiente |
+|---|---|---|---|
+| H-02 / H-05 | §7.4 paso 3, P-02 (e) | Ante una discrepancia de propietario, se consulta la decisión del propietario restaurado. Con `ABANDONED` o `SUPERSEDED`: liberación condicional de su reserva y activación de B con su ID original. Con dos commits o evidencia incompleta: bloqueo. Sin un nuevo POST del ERP. | Ejecución de P-02 (e) (CodeLabs) |
+| H-13 | §7.1, §10.4, P-12 (d) | Barrera `PENDING_BARRIER` en la tabla antes del PUT; los workers la tratan como supresión para ambos proveedores; aplicación y acuse después; interrupción = bloqueo hasta conciliar; replay de `C1` para la generación previa | Ejecución de P-12 (d) (CodeLabs) |
+| H-09 | §5.1, §7.2, P-14 (e) | R1 cierra el intento; `attemptId` nuevo condicionado a `turnVersion` e intento previo; un par request/result por llamada; avance único con el resultado del intento vigente | Ejecución de P-14 (e) (CodeLabs) |
+| H-25 (pulido) | §13.3 | Valor unitario de `F` como `[PUB]` pendiente de verificar; solicitudes calificadas como `[MED]` | Primera factura (CodeLabs) |
+
+### 18.1 Bloqueos de la verificación de la v3.2 (cerrados en la v3.3)
+
+| ID | Sección cambiada | Criterio de aceptación | Evidencia pendiente |
+|---|---|---|---|
+| H-02 / H-05 · bloqueo 1 | §4.1 (paso 2, colisión, abandono, paso 4), §6.2, §7.1, §7.4 paso 3, ADR 016, P-02 | Reserva exclusiva por `ownerAdmissionKey` + `resourceId`; el perdedor nunca confirma; la activación pasa la admisión y la reserva a `ACTIVE`; recuperación de `COMMITTED + PENDING` sin un nuevo POST o GET | Ejecución de P-02 (c) y (d) en tres variantes (CodeLabs) |
+| H-13 · bloqueo 2 | §7.4, §7.5, §10.4 | Generaciones de ingreso selladas y drenadas; `C1` y `C2` por conteo de persistidos frente a aplicados; acuse tras aplicar; condición común de ambos orígenes y condición propia de cada proveedor | Ejecución de P-12 (b) y (c) (CodeLabs) |
+| H-09 · bloqueo 3 | §4, §7.1, §7.2, ADR 014, P-14 | Turno único desde la adjudicación hasta el resultado de la recepción, incluida la espera del limitador; avance condicional; turno retenido ante incertidumbre; `TRANSMIT_OUT_OF_ORDER` deshabilitada | Ejecución de P-14 (a) y (b) (CodeLabs); `gapPolicy` escrita (emisor) |
+| H-25 | §13.1–§13.3 | Subtotal de 1 millón = USD 537,65; fórmula visible; cantidades `[MED]` separadas de tarifas `[PUB]`; supuesto de `request.json` explícito (15/16 y 13N+2/14N+2) | Consumo medido en el piloto (CodeLabs) |
+| Pulido | §9, §13.1, P-03 | URL anclada a `authCheckedAt`; recuperación contada como transacciones DynamoDB; redacción de P-03 alineada con §10.1 | — |
+
+### 18.2 Cierres de la v3.2 que se conservan
+
+Resolución **documental**. La ejecución de pruebas se registra por separado en §17.
+
+| ID | Sección cambiada | Criterio de aceptación | Evidencia pendiente |
+|---|---|---|---|
+| H-02 | §1, §3, §4.1, §5, §6.1, §7.4, §7.5, ADR 016, P-02 | Frontera única = decisión `COMMITTED` en S3. Antes de ella no hay trabajo público ni procesable; después, mismo ID y activación única; manifiesto conservado durante la ventana del anchor | Ejecución de P-02 en tres variantes (CodeLabs) |
+| H-05 | §6.2, §7.1, §7.4, ADR 017, P-09 | Replay siempre `202` + `Idempotent-Replay`; precedencia transporte → negocio; referencias reconstruidas desde `admissions/` | Ejecución de P-09 (CodeLabs) |
+| H-07 | §7.1, §7.4, §10.5, ADR 003, P-03 | `DONE` local separado de la aceptación externa; diario `deliveries/` fuera de PITR; solicitudes recuperables también en comprobantes finales | Ejecución de P-03, secuencia 1 (CodeLabs) |
+| H-08 | §4, §5.1, §15, ADR 018, P-04 | El tiempo solo alerta y escala; retransmisión solo por R1–R3 | Lista de códigos R2 (CodeLabs con asesor tributario); P-04 |
+| H-09 | §4, §5, §7.2, §8, §15, ADR 014, P-14 | Punto actual y numerador único; despacho serializado; el emisor resuelve el hueco; costo de throughput declarado; segundo punto opcional | `gapPolicy` escrita (emisor con asesor); conector con `gap-resolutions` (ERP); P-14 |
+| H-10 | §2, §10.3, §15, §16, ADR 009 | Una sola matriz con regla, habilitación, responsable y evidencia por caso, usada en todo el documento | Criterios escritos (asesor tributario) |
+| H-12 | §10.2, §13, §15, ADR 006 | Fórmula de créditos por pico, avisos y autonomía; capacidad expuesta; el saldo agotado no limita la admisión fiscal | Cotización del tramo (CodeLabs); P-13 |
+| H-13 | §7.4, §10.4, §12, P-12 | Control en SSM; cortes `C1` y `C2`; ingress conmutado antes del catch-up; habilitación separada por proveedor | Ejecución de P-12, secuencia 2 (CodeLabs) |
+| H-14 | §6, §9, ADR 008, P-10 | Medición desde `T0`; emisión de URL sin caché; acceso ≤ 5 min | Ejecución de P-10 (CodeLabs) |
+| H-25 | §13 | Flujos individual (15 PUT), lote (13N + 2) y recuperación; cifras de control reproducidas; `[PUB]`, `[COT]` y `[MED]` separados | Cotización de Brevo; `F` y región de `evidence` (CodeLabs) |
+| H-31 | §6.1, ADR 015, P-11 | 20 dígitos; lectura desde la última entregada + 1; sufijo y concatenación distinguidos; prueba concurrente con reconsulta | Ejecución de P-11 (CodeLabs) |
