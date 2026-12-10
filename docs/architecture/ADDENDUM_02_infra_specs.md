@@ -36,3 +36,11 @@ La propuesta de usar el mismo índice para admisiones, barreras de supresión y 
 ## Estado operativo del control de correo
 
 El parámetro `/invoicing/<env>/email/control` de §10.4 se inicializa una vez mediante el [runbook de cuentas](../runbooks/accounts.md#crear-el-control-de-correo). CloudFormation no administra el parámetro. Las restauraciones y los cambios de proveedor modifican el estado operativo en SSM y conservan la progresión de `ingressGeneration`.
+
+## Simuladores de `dev` (T0.6)
+
+`DevStage/invoicing-dev-simulators` contiene el adaptador SOAP sintético y el simulador de correo. El SRI simulado expone las dos operaciones SOAP en una URL Lambda `AWS_IAM`. `DevDispatcherAuth` firma con SigV4 solo hacia la URL de `dev` configurada. El control de escenarios y el envío de correo se invocan directamente con IAM. La stack se despliega mediante un rol de CloudFormation propio. `GithubDeployDev` conserva su alcance anterior.
+
+`invoicing-dev-simulators` es la tabla de los simuladores. El SRI usa `ISSUER#<ruc>` con RUC sintético, y correo usa `RUN#<runId>` con destinatarios `simulator.invalid`. La recepción se escribe condicionalmente antes de responder o perder la respuesta. Los intentos de correo aceptados se registran antes de responder `ACCEPTED` o `SERVER_ERROR`. La tabla tiene TTL de siete días y guarda claves, resultados y datos de prueba.
+
+Los escenarios y el orden de los eventos se controlan desde la prueba. Correo produce fixtures de SES dentro de un sobre SNS y de Brevo como webhook, con `deliveryAttemptId` y ambiente. T2.8 conectará esos eventos al ingreso de correo. El [reporte T0.6](../reports/T0.6.md) documenta las operaciones disponibles.

@@ -7,6 +7,7 @@ from infra.foundation_stack import FoundationStack
 from infra.foundation_target import FoundationTarget
 from infra.replication_target import ReplicationTarget
 from infra.settings import Targets
+from infra.simulator_stack import SimulatorStack
 
 
 def create_app(targets: Targets) -> App:
@@ -15,6 +16,7 @@ def create_app(targets: Targets) -> App:
     prod = Stage(app, "ProdStage", env=targets.prod)
     evidence = Stage(app, "EvidenceStage", env=targets.evidence)
     FoundationStack(dev, FoundationTarget(DEV_FOUNDATION, "dev", targets.dev))
+    SimulatorStack(dev, targets.dev)
     CiOidcStack(dev, targets.dev, production=False)
     _create_prod(prod, targets)
     EvidenceStack(evidence, targets.evidence, targets.prod_account)
