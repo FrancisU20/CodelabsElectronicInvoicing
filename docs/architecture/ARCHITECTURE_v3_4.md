@@ -395,6 +395,12 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | Salud de correo | `EMAIL_HEALTH#<env>` | `ACCOUNT#<provider>`, `ISSUER#<issuerId>`, `CREDITS#BREVO` |
 | Limitador SOAP | `SOAP_LIMIT#<env>#<operation>` | `SHARD#<k>` |
 
+**Vencimiento de admisiones (H-02):**
+
+- Al reservar, `ADMISSION#<admissionKey>/STATE` recibe `dueShard` calculado a partir de `admissionKey` y `dueAt` igual al instante de la reserva más 15 minutos, en milisegundos UTC.
+- El `reconciler` usa `GSI_DUE`, identifica la admisión por `ADMISSION#` y relee el registro base con lectura fuerte. Solo actúa si la admisión sigue `PENDING` y su vencimiento ya llegó.
+- Intenta escribir `ABANDONED` en `decision.json` con `If-None-Match: *` antes de liberar la reserva. Si ya existe `ABANDONED`, reintenta la liberación condicional. Si existe `COMMITTED`, activa la admisión. Ambas transacciones terminales eliminan `dueShard` y `dueAt` de `ADMISSION#`. [Contrato de `GSI_DUE`](ADDENDUM_02_infra_specs.md#índice-de-vencimientos)
+
 **Intenciones y efectos (H-07):**
 - Estados `PENDING → CLAIMED → PUBLISHED → DONE`, con `dueAt` en `GSI_DUE` hasta `DONE`.
 - **Efectos locales** (transiciones en DynamoDB): `DONE` se escribe en la misma transacción que el efecto, condicionado a la versión de la intención. Garantiza una transición local única.

@@ -2,6 +2,8 @@ from copy import deepcopy
 from threading import Lock
 
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_delete import StateDelete
@@ -16,6 +18,7 @@ from invoicing.ports.state.state_value import StateValue
 from tests.fakes.scripted_write_conflicts import ScriptedWriteConflicts
 
 TRANSACTION_ITEM_LIMIT = 100
+DUE_PAGE_SIZE = 100
 
 
 class MemoryStateStore:
@@ -73,6 +76,27 @@ class MemoryStateStore:
             )
             self._items = remaining
 
+    def query_due(self, shard: str, until_ms: int, cursor: DueCursor | None) -> DuePage:
+        after = _due_order(cursor) if cursor is not None else None
+        with self._lock:
+            matching = sorted(
+                (
+                    DueCursor(due, entry.key)
+                    for entry in self._items.values()
+                    if entry.attributes.get("dueShard") == shard
+                    and type(due := entry.attributes.get("dueAt")) is int
+                    and due <= until_ms
+                ),
+                key=_due_order,
+            )
+        window = tuple(entry for entry in matching if after is None or _due_order(entry) > after)[
+            : DUE_PAGE_SIZE + 1
+        ]
+        page = window[:DUE_PAGE_SIZE]
+        return DuePage(
+            tuple(entry.key for entry in page), page[-1] if len(window) > DUE_PAGE_SIZE else None
+        )
+
     def _allows(self, operation: StateOperation) -> bool:
         if not operation.any_condition:
             return True
@@ -99,6 +123,10 @@ def _matches(condition: StateCondition, current: StateItem | None) -> bool:
         and attributes[name] == expected
         for name, expected in condition.equal.items()
     )
+
+
+def _due_order(cursor: DueCursor) -> tuple[int, str, str]:
+    return cursor.due_at, cursor.key.partition_key, cursor.key.sort_key
 
 
 def _patched(operation: StatePatch, current: StateItem | None) -> StateItem:

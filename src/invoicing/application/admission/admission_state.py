@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta
-from hashlib import sha256
 from secrets import randbits
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
@@ -11,16 +10,26 @@ from invoicing.application.admission.admission_records import (
     business_key,
     document_header_key,
 )
-from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
+from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.application.admission.reservation_state import ReservationState
+from invoicing.application.due_index import (
+    DUE_ATTRIBUTES,
+    DUE_PARTITION,
+    DUE_TIME,
+    due_shard,
+    epoch_ms,
+)
 from invoicing.domain.feed_sequence import encode_feed_sequence
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
+from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
@@ -31,7 +40,7 @@ from invoicing.ports.state.state_value import StateScalar, StateValue
 ABSENT = StateCondition(item_exists=False)
 TRANSPORT_TTL = timedelta(days=30)
 TRANSPORT_EXPIRY_ATTRIBUTE = "expiresAt"
-DUE_SHARDS = 16
+ADMISSION_TIMEOUT = timedelta(minutes=15)
 
 
 class AdmissionState:
@@ -41,8 +50,8 @@ class AdmissionState:
     def header(self, identifier: str) -> StateItem | None:
         return self._store.get_strong(document_header_key(identifier))
 
-    def reservation(self, scope: AdmissionScope, external_id: str) -> BusinessReservation | None:
-        stored = self._store.get_strong(business_key(scope, external_id))
+    def reservation(self, target: AdmissionTarget, external_id: str) -> BusinessReservation | None:
+        stored = self._store.get_strong(business_key(target, external_id))
         if stored is None:
             return None
         match stored.attributes:
@@ -56,7 +65,7 @@ class AdmissionState:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def reserve(self, request: InvoiceRequest, anchor: AdmissionAnchor) -> None:
+    def reserve(self, request: InvoiceRequest, anchor: AdmissionAnchor, at: datetime) -> None:
         key, identifier = request.admission_key, anchor.document_id
         self._store.transact(
             (
@@ -66,10 +75,12 @@ class AdmissionState:
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
                         "operation": INVOICE_OPERATION,
+                        DUE_PARTITION: due_shard(request.scope.environment, key),
+                        DUE_TIME: epoch_ms(at + ADMISSION_TIMEOUT),
                     },
                 ),
                 _create(
-                    business_key(request.scope, request.external_id),
+                    business_key(request.scope.target, request.external_id),
                     {
                         "state": ReservationState.RESERVED,
                         "resourceId": identifier,
@@ -83,11 +94,11 @@ class AdmissionState:
 
     def activate(
         self,
-        scope: AdmissionScope,
+        target: AdmissionTarget,
         external_id: str,
         reservation: BusinessReservation,
         at: datetime,
-    ) -> None:
+    ) -> bool:
         identifier, key = reservation.document_id, reservation.owner
         admission = self._store.get_strong(admission_state_key(key))
         if (
@@ -96,7 +107,7 @@ class AdmissionState:
         ):
             if admission.attributes.get("resourceId") != identifier:
                 raise AdmissionError(UNAVAILABLE)
-            return
+            return False
         self._store.transact(
             (
                 _change(
@@ -106,9 +117,10 @@ class AdmissionState:
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
                     },
+                    remove=DUE_ATTRIBUTES,
                 ),
                 _change(
-                    business_key(scope, external_id),
+                    business_key(target, external_id),
                     {"state": ReservationState.ACTIVE},
                     {
                         "state": ReservationState.RESERVED,
@@ -132,15 +144,83 @@ class AdmissionState:
                         TRANSPORT_EXPIRY_ATTRIBUTE: int((at + TRANSPORT_TTL).timestamp()),
                     },
                 ),
-                _intent(scope, identifier, at),
-                *self._feed(scope, identifier, at),
+                _intent(target, identifier, at),
+                *self._feed(target, identifier, at),
+            )
+        )
+        return True
+
+    def pending(
+        self, admission_key: str, environment: FiscalEnvironment
+    ) -> PendingAdmission | None:
+        item = self._store.get_strong(admission_state_key(admission_key))
+        if item is None or item.attributes.get("state") != AdmissionRecordState.PENDING:
+            return None
+        identifier = item.attributes.get("resourceId")
+        if not isinstance(identifier, str):
+            return None
+        header = self.header(identifier)
+        if header is None or header.attributes.get("admissionKey") != admission_key:
+            return None
+        match header.attributes:
+            case {
+                "issuerId": str(issuer),
+                "externalId": str(external),
+                "fiscalEnvironment": current,
+                "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
+            } if current == environment:
+                deadline = item.attributes.get(DUE_TIME)
+                return PendingAdmission(
+                    AdmissionTarget(issuer, environment),
+                    admission_key,
+                    identifier,
+                    external,
+                    deadline if type(deadline) is int else None,
+                )
+            case _:
+                return None
+
+    def abandon(self, pending: PendingAdmission) -> None:
+        key, identifier = pending.admission_key, pending.document_id
+        self._store.transact(
+            (
+                _change(
+                    admission_state_key(key),
+                    {"state": AdmissionRecordState.ABANDONED},
+                    {
+                        "state": AdmissionRecordState.PENDING,
+                        "resourceId": identifier,
+                        DUE_TIME: pending.due_at,
+                    },
+                    remove=DUE_ATTRIBUTES,
+                ),
+                StateDelete(
+                    business_key(pending.target, pending.external_id),
+                    (
+                        StateCondition(
+                            equal={
+                                "state": ReservationState.RESERVED,
+                                "ownerAdmissionKey": key,
+                                "resourceId": identifier,
+                            }
+                        ),
+                    ),
+                ),
+                _change(
+                    document_header_key(identifier),
+                    {"fiscalStatus": FiscalStatus.ABANDONED},
+                    {
+                        "admissionKey": key,
+                        "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
+                    },
+                ),
             )
         )
 
     def _feed(
-        self, scope: AdmissionScope, document_id: str, at: datetime
+        self, target: AdmissionTarget, document_id: str, at: datetime
     ) -> tuple[StateOperation, StateOperation]:
-        partition = f"FEED#{scope.environment}#{scope.issuer_id}"
+        partition = f"FEED#{target.environment}#{target.issuer_id}"
         head = StateKey(partition, "HEAD")
         current = self._store.get_strong(head)
         previous = current.attributes.get("lastSeq") if current is not None else 0
@@ -168,9 +248,15 @@ def _create(key: StateKey, attributes: dict[str, StateValue]) -> StatePut:
 
 
 def _change(
-    key: StateKey, attributes: dict[str, StateValue], previous: dict[str, StateScalar]
+    key: StateKey,
+    attributes: dict[str, StateValue],
+    previous: dict[str, StateScalar],
+    *,
+    remove: frozenset[str] = frozenset(),
 ) -> StatePatch:
-    return StatePatch(key, StateChanges(assign=attributes), (StateCondition(equal=previous),))
+    return StatePatch(
+        key, StateChanges(assign=attributes, remove=remove), (StateCondition(equal=previous),)
+    )
 
 
 def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePut:
@@ -188,21 +274,22 @@ def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePu
     )
 
 
-def _intent(scope: AdmissionScope, document_id: str, at: datetime) -> StatePut:
+def _intent(target: AdmissionTarget, document_id: str, at: datetime) -> StatePut:
     intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
-    shard = int(sha256(intent_id.encode()).hexdigest()[:8], 16) % DUE_SHARDS
     record = StateItem(
         StateKey(f"DOC#{document_id}", f"INTENT#{intent_id}"),
         {
             "intentId": intent_id,
-            "issuerId": scope.issuer_id,
+            "issuerId": target.issuer_id,
             "resourceId": document_id,
-            "fiscalEnvironment": scope.environment,
+            "fiscalEnvironment": target.environment,
             "revision": INITIAL_REVISION,
             "operation": INVOICE_OPERATION,
             "state": IntentStatus.PENDING,
-            "dueShard": f"DUE#{scope.environment}#{shard:02d}",
-            "dueAt": int(at.timestamp() * 1_000),
+            DUE_PARTITION: due_shard(target.environment, intent_id),
+            DUE_TIME: epoch_ms(at),
+            "version": 0,
+            "publishCount": 0,
         },
     )
     return StatePut(record, (ABSENT,))

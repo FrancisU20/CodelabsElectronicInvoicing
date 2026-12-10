@@ -1,15 +1,23 @@
-from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.ports.state.state_key import StateKey
 
 INITIAL_REVISION = 1
+ADMISSION_PREFIX = "ADMISSION#"
+ADMISSION_SORT_KEY = "STATE"
 
 
-def business_key(scope: AdmissionScope, external_id: str) -> StateKey:
-    return StateKey(f"ISSUER#{scope.issuer_id}#{scope.environment}", f"EXT#{external_id}")
+def business_key(target: AdmissionTarget, external_id: str) -> StateKey:
+    return StateKey(f"ISSUER#{target.issuer_id}#{target.environment}", f"EXT#{external_id}")
 
 
 def admission_state_key(admission_key: str) -> StateKey:
-    return StateKey(f"ADMISSION#{admission_key}", "STATE")
+    return StateKey(f"{ADMISSION_PREFIX}{admission_key}", ADMISSION_SORT_KEY)
+
+
+def admission_key_from_state(key: StateKey) -> str | None:
+    if key.sort_key != ADMISSION_SORT_KEY or not key.partition_key.startswith(ADMISSION_PREFIX):
+        return None
+    return key.partition_key.removeprefix(ADMISSION_PREFIX) or None
 
 
 def document_header_key(document_id: str) -> StateKey:
