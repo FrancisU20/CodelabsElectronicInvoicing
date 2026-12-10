@@ -14,6 +14,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.domain.hashing.canonical_json import PayloadValue
+from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 
@@ -47,21 +48,21 @@ class InvoiceHandler:
                 if name.casefold() == IDEMPOTENCY_HEADER.casefold()
             ]
             if len(keys) != 1:
-                return _json(400, {"code": INVALID_REQUEST})
+                return json_response(400, {"code": INVALID_REQUEST})
             return self.post(scope, keys[0], request.body)
         if request.method == "GET" and request.path.startswith(DOCUMENTS_PATH):
             identifier = request.path.removeprefix(DOCUMENTS_PATH)
             if identifier and "/" not in identifier:
                 return self.get(scope, identifier)
-        return _json(404, {"code": NOT_FOUND})
+        return json_response(404, {"code": NOT_FOUND})
 
     def post(self, scope: AdmissionScope, idempotency_key: str, body: str) -> HttpResponse:
         try:
-            payload: PayloadValue = json.loads(body, object_pairs_hook=_json_object)
+            payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             validated = self._validate_invoice(payload)
             request = InvoiceRequest.from_payload(scope, idempotency_key, validated)
         except (ValueError, RecursionError):
-            return _json(400, {"code": INVALID_REQUEST})
+            return json_response(400, {"code": INVALID_REQUEST})
         try:
             outcome = self._service.admit(request)
         except AdmissionError as error:
@@ -69,35 +70,20 @@ class InvoiceHandler:
         headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
         if outcome.replay:
             headers["Idempotent-Replay"] = "true"
-        return _json(202, _document(outcome), headers)
+        return json_response(202, _document(outcome), headers)
 
     def get(self, scope: AdmissionScope, document_id: str) -> HttpResponse:
         try:
             outcome = self._service.read(scope, document_id)
         except AdmissionError as error:
             return _error(error)
-        return _json(200, _document(outcome))
+        return json_response(200, _document(outcome))
 
 
 def _document(outcome: AdmissionOutcome) -> dict[str, str]:
     return {"id": outcome.document_id, "fiscalStatus": outcome.fiscal_status}
 
 
-def _json_object(pairs: list[tuple[str, PayloadValue]]) -> dict[str, PayloadValue]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate request field")
-    return fields
-
-
 def _error(error: AdmissionError) -> HttpResponse:
     status, headers = ADMISSION_ERROR_RESPONSES.get(error.code, (409, {}))
-    return _json(status, {"code": error.code}, headers)
-
-
-def _json(
-    status: int, body: dict[str, str], headers: Mapping[str, str] | None = None
-) -> HttpResponse:
-    return HttpResponse(
-        status, {"Content-Type": "application/json", **(headers or {})}, json.dumps(body)
-    )
+    return json_response(status, {"code": error.code}, headers)

@@ -23,6 +23,7 @@ from tests.fakes.memory_delivery_queue import MemoryDeliveryQueue
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
 TIMING = OutboxTiming(timedelta(seconds=5), timedelta(minutes=1))
 
@@ -51,7 +52,7 @@ def test_reconciler_republishes_unfinished_delivery_and_applies_local_effect_onc
     journal = MemoryObjectStore()
     clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
     queue = MemoryDeliveryQueue()
-    outbox = OutboxPublisher(state, queue, clock, TIMING)
+    outbox = OutboxPublisher(state, queue, clock, TIMING, observer=RecordingTransitionObserver())
     candidate = _open_intent(state, clock, journal)
     header_key = StateKey(candidate.key.partition_key, "HEADER")
     assert not outbox.publish_pending(header_key, SCOPE.environment)
@@ -64,7 +65,9 @@ def test_reconciler_republishes_unfinished_delivery_and_applies_local_effect_onc
         queue.expire()
         assert queue.dead_letters() == ()
     clock.advance(TIMING.published_timeout)
-    admissions = AdmissionReconciler(state, journal, clock, MemoryFaultInjector())
+    admissions = AdmissionReconciler(
+        state, journal, clock, MemoryFaultInjector(), observer=RecordingTransitionObserver()
+    )
     reconciler = DueReconciler(state, admissions, outbox, clock)
     shard = due_shard(SCOPE.environment, first.intent_id)
     assert reconciler.reconcile_shard(SCOPE.environment, shard) == (1, None)
@@ -112,7 +115,7 @@ def test_outbox_recovers_expired_claim_after_queue_failure(monkeypatch: pytest.M
     journal = MemoryObjectStore()
     clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
     queue = MemoryDeliveryQueue()
-    outbox = OutboxPublisher(state, queue, clock, TIMING)
+    outbox = OutboxPublisher(state, queue, clock, TIMING, observer=RecordingTransitionObserver())
     intent = _open_intent(state, clock, journal)
     real_publish = queue.publish
 
@@ -144,7 +147,7 @@ def test_outbox_returns_retry_when_delivery_precedes_publish_confirmation(
     state = MemoryStateStore()
     clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
     queue = MemoryDeliveryQueue()
-    outbox = OutboxPublisher(state, queue, clock, TIMING)
+    outbox = OutboxPublisher(state, queue, clock, TIMING, observer=RecordingTransitionObserver())
     intent = _open_intent(state, clock, MemoryObjectStore())
     header_key = StateKey(intent.key.partition_key, "HEADER")
     effect = (StatePatch(header_key, StateChanges(increment={"localEffectCount": 1})),)
@@ -180,7 +183,7 @@ def test_local_effect_can_complete_after_failed_republication_lease_expires(
     state = MemoryStateStore()
     clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
     queue = MemoryDeliveryQueue()
-    outbox = OutboxPublisher(state, queue, clock, TIMING)
+    outbox = OutboxPublisher(state, queue, clock, TIMING, observer=RecordingTransitionObserver())
     intent = _open_intent(state, clock, MemoryObjectStore())
     assert outbox.publish_pending(intent.key, SCOPE.environment)
     assert queue.receive().intent_id == intent.attributes["intentId"]
@@ -218,7 +221,9 @@ def test_local_effect_applies_once_when_two_deliveries_race(
 ) -> None:
     state = MemoryStateStore()
     clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
-    outbox = OutboxPublisher(state, MemoryDeliveryQueue(), clock, TIMING)
+    outbox = OutboxPublisher(
+        state, MemoryDeliveryQueue(), clock, TIMING, observer=RecordingTransitionObserver()
+    )
     intent = _open_intent(state, clock, MemoryObjectStore())
     assert outbox.publish_pending(intent.key, SCOPE.environment)
     header_key = StateKey(intent.key.partition_key, "HEADER")

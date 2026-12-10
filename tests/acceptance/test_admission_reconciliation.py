@@ -46,6 +46,7 @@ from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
 RESERVATION_LIFETIME = timedelta(minutes=15)
 
@@ -87,9 +88,15 @@ def _reconcile(
     faults: MemoryFaultInjector | None = None,
 ) -> None:
     faults = faults or MemoryFaultInjector()
-    admissions = AdmissionReconciler(state, journal, clock, faults)
+    admissions = AdmissionReconciler(
+        state, journal, clock, faults, observer=RecordingTransitionObserver()
+    )
     outbox = OutboxPublisher(
-        state, MemoryQueue(), clock, OutboxTiming(timedelta(seconds=5), timedelta(minutes=1))
+        state,
+        MemoryQueue(),
+        clock,
+        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
+        observer=RecordingTransitionObserver(),
     )
     reconciler = DueReconciler(state, admissions, outbox, clock)
     key = _admission_key("request-alpha")
@@ -167,7 +174,9 @@ def test_activator_recovers_committed_admission_before_due(
 ) -> None:
     identifier = _stop_admission(journal, state, clock, AFTER_COMMIT)
     activator = AdmissionActivator(
-        AdmissionState(state), AdmissionJournal(journal), MemoryFaultInjector()
+        AdmissionState(state, observer=RecordingTransitionObserver()),
+        AdmissionJournal(journal),
+        MemoryFaultInjector(),
     )
     key = admission_state_key(_admission_key("request-alpha"))
 
@@ -301,7 +310,9 @@ def test_reconciler_never_deletes_reservation_owned_by_another_admission(
     )
     state.transact((StatePut(replacement),))
     clock.advance(RESERVATION_LIFETIME + timedelta(milliseconds=1))
-    reconciler = AdmissionReconciler(state, journal, clock, MemoryFaultInjector())
+    reconciler = AdmissionReconciler(
+        state, journal, clock, MemoryFaultInjector(), observer=RecordingTransitionObserver()
+    )
     key = admission_state_key(_admission_key("request-alpha"))
 
     assert not reconciler.reconcile(key, SCOPE.environment)
@@ -334,11 +345,17 @@ def test_reconcilers_skip_records_from_another_environment(
     production = FiscalEnvironment.PRODUCTION
     queue = MemoryQueue()
     outbox = OutboxPublisher(
-        state, queue, clock, OutboxTiming(timedelta(seconds=5), timedelta(minutes=1))
+        state,
+        queue,
+        clock,
+        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
+        observer=RecordingTransitionObserver(),
     )
 
     if candidate == "admission":
-        result = AdmissionReconciler(state, journal, clock, faults).reconcile(key, production)
+        result = AdmissionReconciler(
+            state, journal, clock, faults, observer=RecordingTransitionObserver()
+        ).reconcile(key, production)
     else:
         result = outbox.reconcile(intent.key, production)
 

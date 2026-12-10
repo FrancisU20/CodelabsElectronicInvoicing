@@ -1,9 +1,7 @@
 from datetime import datetime, timedelta
-from secrets import randbits
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
-from invoicing.application.admission.admission_record_state import AdmissionRecordState
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
@@ -12,9 +10,15 @@ from invoicing.application.admission.admission_records import (
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.business_reservation import BusinessReservation
-from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
+from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
-from invoicing.application.admission.reservation_state import ReservationState
+from invoicing.application.document_effects import (
+    ABSENT,
+    INVOICE_OPERATION,
+    append_feed,
+    enqueue_turn,
+)
+from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import (
     DUE_ATTRIBUTES,
     DUE_PARTITION,
@@ -22,10 +26,13 @@ from invoicing.application.due_index import (
     due_shard,
     epoch_ms,
 )
-from invoicing.domain.feed_sequence import encode_feed_sequence
+from invoicing.application.series.series_identity import SeriesIdentity
+from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
-from invoicing.domain.states.intent_status import IntentStatus
-from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
+from invoicing.domain.states.reservation_state import ReservationState
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_cause import TransitionCause
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
@@ -37,15 +44,15 @@ from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateScalar, StateValue
 
-ABSENT = StateCondition(item_exists=False)
 TRANSPORT_TTL = timedelta(days=30)
 TRANSPORT_EXPIRY_ATTRIBUTE = "expiresAt"
 ADMISSION_TIMEOUT = timedelta(minutes=15)
 
 
 class AdmissionState:
-    def __init__(self, store: StateStore) -> None:
+    def __init__(self, store: StateStore, observer: TransitionObserver) -> None:
         self._store = store
+        self._observer = observer
 
     def header(self, identifier: str) -> StateItem | None:
         return self._store.get_strong(document_header_key(identifier))
@@ -108,11 +115,24 @@ class AdmissionState:
             if admission.attributes.get("resourceId") != identifier:
                 raise AdmissionError(UNAVAILABLE)
             return False
+        activated = AdmissionRecordState.apply(
+            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ACTIVE), self._observer
+        )
+        reserved = ReservationState.apply(
+            Transition(reservation.state, ReservationState.ACTIVE), self._observer
+        )
+        accepted = FiscalStatus.apply(
+            Transition(
+                FiscalStatus.ADMISSION_PENDING, FiscalStatus.ACCEPTED, TransitionCause.ACTIVATION
+            ),
+            self._observer,
+        )
+        document = DocumentProgress(target, identifier, INITIAL_REVISION)
         self._store.transact(
             (
                 _change(
                     admission_state_key(key),
-                    {"state": AdmissionRecordState.ACTIVE},
+                    {"state": activated},
                     {
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
@@ -121,7 +141,7 @@ class AdmissionState:
                 ),
                 _change(
                     business_key(target, external_id),
-                    {"state": ReservationState.ACTIVE},
+                    {"state": reserved},
                     {
                         "state": ReservationState.RESERVED,
                         "ownerAdmissionKey": key,
@@ -130,7 +150,7 @@ class AdmissionState:
                 ),
                 _change(
                     document_header_key(identifier),
-                    {"fiscalStatus": FiscalStatus.ACCEPTED},
+                    {"fiscalStatus": accepted},
                     {
                         "admissionKey": key,
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
@@ -144,11 +164,32 @@ class AdmissionState:
                         TRANSPORT_EXPIRY_ATTRIBUTE: int((at + TRANSPORT_TTL).timestamp()),
                     },
                 ),
-                _intent(target, identifier, at),
-                *self._feed(target, identifier, at),
+                *self._record_number(document),
+                enqueue_turn(document, at),
+                *append_feed(self._store, document, accepted, at),
             )
         )
         return True
+
+    def _record_number(self, document: DocumentProgress) -> tuple[StateOperation, ...]:
+        header = self.header(document.identifier)
+        if header is None:
+            raise AdmissionError(UNAVAILABLE)
+        match header.attributes:
+            case {"seriesKey": str(partition), "sequential": int(sequential)}:
+                series = SeriesIdentity.read(partition)
+                if series.environment != document.target.environment:
+                    raise AdmissionError(UNAVAILABLE)
+                number = series.number(sequential)
+                if self._store.get_strong(number) is not None:
+                    return ()
+                return (_create(number, {"documentId": document.identifier}),)
+            case _ if (
+                "seriesKey" not in header.attributes and "sequential" not in header.attributes
+            ):
+                return ()
+            case _:
+                raise AdmissionError(UNAVAILABLE)
 
     def pending(
         self, admission_key: str, environment: FiscalEnvironment
@@ -182,11 +223,22 @@ class AdmissionState:
 
     def abandon(self, pending: PendingAdmission) -> None:
         key, identifier = pending.admission_key, pending.document_id
+        abandoned = AdmissionRecordState.apply(
+            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ABANDONED), self._observer
+        )
+        fiscal_abandoned = FiscalStatus.apply(
+            Transition(
+                FiscalStatus.ADMISSION_PENDING,
+                FiscalStatus.ABANDONED,
+                TransitionCause.ADMISSION_DECIDED,
+            ),
+            self._observer,
+        )
         self._store.transact(
             (
                 _change(
                     admission_state_key(key),
-                    {"state": AdmissionRecordState.ABANDONED},
+                    {"state": abandoned},
                     {
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
@@ -208,38 +260,13 @@ class AdmissionState:
                 ),
                 _change(
                     document_header_key(identifier),
-                    {"fiscalStatus": FiscalStatus.ABANDONED},
+                    {"fiscalStatus": fiscal_abandoned},
                     {
                         "admissionKey": key,
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
                     },
                 ),
             )
-        )
-
-    def _feed(
-        self, target: AdmissionTarget, document_id: str, at: datetime
-    ) -> tuple[StateOperation, StateOperation]:
-        partition = f"FEED#{target.environment}#{target.issuer_id}"
-        head = StateKey(partition, "HEAD")
-        current = self._store.get_strong(head)
-        previous = current.attributes.get("lastSeq") if current is not None else 0
-        if type(previous) is not int:
-            raise AdmissionError(UNAVAILABLE)
-        condition = ABSENT if current is None else StateCondition(equal={"lastSeq": previous})
-        sequence = previous + 1
-        event = StateItem(
-            StateKey(partition, encode_feed_sequence(sequence)),
-            {
-                "eventId": encode_ulid(at, randbits(ULID_ENTROPY_BITS)),
-                "seq": sequence,
-                "documentId": document_id,
-                "fiscalStatus": FiscalStatus.ACCEPTED,
-                "revision": INITIAL_REVISION,
-            },
-        )
-        return StatePut(StateItem(head, {"lastSeq": sequence}), (condition,)), StatePut(
-            event, (ABSENT,)
         )
 
 
@@ -270,26 +297,8 @@ def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePu
             "externalId": request.external_id,
             "activationGeneration": anchor.activation_generation,
             "revision": INITIAL_REVISION,
+            "seriesKey": request.number.series.partition,
+            "sequential": request.number.sequential,
+            "issueDate": request.number.issue_date.isoformat(),
         },
     )
-
-
-def _intent(target: AdmissionTarget, document_id: str, at: datetime) -> StatePut:
-    intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
-    record = StateItem(
-        StateKey(f"DOC#{document_id}", f"INTENT#{intent_id}"),
-        {
-            "intentId": intent_id,
-            "issuerId": target.issuer_id,
-            "resourceId": document_id,
-            "fiscalEnvironment": target.environment,
-            "revision": INITIAL_REVISION,
-            "operation": INVOICE_OPERATION,
-            "state": IntentStatus.PENDING,
-            DUE_PARTITION: due_shard(target.environment, intent_id),
-            DUE_TIME: epoch_ms(at),
-            "version": 0,
-            "publishCount": 0,
-        },
-    )
-    return StatePut(record, (ABSENT,))

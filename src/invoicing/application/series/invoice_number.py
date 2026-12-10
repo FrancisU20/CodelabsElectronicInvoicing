@@ -1,0 +1,37 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import date, datetime
+
+from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.series.series_identity import SeriesIdentity
+from invoicing.domain.hashing.canonical_json import JsonValue
+
+
+@dataclass(frozen=True, slots=True)
+class InvoiceNumber:
+    series: SeriesIdentity
+    sequential: int
+    issue_date: date
+
+    @classmethod
+    def read(
+        cls, scope: AdmissionScope, fields: dict[str, JsonValue], document_type: str
+    ) -> InvoiceNumber:
+        match fields:
+            case {
+                "estab": str(establishment),
+                "ptoEmi": str(point),
+                "secuencial": str(sequential),
+                "fechaEmision": str(issue_date),
+            } if re.fullmatch(r"[0-9]{9}", sequential) and int(sequential) > 0:
+                parsed = datetime.strptime(issue_date, "%d/%m/%Y").date()
+                if parsed.strftime("%d/%m/%Y") != issue_date:
+                    raise ValueError("Invalid issue date")
+                series = SeriesIdentity(
+                    scope.environment, scope.issuer_ruc, establishment, point, document_type
+                )
+                return cls(series, int(sequential), parsed)
+            case _:
+                raise ValueError("Invalid invoice series fields")

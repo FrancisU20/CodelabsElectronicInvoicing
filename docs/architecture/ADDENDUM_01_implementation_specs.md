@@ -53,7 +53,7 @@ Ante una transición ausente de las tablas se emite la métrica `InvalidTransiti
 | `ADMISSION_PENDING` | `ACCEPTED` por activación. `ABANDONED` es interno y corresponde a una decisión `ABANDONED` o `SUPERSEDED`. |
 | `ACCEPTED` | `ORDER_HOLD`, `NUMBER_CLAIMED`, `CONFLICT`. |
 | `ORDER_HOLD` | `NUMBER_CLAIMED`, `GAP_DECISION_REQUIRED`, `CONFLICT`. |
-| `GAP_DECISION_REQUIRED` | `ORDER_HOLD` por `WAIT`, `NUMBER_CLAIMED` por `SKIP_AND_CONTINUE` con turno, `CONFLICT`. |
+| `GAP_DECISION_REQUIRED` | `ORDER_HOLD` por `WAIT` o porque el secuencial anterior tomó el turno, `NUMBER_CLAIMED` por `SKIP_AND_CONTINUE` con turno, `CONFLICT`. |
 | `NUMBER_CLAIMED` | `SIGNED`, `CONFLICT`. Si la firma falla con `CERTIFICATE_NOT_ACTIVE`, se registra `errorCode` y se reintenta conservando el estado. |
 | `SIGNED` | `SUBMITTING`. |
 | `SUBMITTING` | `SUBMITTING` por R1 con `attemptId` nuevo, `SRI_RECEIVED`, `RETURNED`, `RECONCILING`. |
@@ -62,6 +62,10 @@ Ante una transición ausente de las tablas se emite la métrica `InvalidTransiti
 | `AUTH_PENDING` | `AUTHORIZED`, `NOT_AUTHORIZED`, `RECONCILING`. |
 | `RETURNED`, `NOT_AUTHORIZED` | `SIGNED` en la revisión n+1, únicamente mediante la operación de corrección con causal corregible. Son terminales mientras no exista esa corrección. |
 | `AUTHORIZED`, `CONFLICT`, `ABANDONED` | Terminales. |
+
+### Turno de serie
+
+El estado se deriva de los campos de `COUNTER`. `IDLE` puede pasar a `GAP_OPEN` al detectar el hueco o a `HELD` al tomar el turno. `GAP_OPEN` pasa a `HELD` si llega el número faltante y obtiene turno, o a `IDLE` por `SKIP_AND_CONTINUE`. `HELD` pasa a `IDLE` al registrar un resultado de recepción habilitante del intento vigente. `WAIT` conserva `GAP_OPEN` y reinicia la ventana en el documento. La resolución de salto pasa de `PREPARING` a `RECORDED` al confirmar el avance y la nueva intención. La preparación reserva el hash del ID antes del claim inmutable.
 
 ### Estado de entrega por intento
 
