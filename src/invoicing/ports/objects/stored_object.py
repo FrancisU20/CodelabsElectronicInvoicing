@@ -1,4 +1,5 @@
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from invoicing.ports.objects.object_ref import ObjectRef
 
@@ -7,3 +8,4 @@ from invoicing.ports.objects.object_ref import ObjectRef
 class StoredObject:
     reference: ObjectRef
     content: bytes
+    tags: Mapping[str, str] = field(default_factory=dict)
