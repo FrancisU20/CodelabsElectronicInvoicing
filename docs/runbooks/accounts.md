@@ -80,8 +80,13 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 
 ## Orden de aprovisionamiento de T0.4
 
-1. Completar para producción la [protección de GitHub](github_settings.md). Preparar el bootstrap en cada cuenta y región con la política de ejecución acotada. Las stacks base usan el qualifier `hnb659fds`. Las stacks de producción pasan exclusivamente el rol de ejecución de CloudFormation de ese bootstrap.
-2. Sintetizar con el inventario de cuentas y regiones y seleccionar solo `EvidenceStage/invoicing-evidence` para el primer aprovisionamiento en `evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack es obligatoria para evitar desplegar un origen con valores provisionales.
-3. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en el inventario. Hacer el build de `master` con los valores definitivos solo después de proteger la rama.
-4. Crear `DevStage/invoicing-dev-oidc` mediante el acceso humano de la cuenta de desarrollo. Verificar los claims con el [despachador](deploy_prod.md) y luego crear `ProdStage/invoicing-prod-oidc`. Habilitar `INVOICING_PROD_DEPLOY_ENABLED` para permitir el despliegue de las stacks base fiscales. Los cambios del rol OIDC se hacen por el procedimiento autorizado de aprovisionamiento.
-5. Completar la creación del control de correo antes de desplegar los componentes que lo consumen.
+1. Habilitar GitHub Pro y aplicar el [ruleset de `master`](github_settings.md).
+2. Ejecutar el [bootstrap con permisos acotados](#ejecutar-el-bootstrap-con-permisos-acotados) en cada cuenta y región. Las stacks base usan el qualifier `hnb659fds`. Las stacks de producción pasan exclusivamente el rol de ejecución de CloudFormation de ese bootstrap.
+3. Sintetizar con el inventario de cuentas y regiones y aprovisionar solo `EvidenceStage/invoicing-evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack evita desplegar un origen con valores provisionales.
+4. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en `INVOICING_CDK_TARGETS`. Generar el build de `master` con los valores definitivos.
+5. Verificar los cuatro claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol).
+6. Aprovisionar `ProdStage/invoicing-prod-oidc` con el acceso humano autorizado de la cuenta de producción.
+7. [Crear y verificar el control de correo](#crear-el-control-de-correo) para `dev`, `certification` y `production`.
+8. Establecer `INVOICING_PROD_DEPLOY_ENABLED=true` para habilitar el despliegue de las stacks base fiscales.
+
+Para habilitar los despliegues de desarrollo, aprovisionar `DevStage/invoicing-dev-oidc` tras el bootstrap de `dev`, mediante el acceso humano de esa cuenta.

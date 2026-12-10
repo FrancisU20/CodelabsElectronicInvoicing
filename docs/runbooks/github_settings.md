@@ -17,6 +17,4 @@ La segunda consulta debe mostrar `use_default: true`, `use_immutable_subject: tr
 
 ## Habilitar producción
 
-1. Configurar `INVOICING_CDK_TARGETS` a partir de [la plantilla de cuentas y regiones](../../infra/targets.example.json) y de los ARN de claves obtenidos al aprovisionar `EvidenceStage`. Los números de cuenta de ejemplo se reservan para synth y pruebas.
-2. Ejecutar el modo de verificación de claims documentado en [despliegue de producción](deploy_prod.md). Comparar los cuatro valores con [A6](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc).
-3. Tras confirmar el ruleset sin excepciones, el resultado de los claims y el alcance de las políticas de bootstrap, aprovisionar el rol de producción de acuerdo con [el runbook de cuentas](accounts.md). Activar `INVOICING_PROD_DEPLOY_ENABLED` con valor `true` para autorizar el despachador.
+Seguir el [orden de aprovisionamiento de T0.4](accounts.md#orden-de-aprovisionamiento-de-t04). Configurar `INVOICING_CDK_TARGETS` con [la plantilla de cuentas y regiones](../../infra/targets.example.json) y los ARN definitivos de `EvidenceStage`. Reservar los números de cuenta de ejemplo para synth y pruebas. Establecer `INVOICING_PROD_DEPLOY_ENABLED=true` al completar los pasos previos, incluida la verificación del control de correo.
