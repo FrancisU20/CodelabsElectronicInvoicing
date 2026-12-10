@@ -21,6 +21,7 @@ KEY_MANAGEMENT_ACTIONS = [
     "kms:EnableKeyRotation",
     "kms:GetKeyPolicy",
     "kms:GetKeyRotationStatus",
+    "kms:ListResourceTags",
     "kms:TagResource",
     "kms:UntagResource",
     "kms:UpdateKeyDescription",

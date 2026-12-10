@@ -11,6 +11,16 @@ ACCOUNT = "111111111111"
 REGION = "us-east-1"
 PROVIDER = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
 ROLE_ARN_PREFIX = f"arn:aws:iam::{ACCOUNT}:role/"
+KMS_KEY_HANDLER_ACTIONS = {
+    "kms:CreateKey",
+    "kms:PutKeyPolicy",
+    "kms:EnableKeyRotation",
+    "kms:TagResource",
+    "kms:DescribeKey",
+    "kms:GetKeyPolicy",
+    "kms:GetKeyRotationStatus",
+    "kms:ListResourceTags",
+}
 
 
 @pytest.mark.parametrize(
@@ -43,6 +53,13 @@ def test_execution_policy_has_no_wildcard_action_and_scopes_iam(
     }
 
     assert actions.isdisjoint({"*", "kms:DisableKey", "kms:ScheduleKeyDeletion"})
+    assert actions >= KMS_KEY_HANDLER_ACTIONS
+    assert [
+        statement["Action"]
+        for statement in statements
+        for resource in statement["Resource"]
+        if resource == "*" or resource.endswith((":::*", "table/*"))
+    ] == [["kms:CreateKey"]]
     assert iam_resources == expected_identities
     ssm_permissions = [
         (action, resource)
