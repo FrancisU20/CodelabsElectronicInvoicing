@@ -7,10 +7,10 @@ from botocore.config import Config
 from botocore.response import StreamingBody
 from botocore.stub import Stubber
 
+from invoicing.adapters.email.simulated_email_sender import SimulatedEmailSender
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
-from simulators.email.simulated_email_sender import SimulatedEmailSender
 
 ACCOUNT = "111111111111"
 ARN = f"arn:aws:lambda:us-east-1:{ACCOUNT}:function:invoicing-dev-email-simulator"

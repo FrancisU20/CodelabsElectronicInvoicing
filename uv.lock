@@ -253,6 +253,9 @@ wheels = [
 name = "codelabs-electronic-invoicing"
 version = "0.1.0"
 source = { editable = "." }
+dependencies = [
+    { name = "httpx" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -261,7 +264,6 @@ dev = [
     { name = "boto3-stubs", extra = ["dynamodb", "lambda"] },
     { name = "constructs" },
     { name = "cryptography" },
-    { name = "httpx" },
     { name = "hypothesis" },
     { name = "lxml" },
     { name = "mypy" },
@@ -274,6 +276,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "httpx", specifier = "==0.29.0" }]
 
 [package.metadata.requires-dev]
 dev = [
@@ -282,7 +285,6 @@ dev = [
     { name = "boto3-stubs", extras = ["dynamodb", "lambda"], specifier = ">=1.44.22" },
     { name = "constructs", specifier = ">=10,<11" },
     { name = "cryptography", specifier = "==51.0.1" },
-    { name = "httpx", specifier = "==0.29.0" },
     { name = "hypothesis" },
     { name = "lxml", specifier = "==6.2.1" },
     { name = "mypy" },

@@ -25,5 +25,6 @@
 | §1.2 | `infra.bootstrap_policy.execution_policy` | `tests/unit/infrastructure/test_bootstrap_policy.py` | T0.4 |
 | §2.2, ADR 011 | `tools.spike_sign_and_send`, `tools.xades_spike` | `tests/unit/test_xades_spike.py` y comparación local documentada en `docs/reports/T0.5.md` | T0.5 |
 | §1.1, §5.1, §17 P-04 y P-14 (parcial) | `simulators.sri`, `simulators.dynamo_store` | `tests/unit/simulators/test_sri.py`, `test_dynamo_store.py` | T0.6 |
-| §10.1, §17 P-12 y P-13 (parcial) | `simulators.email` | `tests/unit/simulators/test_email.py`, `test_email_adapter.py` | T0.6 |
+| §10.1, §17 P-12 y P-13 (parcial) | `simulators.email` | `tests/unit/simulators/test_email.py` | T0.6 |
+| §1.1, §10.1 | `invoicing.adapters.sri_soap.dev_dispatcher_auth`, `invoicing.adapters.email.simulated_email_sender` | `tests/unit/adapters/test_dev_dispatcher_auth.py`, `test_simulated_email_sender.py` | T0.6 |
 | §1.1, §9 | `infra.simulator_stack` | `tests/unit/infrastructure/test_simulators.py` | T0.6 |

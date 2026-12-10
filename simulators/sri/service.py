@@ -13,6 +13,7 @@ RECEPTION = "validarComprobante"
 AUTHORIZATION = "autorizacionComprobante"
 LOSS_DELAY_MS = 21_000
 MAX_SCENARIO_DELAY_MS = 25_000
+PROCESSING_CODE = "70"
 
 
 def control(store: SimulatorStore, request: Mapping[str, object]) -> dict[str, object]:
@@ -32,6 +33,8 @@ def control(store: SimulatorStore, request: Mapping[str, object]) -> dict[str, o
         code = text(request, "code") if scenario is Scenario.RETURNED else ""
         if code and not fullmatch(r"[0-9]{1,3}", code):
             raise ValueError("Invalid return code")
+        if code == PROCESSING_CODE:
+            raise ValueError("Register PROCESSING for return code 70")
         delay = number(request, "delayMs", 0, MAX_SCENARIO_DELAY_MS)
         authorization_delay = number(request, "authorizationDelayMs", 0, MAX_SCENARIO_DELAY_MS)
         attributes = {
@@ -69,13 +72,13 @@ def _receive(store: SimulatorStore, key: AccessKey) -> Reply:
         return Reply("DEVUELTA", "43", delay)
     if scenario is Scenario.TIMEOUT_BEFORE_RECEIPT:
         return Reply(scenario.value, delay_ms=max(delay, LOSS_DELAY_MS))
-    if scenario in {Scenario.RETURNED, Scenario.PROCESSING}:
-        return Reply(
-            "DEVUELTA", "70" if scenario is Scenario.PROCESSING else attributes["code"], delay
-        )
+    if scenario is Scenario.RETURNED:
+        return Reply("DEVUELTA", attributes["code"], delay)
     accepted = store.write(SimulatorRecord(key.partition, key.receipt_key, {}), unique=True)
     if not accepted:
         return Reply("DEVUELTA", "43", delay)
+    if scenario is Scenario.PROCESSING:
+        return Reply("DEVUELTA", PROCESSING_CODE, delay)
     if scenario is Scenario.RESPONSE_LOST_AFTER_RECEIPT:
         return Reply(scenario.value, delay_ms=max(delay, LOSS_DELAY_MS))
     return Reply("RECIBIDA", delay_ms=delay)

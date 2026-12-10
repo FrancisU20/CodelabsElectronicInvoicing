@@ -3,11 +3,10 @@ from typing import TYPE_CHECKING
 
 from botocore.exceptions import ClientError, ConnectionClosedError, ReadTimeoutError
 
+from invoicing.adapters.email.simulator_contract import ACCEPTED, DEV, SEND
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
-from simulators.email.service import ACCEPTED, DEV
-from simulators.inputs import record
 
 if TYPE_CHECKING:
     from mypy_boto3_lambda import LambdaClient
@@ -22,14 +21,14 @@ class SimulatedEmailSender:
         if function_arn != expected:
             raise ValueError("Expected the configured dev email simulator ARN")
         retries: object = getattr(client.meta.config, "retries", None)
-        if not record(retries) or retries.get("total_max_attempts") != 1:
+        if not isinstance(retries, dict) or retries.get("total_max_attempts") != 1:
             raise ValueError("Disable SDK retries for simulated email submissions")
         self._client = client
         self._function_arn = function_arn
 
     def send(self, request: EmailSendRequest) -> EmailSendResult:
         payload = {
-            "operation": "send",
+            "operation": SEND,
             "environment": DEV,
             "runId": request.recipient.partition(".")[0],
             "recipient": request.recipient,
@@ -51,7 +50,7 @@ class SimulatedEmailSender:
             raise
         if (
             not reply.get("FunctionError")
-            and record(outcome)
+            and isinstance(outcome, dict)
             and outcome.get("outcome") == ACCEPTED
         ):
             message_id = outcome.get("messageId")

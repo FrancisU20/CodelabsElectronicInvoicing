@@ -86,8 +86,6 @@ class SimulatorStack(Stack):
                     "**/__pycache__/",
                     "**/*.pyc",
                     "**/.gitkeep",
-                    "**/dev_dispatcher.py",
-                    "**/simulated_email_sender.py",
                 ],
             ),
         )

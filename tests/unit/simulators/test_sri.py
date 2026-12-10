@@ -2,9 +2,7 @@ from base64 import b64encode
 
 import httpx
 import pytest
-from botocore.credentials import Credentials
 
-from simulators.sri.dev_dispatcher import DevDispatcherAuth
 from simulators.sri.scenario import Scenario
 from simulators.sri.service import control
 from simulators.sri.soap import AUTHORIZATION_PATH, RECEPTION_PATH, handle_soap
@@ -15,6 +13,11 @@ OTHER_KEY = "1012202601000000000000110010010000000021234567818"
 FAKE_URL = "https://synthetic.lambda-url.us-east-1.on.aws/"
 SOAP_ENVELOPE = '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>'
 SOAP_END = "</s:Body></s:Envelope>"
+AUTHORIZATION_BODY = (
+    SOAP_ENVELOPE + '<a:autorizacionComprobante xmlns:a="http://ec.gob.sri.ws.autorizacion">'
+    f"<claveAccesoComprobante>{ACCESS_KEY}</claveAccesoComprobante></a:autorizacionComprobante>"
+    + SOAP_END
+).encode()
 pytestmark = pytest.mark.arch("§5.1")
 
 
@@ -62,14 +65,10 @@ def test_authorization_after_read_timeout_distinguishes_persisted_receipt(
             raise httpx.ReadTimeout("Synthetic read timeout", request=request)
         return httpx.Response(status, content=body)
 
-    authorization = (
-        '<a:autorizacionComprobante xmlns:a="http://ec.gob.sri.ws.autorizacion">'
-        f"<claveAccesoComprobante>{ACCESS_KEY}</claveAccesoComprobante></a:autorizacionComprobante>"
-    )
     with httpx.Client(transport=httpx.MockTransport(respond), base_url=FAKE_URL) as client:
         with pytest.raises(httpx.ReadTimeout):
             client.post(RECEPTION_PATH, content=_invoice())
-        reply = client.post(AUTHORIZATION_PATH, content=SOAP_ENVELOPE + authorization + SOAP_END)
+        reply = client.post(AUTHORIZATION_PATH, content=AUTHORIZATION_BODY)
     assert expected in reply.content
 
 
@@ -105,35 +104,30 @@ def test_calls_are_counted_per_access_key() -> None:
     assert control(store, {"operation": "calls", "accessKey": ACCESS_KEY})["count"] == 2
 
 
-@pytest.mark.parametrize(
-    ("scenario", "code"), [(Scenario.RETURNED, "39"), (Scenario.PROCESSING, "70")]
-)
-def test_reception_returns_configured_fault_and_latency(scenario: Scenario, code: str) -> None:
+def test_reception_returns_configured_fault_and_latency() -> None:
     store = MemorySimulatorStore()
-    _register(store, scenario, code="39", delayMs=250)
+    _register(store, Scenario.RETURNED, code="39", delayMs=250)
     _, body, delay = handle_soap(store, RECEPTION_PATH, _invoice())
-    assert f"<identificador>{code}</identificador>".encode() in body and delay == 250
+    assert b"<identificador>39</identificador>" in body and delay == 250
+    assert (
+        b"<numeroComprobantes>0</numeroComprobantes>"
+        in handle_soap(store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
+    )
 
 
-@pytest.mark.arch("§1.1")
-@pytest.mark.parametrize("host", ["cel.sri.gob.ec", "celcer.sri.gob.ec", "custom.sri.gob.ec"])
-def test_dev_dispatcher_rejects_sri_hosts(host: str) -> None:
-    credentials = Credentials("synthetic-key", "synthetic-secret")
-    with pytest.raises(ValueError, match="configured Lambda URL"):
-        DevDispatcherAuth(f"https://{host}/", "us-east-1", credentials)
+def test_processing_return_keeps_key_registered() -> None:
+    store = MemorySimulatorStore()
+    _register(store, Scenario.PROCESSING, delayMs=250)
+
+    _, reception, delay = handle_soap(store, RECEPTION_PATH, _invoice())
+    assert b"<identificador>70</identificador>" in reception and delay == 250
+    assert (
+        b"<estado>AUTORIZADO</estado>"
+        in handle_soap(store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
+    )
+    assert b"<identificador>43</identificador>" in handle_soap(store, RECEPTION_PATH, _invoice())[1]
 
 
-@pytest.mark.arch("§1.1")
-def test_dev_dispatcher_signs_only_the_configured_destination() -> None:
-    credentials = Credentials("synthetic-key", "synthetic-secret")
-    auth = DevDispatcherAuth(FAKE_URL, "us-east-1", credentials)
-
-    def respond(request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"].startswith("AWS4-HMAC-SHA256 ")
-        assert "/us-east-1/lambda/aws4_request" in request.headers["Authorization"]
-        return httpx.Response(200)
-
-    with httpx.Client(auth=auth, transport=httpx.MockTransport(respond)) as client:
-        assert client.post(FAKE_URL, content=_invoice()).status_code == 200
-        with pytest.raises(ValueError, match="fixed dev destination"):
-            client.post("https://other.lambda-url.us-east-1.on.aws/", content=_invoice())
+def test_register_returned_rejects_processing_code() -> None:
+    with pytest.raises(ValueError, match="Register PROCESSING"):
+        _register(MemorySimulatorStore(), Scenario.RETURNED, code="70")
