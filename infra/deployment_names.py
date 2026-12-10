@@ -2,6 +2,10 @@ from aws_cdk import Stack
 
 CDK_BOOTSTRAP_QUALIFIER = "hnb659fds"
 DEV_FOUNDATION = "invoicing-dev-foundation"
+DEV_SIMULATORS = "invoicing-dev-simulators"
+DEV_SRI_SIMULATOR = "invoicing-dev-sri-simulator"
+DEV_EMAIL_SIMULATOR = "invoicing-dev-email-simulator"
+DEV_SIMULATOR_FUNCTIONS = (DEV_SRI_SIMULATOR, DEV_EMAIL_SIMULATOR)
 CERTIFICATION_FOUNDATION = "invoicing-certification-foundation"
 PRODUCTION_FOUNDATION = "invoicing-production-foundation"
 PROD_FOUNDATIONS = (CERTIFICATION_FOUNDATION, PRODUCTION_FOUNDATION)
