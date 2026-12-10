@@ -24,11 +24,13 @@ from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.services.fault_injector import FaultPoint
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_invoice_admission import (
     BODY,
     BUSINESS_KEY,
@@ -281,3 +283,70 @@ def test_superseded_loser_uses_replacement_reservation_without_abandonment_evide
     replacement = state.get_strong(BUSINESS_KEY)
     assert replacement is not None and replacement.attributes["resourceId"] != winner
     assert json.loads(replay.body)["id"] == replacement.attributes["resourceId"]
+
+
+@pytest.mark.arch("§4.1")
+def test_reconciler_never_deletes_reservation_owned_by_another_admission(
+    journal: MemoryObjectStore, state: MemoryStateStore, clock: MemoryClock
+) -> None:
+    _stop_admission(journal, state, clock, AFTER_RESERVATION)
+    replacement = StateItem(
+        BUSINESS_KEY,
+        {
+            "state": "ACTIVE",
+            "ownerAdmissionKey": _admission_key("request-beta"),
+            "resourceId": "replacement-document",
+            "payloadHash": "replacement-hash",
+        },
+    )
+    state.transact((StatePut(replacement),))
+    clock.advance(RESERVATION_LIFETIME + timedelta(milliseconds=1))
+    reconciler = AdmissionReconciler(state, journal, clock, MemoryFaultInjector())
+    key = admission_state_key(_admission_key("request-alpha"))
+
+    assert not reconciler.reconcile(key, SCOPE.environment)
+
+    assert state.get_strong(BUSINESS_KEY) == replacement
+    decision = journal.get(f"{_journal_root('request-alpha')}/decision.json")
+    assert decision is not None and json.loads(decision.content) == {"outcome": "ABANDONED"}
+
+
+@pytest.mark.arch("§1.1")
+@pytest.mark.parametrize("candidate", ["admission", "intent"])
+def test_reconcilers_skip_records_from_another_environment(
+    journal: MemoryObjectStore, state: MemoryStateStore, clock: MemoryClock, candidate: str
+) -> None:
+    identifier = _stop_admission(journal, state, clock, AFTER_RESERVATION)
+    faults = MemoryFaultInjector()
+    accepted = _client(journal, state, faults, clock).post(
+        SCOPE, "request-intent", BODY.replace("sale-test", "sale-intent")
+    )
+    assert accepted.status_code == 202
+    intent_doc = json.loads(accepted.body)["id"]
+    (intent,) = state.query_strong(
+        StateRange(f"DOC#{intent_doc}", "INTENT#", "INTENT#~"), limit=2
+    ).items
+    admission_key = _admission_key("request-alpha")
+    key = admission_state_key(admission_key)
+    observed = (key, StateKey(f"DOC#{identifier}", "HEADER"), BUSINESS_KEY, intent.key)
+    before = tuple(state.get_strong(record) for record in observed)
+    clock.advance(RESERVATION_LIFETIME + timedelta(milliseconds=1))
+    production = FiscalEnvironment.PRODUCTION
+    queue = MemoryQueue()
+    outbox = OutboxPublisher(
+        state, queue, clock, OutboxTiming(timedelta(seconds=5), timedelta(minutes=1))
+    )
+
+    if candidate == "admission":
+        result = AdmissionReconciler(state, journal, clock, faults).reconcile(key, production)
+    else:
+        result = outbox.reconcile(intent.key, production)
+
+    assert result is False
+    assert tuple(state.get_strong(record) for record in observed) == before
+    assert queue.messages() == ()
+    assert journal.get(f"{_journal_root('request-alpha')}/decision.json") is None
+    assert (
+        journal.get(f"admissions/{production}/{SCOPE.issuer_id}/{admission_key}/decision.json")
+        is None
+    )

@@ -209,3 +209,50 @@ def test_local_effect_can_complete_after_failed_republication_lease_expires(
     completed = state.get_strong(intent.key)
     assert completed is not None and completed.attributes["publishCount"] == 1
     assert {"dueAt", "dueShard", "publishing"}.isdisjoint(completed.attributes)
+
+
+@pytest.mark.arch("§7.1")
+@pytest.mark.parametrize("republish", [False, True])
+def test_local_effect_applies_once_when_two_deliveries_race(
+    monkeypatch: pytest.MonkeyPatch, republish: bool
+) -> None:
+    state = MemoryStateStore()
+    clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
+    outbox = OutboxPublisher(state, MemoryDeliveryQueue(), clock, TIMING)
+    intent = _open_intent(state, clock, MemoryObjectStore())
+    assert outbox.publish_pending(intent.key, SCOPE.environment)
+    header_key = StateKey(intent.key.partition_key, "HEADER")
+    effect = (StatePatch(header_key, StateChanges(increment={"localEffectCount": 1})),)
+    strong_read = state.get_strong
+
+    def interleave(key: StateKey) -> StateItem | None:
+        snapshot = strong_read(key)
+        if key == intent.key:
+            monkeypatch.setattr(state, "get_strong", strong_read)
+            if republish:
+                clock.advance(TIMING.published_timeout)
+                assert outbox.reconcile(intent.key, SCOPE.environment)
+            else:
+                assert (
+                    outbox.complete_effect(key, SCOPE.environment, 1, effect)
+                    == OutboxEffectOutcome.APPLIED
+                )
+        return snapshot
+
+    monkeypatch.setattr(state, "get_strong", interleave)
+
+    assert (
+        outbox.complete_effect(intent.key, SCOPE.environment, 1, effect)
+        == OutboxEffectOutcome.RETRY
+    )
+    if republish:
+        assert (
+            outbox.complete_effect(intent.key, SCOPE.environment, 1, effect)
+            == OutboxEffectOutcome.APPLIED
+        )
+    header = state.get_strong(header_key)
+    assert header is not None and header.attributes["localEffectCount"] == 1
+    assert (
+        outbox.complete_effect(intent.key, SCOPE.environment, 1, effect)
+        == OutboxEffectOutcome.ALREADY_DONE
+    )

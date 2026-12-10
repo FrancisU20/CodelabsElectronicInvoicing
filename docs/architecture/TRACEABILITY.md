@@ -42,3 +42,6 @@
 | §4.1, §6.2 | `AdmissionService._resolve_superseded` | `test_superseded_loser_receives_abandoned_after_winner_abandoned`, `test_superseded_loser_uses_replacement_reservation_without_abandonment_evidence` | T2.2 |
 | §7.1, Anexo 02 | `StateStore.query_due`, `DueReconciler.reconcile_shard` | `test_due_index_query_returns_only_sparse_items_up_to_now`, `test_reconciler_ignores_admission_before_due`, `test_reconciler_ignores_unknown_projection_without_stopping_page` | T2.2 |
 | §3, §7.1, §17 P-03 (parcial) | `OutboxPublisher` | `test_reconciler_republishes_unfinished_delivery_and_applies_local_effect_once`, `test_outbox_recovers_expired_claim_after_queue_failure`, `test_outbox_returns_retry_when_delivery_precedes_publish_confirmation`, `test_local_effect_can_complete_after_failed_republication_lease_expires` | T2.2 |
+| §7.1 | `OutboxPublisher.complete_effect` | `test_local_effect_applies_once_when_two_deliveries_race` | T2.2 |
+| §4.1, §7.4 | `AdmissionState.abandon` | `test_reconciler_never_deletes_reservation_owned_by_another_admission` | T2.2 |
+| §1.1 | `AdmissionState.pending`, `OutboxIntent.read` | `test_reconcilers_skip_records_from_another_environment` | T2.2 |
