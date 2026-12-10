@@ -1,5 +1,11 @@
+from pathlib import Path
+
 import pytest
+from aws_cdk import Stack
 from aws_cdk.assertions import Match, Template
+
+from infra.app import create_app
+from infra.settings import SETTINGS_VARIABLE, Targets
 
 
 @pytest.mark.arch("§7.1")
@@ -147,3 +153,34 @@ def test_foundations_leave_email_control_outside_cloudformation(
     dev_foundation.resource_count_is("AWS::SSM::Parameter", 0)
     certification_foundation.resource_count_is("AWS::SSM::Parameter", 0)
     prod_foundation.resource_count_is("AWS::SSM::Parameter", 0)
+
+
+@pytest.mark.arch("§7.5")
+@pytest.mark.arch("§12")
+def test_prod_replicates_to_same_region_evidence(monkeypatch: pytest.MonkeyPatch) -> None:
+    example = Path(__file__).resolve().parents[3] / "infra" / "targets.example.json"
+    monkeypatch.setenv(SETTINGS_VARIABLE, example.read_text())
+    app = create_app(Targets.from_environment())
+    production = app.node.find_child("ProdStage").node.find_child("invoicing-production-foundation")
+    custody = app.node.find_child("EvidenceStage").node.find_child("invoicing-evidence")
+    assert isinstance(production, Stack)
+    assert isinstance(custody, Stack)
+
+    destination = "arn:aws:s3:::invoicing-production-fiscal-333333333333-us-east-1"
+    role = "arn:aws:iam::222222222222:role/invoicing-replicate-production"
+    condition = {
+        "ArnEquals": {"aws:PrincipalArn": role},
+        "StringEquals": {"kms:ViaService": "s3.us-east-1.amazonaws.com"},
+    }
+    Template.from_stack(production).has_resource_properties(
+        "AWS::S3::Bucket",
+        {"ReplicationConfiguration": {"Rules": [{"Destination": {"Bucket": destination}}]}},
+    )
+    Template.from_stack(custody).has_resource_properties(
+        "AWS::KMS::Key",
+        {
+            "KeyPolicy": {
+                "Statement": Match.array_with([Match.object_like({"Condition": condition})])
+            }
+        },
+    )

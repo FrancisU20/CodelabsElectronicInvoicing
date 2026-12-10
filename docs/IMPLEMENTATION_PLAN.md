@@ -25,7 +25,7 @@
 | **T0.5** Spike del firmante XAdES | Comparar una librería Python y `xades4j` (Java) firmando una factura XML de ejemplo; verificador independiente; script local `tools/spike_sign_and_send.py` que Francisco ejecuta con **su** certificado contra `celcer` | Informe comparativo en el reporte; XML firmado que valida contra el XSD; **evidencia de Francisco**: `RECIBIDA` y `AUTORIZADO` en pruebas. El certificado nunca entra al repositorio. | §2.2, ADR 011 |
 | **T0.6** Simuladores | `simulators/sri`: recepción y autorización SOAP con escenarios configurables (`RECIBIDA`, `DEVUELTA` por código, código 70, timeout, respuesta perdida, sin coincidencias, latencia). `simulators/email`: aceptación, 5xx tras aceptación, eventos tardíos, quejas fuera de orden | Ambos simuladores usables desde las pruebas y desplegables en `dev`; escenarios documentados | §1.1, §5.1, §10 |
 
-**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco despliega `dev` y `evidence`.
+**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco autoriza cada operación en AWS de `dev` y `evidence`. La ejecución usa su perfil SSO de la cuenta correspondiente.
 
 ### Etapa 2 · Factura individual de punta a punta
 

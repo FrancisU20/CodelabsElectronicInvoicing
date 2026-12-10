@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import httpx
@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from signxml.algorithms import CanonicalizationMethod, DigestAlgorithm
 
+from tools.xades_spike.certification_invoice import CertificationInvoice
 from tools.xades_spike.invoice import DS, certification_key, parse_xml
 from tools.xades_spike.signing import sign_python
 from tools.xades_spike.sri import authorize, receive
@@ -17,6 +18,43 @@ from tools.xades_spike.sri_outcome import SriOutcome
 from tools.xades_spike.verification import RSA_SHA1, XADES, verify_signature
 
 EXAMPLE = Path(__file__).parents[2] / "tools/xades_spike/invoice.xml"
+
+
+@pytest.mark.arch("§2.2")
+def test_prepare_builds_certification_invoice_with_valid_access_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "tools.xades_spike.certification_invoice.randbelow", lambda _limit: 12_345_678
+    )
+    invoice = CertificationInvoice(
+        ruc="0000000000001",
+        business_name="EMISOR SINTETICO",
+        address="DIRECCION SINTETICA",
+        rimpe="entrepreneur",
+        accounting_required=True,
+    ).to_xml(date(2026, 2, 3))
+
+    key = certification_key(invoice)
+    assert len(key) == 49
+    assert key == "0302202601000000000000110010010123456791234567815"
+    root = parse_xml(invoice)
+    assert root.findtext("infoTributaria/ambiente") == "1"
+    assert root.findtext("infoTributaria/contribuyenteRimpe") == "CONTRIBUYENTE RÉGIMEN RIMPE"
+    assert root.findtext("infoFactura/obligadoContabilidad") == "SI"
+    tax = "infoFactura/totalConImpuestos/totalImpuesto"
+    assert root.findtext(f"{tax}/codigoPorcentaje") == "4"
+    assert root.findtext(f"{tax}/baseImponible") == "1.00"
+    assert root.findtext(f"{tax}/valor") == "0.15"
+    assert root.findtext("infoFactura/importeTotal") == "1.15"
+    assert root.findtext("infoFactura/pagos/pago/total") == "1.15"
+    assert [element.tag for element in root.findall("detalles/detalle/impuestos/impuesto/*")] == [
+        "codigo",
+        "codigoPorcentaje",
+        "tarifa",
+        "baseImponible",
+        "valor",
+    ]
 
 
 @pytest.mark.arch("§2.2")

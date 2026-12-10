@@ -1,6 +1,6 @@
 # Despliegue de producción
 
-Francisco despacha un build de `master` desde GitHub Actions cuando la protección de rama y el rol de producción están habilitados. La [configuración de GitHub](github_settings.md) establece los requisitos previos.
+El repositorio sigue en GitHub Free. Francisco usa el [despliegue manual con SSO](#despliegue-manual-con-sso). Los pasos del despachador se reservan para una futura habilitación de OIDC con protección efectiva de `master`. [Configuración de GitHub](github_settings.md)
 
 ## Verificar los claims antes de aprovisionar el rol
 
@@ -18,7 +18,7 @@ Comparar `aud`, `sub`, `job_workflow_ref` y `workflow` con la tabla de [A6](../a
 
 Seleccionar un ID de una ejecución de `Quality` exitosa por push a `master` después de activar la protección. Verificar que publicó el artefacto `cdk.out`. Iniciar **Deploy prod dispatch** desde `master` con ese ID y el modo de verificación desactivado. El job comprueba la rama, el origen del build, su digest y los destinos del ensamblado, publica el diff y despliega las stacks de infraestructura fiscal de `prod` a partir del mismo artefacto.
 
-## Despliegue manual de respaldo
+## Despliegue manual con SSO
 
 Francisco ejecuta este procedimiento con autorización de producción e IAM Identity Center. Configurar `invoicing_run_id` con el ID de un build de `master` aprobado y usar la versión del CLI de CDK definida por `Quality`.
 

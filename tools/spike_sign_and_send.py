@@ -2,6 +2,7 @@ import argparse
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 from getpass import getpass
 from pathlib import Path
 
@@ -10,6 +11,14 @@ import xmlsec
 from lxml import etree
 from signxml.exceptions import SignXMLException
 
+from invoicing.domain.civil_date import EstablishmentZone, civil_date
+from tools.xades_spike.certification_invoice import (
+    DEFAULT_SERIES_PART,
+    DEFAULT_VAT,
+    RIMPE_LEGENDS,
+    VAT_CODES,
+    CertificationInvoice,
+)
 from tools.xades_spike.invoice import DS, certification_key, parse_xml, validate_schema
 from tools.xades_spike.signing import read_identity, sign_java, sign_python
 from tools.xades_spike.sri import authorize, receive
@@ -29,6 +38,25 @@ def _write_private(path: Path, payload: bytes) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "wb") as destination:
         destination.write(payload)
+
+
+def _prepare(arguments: argparse.Namespace) -> None:
+    output_path = _outside_checkout(arguments.output)
+    invoice = CertificationInvoice(
+        ruc=arguments.ruc,
+        business_name=arguments.business_name,
+        address=arguments.address,
+        establishment=arguments.establishment,
+        emission_point=arguments.emission_point,
+        rimpe=arguments.rimpe,
+        accounting_required=arguments.accounting_required,
+        vat=arguments.vat,
+    )
+    payload = invoice.to_xml(civil_date(datetime.now(UTC), EstablishmentZone.GUAYAQUIL))
+    if arguments.schema is not None:
+        validate_schema(payload, arguments.schema)
+    _write_private(output_path, payload)
+    print("XML_PREPARED")
 
 
 def _sign(arguments: argparse.Namespace, invoice: bytes) -> None:
@@ -66,6 +94,17 @@ def _sign(arguments: argparse.Namespace, invoice: bytes) -> None:
 def _arguments() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Local XAdES experiment for SRI certification")
     operations = parser.add_subparsers(dest="operation", required=True)
+    preparation = operations.add_parser("prepare", help="Build an unsigned certification invoice")
+    preparation.add_argument("--ruc", required=True)
+    preparation.add_argument("--business-name", required=True)
+    preparation.add_argument("--address", required=True)
+    preparation.add_argument("--output", type=Path, required=True)
+    preparation.add_argument("--establishment", default=DEFAULT_SERIES_PART)
+    preparation.add_argument("--emission-point", default=DEFAULT_SERIES_PART)
+    preparation.add_argument("--rimpe", choices=RIMPE_LEGENDS)
+    preparation.add_argument("--accounting-required", action="store_true")
+    preparation.add_argument("--vat", type=int, choices=VAT_CODES, default=DEFAULT_VAT)
+    preparation.add_argument("--schema", type=Path)
     signing = operations.add_parser("sign", help="Sign and verify, optionally send once to celcer")
     signing.add_argument("invoice", type=Path)
     signing.add_argument("--schema", type=Path, required=True)
@@ -81,6 +120,9 @@ def _arguments() -> argparse.Namespace:
 def main() -> None:
     arguments = _arguments()
     try:
+        if arguments.operation == "prepare":
+            _prepare(arguments)
+            return
         invoice = arguments.invoice.read_bytes()
         access_key = certification_key(invoice)
         if arguments.operation == "sign":

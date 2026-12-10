@@ -724,27 +724,26 @@ Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido
 | Documentos/mes `prod` | `prod` | `dev` | **Subtotal AWS** | Recargo `F` | Correo plan B |
 |---:|---:|---:|---:|---:|---|
 | 1.000 | 12,26 | 4,20 | **16,46** | + 0,024 F | Tramo de 5.000/mes, USD 9 `[PUB]`: cubre 1.000 × 2 |
-| 10.000 | 16,96 | 4,20 | **21,16** | + 0,132 F | Tramo ≥ pico × 2 × 3 días (6.000 en el ejemplo) `[COT]` |
-| 100.000 | 63,91 | 4,20 | **68,11** | + 1,212 F | `[COT]` |
-| 1.000.000 | 533,45 | 4,20 | **537,65** | + 12,012 F | `[COT]` o plan privado |
+| 10.000 | 16,93 | 4,20 | **21,13** | + 0,132 F | Tramo ≥ pico × 2 × 3 días (6.000 en el ejemplo) `[COT]` |
+| 100.000 | 63,66 | 4,20 | **67,86** | + 1,212 F | `[COT]` |
+| 1.000.000 | 530,95 | 4,20 | **535,15** | + 12,012 F | `[COT]` o plan privado |
 
-Fórmula del subtotal AWS: `11,74 + 5,21712 × documentosProd / 10.000 + 4,20`.
+Fórmula del subtotal AWS: `11,74 + (5,21712 − 0,025) × documentosProd / 10.000 + 4,20`.
 
 **Notas del cálculo:**
 - **`dev` (1.000 sintéticos/mes, correo simulado, sin réplica):** 4,14 + 9 PUT/doc × 1.000 × 0,005/1.000 (0,045) + DynamoDB (≈ 0,01) = **4,20**.
 - **Recargo `F`:**
   - **Valor unitario regional:** tarifa pública `[PUB]` **pendiente de verificar** en la página de precios de SQS para us-east-1; se contrasta con la primera factura.
   - **Solicitudes calificadas:** consumo `[MED]`. Supuesto: 12 por documento (envío, recepción, borrado y cambio de visibilidad en varias colas) → 120.000 por cada 10.000 en `prod`.
-- **Réplica:** el modelo usa **otra región** (transferencia a USD 0,02/GB `[COT]` según el par). En **la misma región** no hay transferencia y se restan ≈ USD 0,025 por cada 10.000.
+- **Réplica:** el origen y la cuenta `evidence` están en `us-east-1`, la región que permite la SCP `region-guard` de la OU `Workloads`. Los escenarios descuentan ≈ USD 0,025 por cada 10.000 documentos del modelo histórico por la transferencia interregional. La custodia usa una cuenta separada y Object Lock y comparte el riesgo de una interrupción regional.
 - **KMS con Bucket Keys:** las solicitudes residuales (una por clave de datos de bucket y período) se estiman en < USD 0,01/mes por bucket `[MED]`.
 - **Brevo como principal todo el mes** (SES sin aprobar): se restan los USD 2,24 de SES por cada 10.000 y se suma un tramo ≥ 20.000 créditos/mes para 10.000 documentos `[COT]`.
 
-**Total mensual = subtotal AWS + coeficiente × `F` + plan de correo B.** Con el tramo de entrada (USD 9) a 10.000 documentos son ≈ USD 30,16 + 0,132 F, **pero ese tramo no cubre la contingencia de 6.000 créditos**.
+**Total mensual = subtotal AWS + coeficiente × `F` + plan de correo B.** Con el tramo de entrada (USD 9) a 10.000 documentos son ≈ USD 30,13 + 0,132 F, **pero ese tramo no cubre la contingencia de 6.000 créditos**.
 
 **Pendiente para cerrar el total:**
 - tramo de Brevo `[COT]`;
 - importe de `F` `[MED]`;
-- par de regiones de `evidence` `[COT]`;
 - avisos reales por documento, GB-s, tamaño de artefactos, logs y reintentos `[MED]`;
 - histórico de DynamoDB, PITR y S3, transferencia de salida y soporte AWS.
 
@@ -777,6 +776,8 @@ Fórmula del subtotal AWS: `11,74 + 5,21712 × documentosProd / 10.000 + 4,20`.
 
 ## 15. Validaciones pendientes y efecto sobre el piloto
 
+La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La prueba de réplica entre cuentas queda para el primer despliegue de los orígenes fiscales.
+
 | Tema | Responsable | Evidencia pendiente | Efecto sobre la salida a producción |
 |---|---|---|---|
 | Firmante XAdES conforme | CodeLabs | Comprobante autorizado por tipo en `CERTIFICATION` | **Bloquea** cada tipo sin evidencia |
@@ -791,7 +792,7 @@ Fórmula del subtotal AWS: `11,74 + 5,21712 × documentosProd / 10.000 + 4,20`.
 | Capacidad SOAP sostenible | CodeLabs con el SRI | Medición; límite acordado | **Limita** el volumen inicial |
 | Acceso a producción de SES | CodeLabs | Aprobación | No bloquea: `FORCE_BREVO` con el tramo adecuado |
 | Tramo de Brevo | CodeLabs | Cotización ≥ pico × avisos × autonomía | **Bloquea** si no cubre el pico del emisor piloto |
-| `F`, región de `evidence`, avisos reales | CodeLabs | Factura y medición | No bloquea; afecta el precio |
+| `F`, avisos reales | CodeLabs | Factura y medición | No bloquea; afecta el precio |
 | Parámetros `[MED]` (`orderHoldMax`, `reconcileAlertAfter`, umbrales, p99,9 de eventos) | CodeLabs | Medición en `CERTIFICATION` | Se sale con los valores conservadores |
 | IP fija | CodeLabs | Confirmación de que no aplica | Si aplica, **bloquea** |
 | LOPDP | CodeLabs | Contratos y región | **Bloquea** la salida |
@@ -877,5 +878,5 @@ Resolución **documental**. La ejecución de pruebas se registra por separado en
 | H-12 | §10.2, §13, §15, ADR 006 | Fórmula de créditos por pico, avisos y autonomía; capacidad expuesta; el saldo agotado no limita la admisión fiscal | Cotización del tramo (CodeLabs); P-13 |
 | H-13 | §7.4, §10.4, §12, P-12 | Control en SSM; cortes `C1` y `C2`; ingress conmutado antes del catch-up; habilitación separada por proveedor | Ejecución de P-12, secuencia 2 (CodeLabs) |
 | H-14 | §6, §9, ADR 008, P-10 | Medición desde `T0`; emisión de URL sin caché; acceso ≤ 5 min | Ejecución de P-10 (CodeLabs) |
-| H-25 | §13 | Flujos individual (15 PUT), lote (13N + 2) y recuperación; cifras de control reproducidas; `[PUB]`, `[COT]` y `[MED]` separados | Cotización de Brevo; `F` y región de `evidence` (CodeLabs) |
+| H-25 | §13 | Flujos individual (15 PUT), lote (13N + 2) y recuperación; cifras de control reproducidas; réplica en `us-east-1`; `[PUB]`, `[COT]` y `[MED]` separados | Cotización de Brevo y `F` (CodeLabs) |
 | H-31 | §6.1, ADR 015, P-11 | 20 dígitos; lectura desde la última entregada + 1; sufijo y concatenación distinguidos; prueba concurrente con reconsulta | Ejecución de P-11 (CodeLabs) |

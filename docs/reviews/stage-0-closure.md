@@ -1,6 +1,31 @@
 # Revisión de cierre de la etapa 0
 
-**Dictamen.** T2.1 puede empezar con fakes. El criterio de avance de la etapa 0 queda abierto y bloquea las tareas que dependen de la evidencia operativa.
+**Dictamen.** Etapa 0 cerrada el 10 de diciembre de 2026. Se cumple el criterio de avance de §16. La solicitud de acceso de producción a SES sigue pendiente y bloquea solo el correo real en `prod`.
+
+## Cierre formal
+
+| Criterio de §16 | Evidencia |
+| --- | --- |
+| Factura autorizada en `CERTIFICATION` | Francisco firmó con el candidato Python (`SriProfileSigner`) y su certificado real, envió a `celcer` y la consulta de autorización devolvió `AUTORIZADO`. Factura generada con `prepare`, sin leyenda RIMPE. La clave y el certificado quedan fuera del repositorio. |
+| Pruebas negativas de `dev` | Casos a–g aprobados sobre `dev` desplegado ([reporte T0 operativo](../reports/T0-operations.md)). Stacks y parámetro de control verificados en modo lectura en la [segunda revisión](T0-operations.md#segunda-revisión--79e1baf). |
+
+| Entregable de §16 | Estado |
+| --- | --- |
+| Cuatro cuentas | `dev`, `evidence` y `prod` en la OU `Workloads`, con la de administración. |
+| OIDC | `invoicing-dev-oidc` desplegado. El OIDC de `prod` queda suspendido por GitHub Free; `prod` se despliega a mano con SSO (A6). |
+| Simuladores | `invoicing-dev-simulators` desplegado. |
+| Spike del firmante | Python `AUTORIZADO`. Java sin ejecutar. |
+| Solicitud de SES | Pendiente. Bloquea el correo real en `prod`, no el avance. |
+| Parámetro SSM de control | `/invoicing/dev/email/control` creado. `certification` y `production` se crean con el primer despliegue de `prod`. |
+
+**Seguimiento:**
+- **T2.4.** Recomiendo fijar Python como firmante, porque es el único candidato con `AUTORIZADO`. Java queda como alternativa sin ejecutar; es decisión de Francisco.
+- **Antes de T2.4.** Enviar a `celcer` una factura con la leyenda de negocio popular, para resolver la divergencia entre la ficha v2.34 y el XSD 2.1.0 publicado.
+- **Antes del primer correo real en `prod`.** Registrar la solicitud de SES.
+
+## Estado anterior al cierre
+
+T2.1 puede empezar con fakes. Lo que sigue describe el estado al iniciar la revisión de cierre.
 
 Francisco confirmó esta interpretación de §16 el 10 de diciembre de 2026. El cierre formal exige una factura autorizada en `CERTIFICATION` y pruebas negativas sobre `dev` desplegado. T2.1 implementa la admisión y su handler con fakes. Esas pruebas no requieren firma, SRI ni AWS. [Arquitectura §16](../architecture/ARCHITECTURE_v3_4.md#16-plan-de-implementación) · [Plan de implementación](../IMPLEMENTATION_PLAN.md)
 
@@ -37,7 +62,8 @@ Base revisada `fcfcce2`. Quality pasó en el merge del PR #7. En una copia de `d
 | Python 3.12 del repositorio y Python 3.14 de la capa Codelabs | Decisión de Francisco para el runtime de Lambda | T2.10 |
 | Zona `Pacific/Galapagos` en Lambda | Verificar `tzdata` en el runtime | T2.10 |
 | Listado por prefijo en `ObjectStore` | Incorporarlo cuando lo necesiten supresiones o restauración | T2.8 o etapa 5 |
-| GitHub Pro y la regla de costo cero | Decisión de Francisco | Primer despliegue en `prod` |
+| GitHub Pro y la regla de costo cero | Decidido: GitHub Free y despliegue manual de `prod` con SSO. A6 actualizado en el PR #11 | Primer despliegue en `prod` |
+| Región de `evidence` frente a la SCP `region-guard` | Decidido: `us-east-1`. `EvidenceStage` desplegado ([T0 operativa](T0-operations.md)) | Primer despliegue en `prod` |
 
 ## Orden propuesto
 
