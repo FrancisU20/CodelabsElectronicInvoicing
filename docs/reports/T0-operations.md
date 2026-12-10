@@ -2,7 +2,7 @@
 
 ## Estado
 
-Despliegues de `dev` y `evidence` verificados en `us-east-1`. Las siete pruebas negativas de `dev` pasaron. La evidencia de `celcer` sigue pendiente para el cierre de la etapa 0.
+**Etapa 0 cerrada.** Pasaron las siete pruebas negativas sobre `dev` desplegado y se obtuvo una factura con estado `AUTORIZADO` en `CERTIFICATION`. Los despliegues de `dev` y `evidence` quedaron verificados en `us-east-1`.
 
 ## Cuentas y acceso
 
@@ -46,6 +46,6 @@ Se eliminaron los 13 registros sintéticos de la ejecución y se verificó con l
 
 ## `celcer`
 
-Python y Java siguen pendientes. Falta la carpeta local y el nombre del archivo `.p12`. La ejecución interactiva y el formato de evidencia están en [T0.5](T0.5.md#pendiente-para-francisco).
+Francisco generó la factura de certificación con `prepare`, sin `--rimpe`, y la firmó y envió a `celcer` con el candidato Python. La consulta `authorize` devolvió `AUTORIZADO`. Java quedó sin ejecutar en `celcer`. [Resultado de T0.5](T0.5.md#resultado-en-celcer)
 
-La etapa 0 sigue abierta. Se mantiene el dictamen que permite retomar T2.1 con fakes. [Revisión de cierre](../reviews/stage-0-closure.md)
+La solicitud de acceso de producción a SES sigue pendiente para el correo real en `prod`. [Revisión de cierre](../reviews/stage-0-closure.md)

@@ -51,3 +51,53 @@ El reporte no trae preguntas para el arquitecto. Sobre lo que plantea el mensaje
 2. Decidir cómo queda A6 con GitHub Free. Esa decisión cierra el hallazgo 3.
 3. Autorizar a Codex a continuar con `dev` sin esperar a `evidence`: stacks, control de correo y pruebas a–g.
 4. Pasar a Codex la carpeta local y el nombre del `.p12` para `celcer`. La contraseña la escribes tú.
+
+---
+
+# Segunda revisión · `79e1baf`
+
+**Dictamen:** Cambios menores
+**Commits revisados:** `a0d631d` (correcciones del dictamen anterior y operación en AWS) y `79e1baf` (`prepare`)
+
+## Verificación ejecutada
+
+- Ruff y formato limpios. `mypy src infra simulators tests`, el mismo alcance que Quality, sin errores. 134 pruebas pasaron.
+- `mypy --strict --explicit-package-bases` sobre `tools/spike_sign_and_send.py` y `tools/xades_spike/certification_invoice.py`: sin errores.
+- `prepare` con un RUC sintético, contra el XSD oficial 2.1.0, con salida fuera del repositorio:
+  - sin RIMPE: válido;
+  - `--rimpe entrepreneur`: válido;
+  - `--vat 0 --accounting-required`: válido;
+  - `--rimpe popular`: `DocumentInvalid`, como declara el reporte;
+  - un RUC de tres dígitos: `ValueError` de `AccessKey`.
+- En AWS, solo lectura con los perfiles de cada cuenta:
+  - `dev`: `CDKToolkit`, `invoicing-dev-foundation`, `invoicing-dev-oidc` e `invoicing-dev-simulators` en `CREATE_COMPLETE`, con protección contra terminación;
+  - `evidence`: `CDKToolkit` e `invoicing-evidence` en `us-east-1`, en `CREATE_COMPLETE` y con protección;
+  - `/invoicing/dev/email/control` en versión 1, con modo `OPEN` y los dos proveedores deshabilitados.
+
+## Hallazgos anteriores
+
+| # | Estado | Evidencia |
+|---|---|---|
+| 1 | Resuelto | `evidenceRegion` en `us-east-1`. `test_prod_replicates_to_same_region_evidence` verifica el bucket de destino y la condición `kms:ViaService`. `accounts.md` documenta `region-guard`. §13 y §15 cierran la región. |
+| 2 | Resuelto | `DevStage` se desplegó antes de `evidence`, y el reporte lo registra. Las pruebas a–g tienen resultado. |
+| 3 | Resuelto | A6, `github_settings.md`, `deploy_prod.md` y `accounts.md` registran GitHub Free y el despliegue manual con SSO. Los pasos OIDC figuran como suspendidos. |
+| 4 | Resuelto | `accounts.md` incluye los nombres en Organizations, el patrón de correo y la OU, sin IDs. |
+| 5 | Resuelto | La oración del renombrado ya no está en el reporte. |
+| 6 | Resuelto en `a0d631d`; desactualizado otra vez por `79e1baf` | Ver el hallazgo 8. |
+| 7 | Resuelto | `IMPLEMENTATION_PLAN.md:28`. |
+
+## Hallazgos nuevos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| 8 | Menor | `docs/reports/T0-operations.md`, sección `celcer` | Sigue diciendo "Python y Java siguen pendientes. Falta la carpeta local y el nombre del archivo `.p12`". Con `79e1baf`, el flujo es solo Python, `prepare` genera la factura y la carpeta privada ya tiene los XSD. | Reemplazar por: "`prepare` genera la factura de certificación. Falta que Francisco ejecute prepare → sign --send → authorize con Python. Java queda para después del resultado de Python." | No aplica. |
+
+## Respuestas a lo que plantea la entrega
+
+- **Negocio popular y XSD.** `contribuyenteRimpe` es opcional en el XSD 2.1.0 (`minOccurs="0"`). La prueba de `celcer` mide la aceptación de la firma XAdES. Para ese fin, conviene enviar sin `--rimpe` y dejar la leyenda fuera de esa variable. No se conoce un XSD oficial que la admita.
+- **La leyenda en el producto.** La divergencia entre la ficha v2.34 (Anexo 22) y el XSD publicado afecta a los emisores de negocio popular y debe resolverse antes de T2.4. Propuesta: después del `AUTORIZADO` de Python, enviar una segunda factura con la leyenda de negocio popular. Se valida localmente con una copia privada del XSD que admita ambas leyendas, para observar si `celcer` la acepta o devuelve un error de estructura. El resultado se registra en §15.
+- **Alcance de mypy en Quality.** `quality.yml:36` no incluye `tools/`. Es preexistente y no bloquea, porque `tools/` es un experimento local, pero el tipado de los spikes no queda protegido en CI.
+
+## Para Francisco
+
+Ejecutar el flujo de T0.5 sin `--rimpe` y con `obligadoContabilidad` en `NO`, que es el valor por defecto. Compartir solo los estados y códigos. Con `AUTORIZADO`, la etapa 0 queda lista para el cierre formal.
