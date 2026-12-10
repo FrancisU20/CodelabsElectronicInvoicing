@@ -15,6 +15,7 @@ from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
+from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.ingress_mode import IngressMode
@@ -74,13 +75,25 @@ def test_sri_client_rejects_other_environment_and_preserves_distinct_outcomes(
     pending = SriAuthorization(AuthorizationStatus.NOT_FOUND)
     client = sri_factory(environment, ((signed_xml, pre_send),), ((access_key, pending),))
 
-    with pytest.raises(ValueError):
+    with pytest.raises(EnvironmentMismatch):
         client.receive(FiscalEnvironment.PRODUCTION, signed_xml)
-    with pytest.raises(ValueError):
+    with pytest.raises(EnvironmentMismatch):
         client.authorize(FiscalEnvironment.PRODUCTION, access_key)
 
     assert client.receive(environment, signed_xml) == pre_send
     assert client.authorize(environment, access_key) == pending
+
+
+@pytest.mark.arch("§5.1")
+def test_sri_client_receive_preserves_every_returned_code_and_response(
+    sri_factory: SriFactory,
+) -> None:
+    environment = FiscalEnvironment.CERTIFICATION
+    signed_xml = b"<synthetic-invoice/>"
+    returned = SriReception(ReceptionStatus.RETURNED, ("43", "70"), b"<respuestaSolicitud/>")
+    client = sri_factory(environment, ((signed_xml, returned),), ())
+
+    assert client.receive(environment, signed_xml) == returned
 
 
 @pytest.mark.arch("§10.1")

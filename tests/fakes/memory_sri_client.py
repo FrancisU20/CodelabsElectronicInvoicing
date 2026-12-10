@@ -1,3 +1,4 @@
+from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.sri_authorization import SriAuthorization
 from invoicing.ports.services.sri_reception import SriReception
@@ -25,4 +26,6 @@ class MemorySriClient:
 
     def _require_environment(self, environment: FiscalEnvironment) -> None:
         if environment is not self._environment:
-            raise ValueError("SRI fiscal environment does not match the configured destination")
+            raise EnvironmentMismatch(
+                "SRI fiscal environment does not match the configured destination"
+            )

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -5,6 +6,7 @@ import pytest
 
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.write_conflict import WriteConflict
 
 pytestmark = [pytest.mark.arch("§7.2"), pytest.mark.arch("§7.3")]
 
@@ -41,3 +43,25 @@ def test_put_if_absent_competing_claimants_have_single_winner(object_store: Obje
     stored = object_store.get(key)
     assert stored is not None
     assert winners == (stored.content,)
+
+
+def test_put_if_absent_write_conflict_stores_nothing_and_retry_succeeds(
+    object_store_conflicts: tuple[ObjectStore, Callable[[int], None]],
+) -> None:
+    store, arm = object_store_conflicts
+    key = "claim/certification/demo/retry"
+    arm(1)
+
+    with pytest.raises(WriteConflict):
+        store.put_if_absent(key, b"claim")
+
+    assert store.get(key) is None
+    reference = store.put_if_absent(key, b"claim")
+    stored = store.get(key, version_id=reference.version_id)
+    assert stored is not None
+    assert (stored.reference, stored.content) == (reference, b"claim")
+
+    arm(1)
+    with pytest.raises(WriteConflict):
+        store.put_if_absent(key, b"other")
+    assert store.get(key) == stored

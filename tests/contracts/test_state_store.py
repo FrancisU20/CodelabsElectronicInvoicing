@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
@@ -14,7 +15,8 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateStore
-from invoicing.ports.state.state_value import StateValue
+from invoicing.ports.state.state_value import StateScalar, StateValue
+from invoicing.ports.write_conflict import WriteConflict
 
 pytestmark = pytest.mark.arch("§7.1")
 
@@ -179,3 +181,90 @@ def test_query_strong_reads_inclusive_ordered_pages_for_requested_partition(
     )
     assert first_page.next_sort_key == "SEQ#0001"
     assert second_page.next_sort_key is None
+
+
+def test_transact_condition_check_leaves_checked_item_unchanged(state_store: StateStore) -> None:
+    checked = StateItem(StateKey("DOC#demo", "ATTEMPT#current"), {"recorded": True})
+    written_key = StateKey("DOC#demo", "HEADER")
+    state_store.transact((StatePut(checked),))
+    state_store.transact(
+        (
+            StateCheck(checked.key, (StateCondition(equal={"recorded": True}),)),
+            StatePut(StateItem(written_key, {"fiscalStatus": "SIGNED"})),
+        )
+    )
+
+    assert state_store.get_strong(checked.key) == checked
+
+
+def test_transact_patch_missing_item_creates_it_with_initialized_counter(
+    state_store: StateStore,
+) -> None:
+    key = StateKey("BATCH#demo", "COUNTER#0#DONE")
+    state_store.transact((StatePatch(key, StateChanges(increment={"completed": 1})),))
+
+    assert state_store.get_strong(key) == StateItem(key, {"completed": 1})
+
+
+@pytest.mark.parametrize(("stored", "expected"), [(True, 1), (1, True)])
+def test_transact_equal_condition_distinguishes_boolean_from_number(
+    state_store: StateStore, stored: StateScalar, expected: StateScalar
+) -> None:
+    original = StateItem(StateKey("SERIES#demo", "COUNTER"), {"frozen": stored})
+    state_store.transact((StatePut(original),))
+
+    with pytest.raises(PreconditionFailed):
+        state_store.transact(
+            (
+                StatePatch(
+                    original.key,
+                    StateChanges(assign={"owner": "other"}),
+                    (StateCondition(equal={"frozen": expected}),),
+                ),
+            )
+        )
+
+    assert state_store.get_strong(original.key) == original
+
+
+def test_transact_more_than_100_operations_rejects_without_writing(
+    state_store: StateStore,
+) -> None:
+    operations = tuple(
+        StatePut(StateItem(StateKey("BATCH#demo", f"ITEM#{position}"), {}))
+        for position in range(1, 102)
+    )
+    with pytest.raises(ValueError):
+        state_store.transact(operations)
+
+    assert state_store.get_strong(StateKey("BATCH#demo", "ITEM#1")) is None
+
+
+@pytest.mark.arch("§6.2")
+def test_transact_write_conflict_applies_nothing_and_retry_succeeds(
+    state_store_conflicts: tuple[StateStore, Callable[[int], None]],
+) -> None:
+    store, arm = state_store_conflicts
+    reservation = StateItem(StateKey("ISSUER#demo", "EXT#retry"), {"ownerAdmissionKey": "demo"})
+    header = StateItem(StateKey("DOC#demo", "HEADER"), {"fiscalStatus": "ADMISSION_PENDING"})
+    absent = (StateCondition(item_exists=False),)
+    operations = (StatePut(reservation, absent), StatePut(header, absent))
+    arm(1)
+
+    with pytest.raises(WriteConflict):
+        store.transact(operations)
+
+    assert (store.get_strong(reservation.key), store.get_strong(header.key)) == (None, None)
+    store.transact(operations)
+    assert (store.get_strong(reservation.key), store.get_strong(header.key)) == (
+        reservation,
+        header,
+    )
+
+    arm(1)
+    with pytest.raises(WriteConflict):
+        store.transact(operations)
+    assert (store.get_strong(reservation.key), store.get_strong(header.key)) == (
+        reservation,
+        header,
+    )

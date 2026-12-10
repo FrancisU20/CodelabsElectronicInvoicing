@@ -55,6 +55,18 @@ def state_store() -> StateStore:
 
 
 @pytest.fixture
+def object_store_conflicts() -> tuple[ObjectStore, Callable[[int], None]]:
+    store = MemoryObjectStore()
+    return store, store.arm_write_conflicts
+
+
+@pytest.fixture
+def state_store_conflicts() -> tuple[StateStore, Callable[[int], None]]:
+    store = MemoryStateStore()
+    return store, store.arm_write_conflicts
+
+
+@pytest.fixture
 def queue_harness() -> tuple[Queue, Callable[[], tuple[IntentMessage, ...]]]:
     queue = MemoryQueue()
     return queue, queue.messages

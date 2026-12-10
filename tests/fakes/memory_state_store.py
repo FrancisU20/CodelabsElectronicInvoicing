@@ -13,6 +13,7 @@ from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateOperation
 from invoicing.ports.state.state_value import StateValue
+from tests.fakes.scripted_write_conflicts import ScriptedWriteConflicts
 
 TRANSACTION_ITEM_LIMIT = 100
 
@@ -21,6 +22,11 @@ class MemoryStateStore:
     def __init__(self) -> None:
         self._items: dict[StateKey, StateItem] = {}
         self._lock = Lock()
+        self._conflicts = ScriptedWriteConflicts()
+
+    def arm_write_conflicts(self, count: int) -> None:
+        with self._lock:
+            self._conflicts.arm(count)
 
     def get_strong(self, key: StateKey) -> StateItem | None:
         with self._lock:
@@ -47,10 +53,11 @@ class MemoryStateStore:
             return StatePage(page_items, page_keys[-1] if len(page_items) == limit else None)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
-        keys = {operation.key for operation in operations}
-        if not 1 <= len(operations) <= TRANSACTION_ITEM_LIMIT or len(keys) != len(operations):
-            raise ValueError("Transaction requires 1 to 100 distinct item keys")
         with self._lock:
+            self._conflicts.raise_if_armed()
+            keys = {operation.key for operation in operations}
+            if not 1 <= len(operations) <= TRANSACTION_ITEM_LIMIT or len(keys) != len(operations):
+                raise ValueError("Transaction requires 1 to 100 distinct item keys")
             if not all(self._allows(operation) for operation in operations):
                 raise PreconditionFailed("State transaction condition failed")
             replacements = {
