@@ -23,3 +23,4 @@
 | §7.5, §12 | `infra.storage.create_bucket`, `infra.replication`, `infra.evidence_stack.EvidenceStack` | `tests/unit/infrastructure/test_foundations.py` | T0.4 |
 | §10.4, §12 | `docs/runbooks/accounts.md` y `infra.foundation_stack.FoundationStack` | `test_foundations_leave_email_control_outside_cloudformation` | T0.4 |
 | §1.2 | `infra.bootstrap_policy.execution_policy` | `tests/unit/infrastructure/test_bootstrap_policy.py` | T0.4 |
+| §2.2, ADR 011 | `tools.spike_sign_and_send`, `tools.xades_spike` | `tests/unit/test_xades_spike.py` y comparación local documentada en `docs/reports/T0.5.md` | T0.5 |
