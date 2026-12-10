@@ -5,6 +5,7 @@ from invoicing.application.admission.admission_records import admission_key_from
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.due_index import epoch_ms
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
@@ -19,9 +20,15 @@ AFTER_ABANDONMENT_DECISION = FaultPoint("admission.after_abandonment_decision")
 
 class AdmissionReconciler:
     def __init__(
-        self, state: StateStore, objects: ObjectStore, clock: Clock, faults: FaultInjector
+        self,
+        state: StateStore,
+        objects: ObjectStore,
+        clock: Clock,
+        faults: FaultInjector,
+        *,
+        observer: TransitionObserver,
     ) -> None:
-        self._state = AdmissionState(state)
+        self._state = AdmissionState(state, observer)
         self._journal = AdmissionJournal(objects)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock

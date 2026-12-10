@@ -3,7 +3,6 @@ from secrets import randbits
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
-from invoicing.application.admission.admission_record_state import AdmissionRecordState
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
@@ -14,7 +13,6 @@ from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
-from invoicing.application.admission.reservation_state import ReservationState
 from invoicing.application.due_index import (
     DUE_ATTRIBUTES,
     DUE_PARTITION,
@@ -23,8 +21,13 @@ from invoicing.application.due_index import (
     epoch_ms,
 )
 from invoicing.domain.feed_sequence import encode_feed_sequence
+from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.domain.states.reservation_state import ReservationState
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_cause import TransitionCause
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
@@ -44,8 +47,9 @@ ADMISSION_TIMEOUT = timedelta(minutes=15)
 
 
 class AdmissionState:
-    def __init__(self, store: StateStore) -> None:
+    def __init__(self, store: StateStore, observer: TransitionObserver) -> None:
         self._store = store
+        self._observer = observer
 
     def header(self, identifier: str) -> StateItem | None:
         return self._store.get_strong(document_header_key(identifier))
@@ -108,11 +112,23 @@ class AdmissionState:
             if admission.attributes.get("resourceId") != identifier:
                 raise AdmissionError(UNAVAILABLE)
             return False
+        activated = AdmissionRecordState.apply(
+            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ACTIVE), self._observer
+        )
+        reserved = ReservationState.apply(
+            Transition(reservation.state, ReservationState.ACTIVE), self._observer
+        )
+        accepted = FiscalStatus.apply(
+            Transition(
+                FiscalStatus.ADMISSION_PENDING, FiscalStatus.ACCEPTED, TransitionCause.ACTIVATION
+            ),
+            self._observer,
+        )
         self._store.transact(
             (
                 _change(
                     admission_state_key(key),
-                    {"state": AdmissionRecordState.ACTIVE},
+                    {"state": activated},
                     {
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
@@ -121,7 +137,7 @@ class AdmissionState:
                 ),
                 _change(
                     business_key(target, external_id),
-                    {"state": ReservationState.ACTIVE},
+                    {"state": reserved},
                     {
                         "state": ReservationState.RESERVED,
                         "ownerAdmissionKey": key,
@@ -130,7 +146,7 @@ class AdmissionState:
                 ),
                 _change(
                     document_header_key(identifier),
-                    {"fiscalStatus": FiscalStatus.ACCEPTED},
+                    {"fiscalStatus": accepted},
                     {
                         "admissionKey": key,
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
@@ -182,11 +198,22 @@ class AdmissionState:
 
     def abandon(self, pending: PendingAdmission) -> None:
         key, identifier = pending.admission_key, pending.document_id
+        abandoned = AdmissionRecordState.apply(
+            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ABANDONED), self._observer
+        )
+        fiscal_abandoned = FiscalStatus.apply(
+            Transition(
+                FiscalStatus.ADMISSION_PENDING,
+                FiscalStatus.ABANDONED,
+                TransitionCause.ADMISSION_DECIDED,
+            ),
+            self._observer,
+        )
         self._store.transact(
             (
                 _change(
                     admission_state_key(key),
-                    {"state": AdmissionRecordState.ABANDONED},
+                    {"state": abandoned},
                     {
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
@@ -208,7 +235,7 @@ class AdmissionState:
                 ),
                 _change(
                     document_header_key(identifier),
-                    {"fiscalStatus": FiscalStatus.ABANDONED},
+                    {"fiscalStatus": fiscal_abandoned},
                     {
                         "admissionKey": key,
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,

@@ -10,6 +10,9 @@ from invoicing.application.outbox.outbox_intent import (
 )
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_cause import TransitionCause
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.messaging.queue import Queue
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
@@ -22,19 +25,24 @@ from invoicing.ports.write_conflict import WriteConflict
 
 
 class OutboxPublisher:
-    def __init__(self, store: StateStore, queue: Queue, clock: Clock, timing: OutboxTiming) -> None:
+    def __init__(
+        self,
+        store: StateStore,
+        queue: Queue,
+        clock: Clock,
+        timing: OutboxTiming,
+        *,
+        observer: TransitionObserver,
+    ) -> None:
         self._store = store
         self._queue = queue
         self._clock = clock
         self._timing = timing
+        self._observer = observer
 
     def publish_pending(self, key: StateKey, environment: FiscalEnvironment) -> bool:
         intent = self._read(key, environment)
-        return (
-            intent is not None
-            and intent.state == IntentStatus.PENDING
-            and self._publish(intent, IntentStatus.CLAIMED)
-        )
+        return intent is not None and intent.state == IntentStatus.PENDING and self._publish(intent)
 
     def reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
         intent = self._read(key, environment)
@@ -43,13 +51,13 @@ class OutboxPublisher:
             return False
         match intent.state:
             case IntentStatus.PENDING:
-                return self._publish(intent, IntentStatus.CLAIMED)
+                return self._publish(intent)
             case IntentStatus.CLAIMED:
                 if not self._reset_claim(intent, now):
                     return False
                 return self.publish_pending(key, environment)
             case IntentStatus.PUBLISHED:
-                return self._publish(intent, IntentStatus.PUBLISHED)
+                return self._publish(intent)
             case _:
                 return False
 
@@ -67,8 +75,12 @@ class OutboxPublisher:
             return OutboxEffectOutcome.ALREADY_DONE
         if intent.state != IntentStatus.PUBLISHED or self._publish_lease_is_open(intent):
             return OutboxEffectOutcome.RETRY
+        done = IntentStatus.apply(
+            Transition(intent.state, IntentStatus.DONE, TransitionCause.EFFECT_TRANSACTION),
+            self._observer,
+        )
         completed = StateChanges(
-            assign={"state": IntentStatus.DONE, "version": intent.next_version},
+            assign={"state": done, "version": intent.next_version},
             remove=DUE_ATTRIBUTES | {PUBLISHING},
         )
         if self._transact((StatePatch(key, completed, (intent.condition(),)), *effect)):
@@ -89,38 +101,51 @@ class OutboxPublisher:
         return OutboxIntent.read(stored, environment) if stored is not None else None
 
     def _reset_claim(self, intent: OutboxIntent, now: int) -> bool:
+        pending = IntentStatus.apply(
+            Transition(intent.state, IntentStatus.PENDING, TransitionCause.CLAIM_EXPIRED),
+            self._observer,
+        )
         return self._update(
             intent,
             StateChanges(
                 assign={
-                    "state": IntentStatus.PENDING,
+                    "state": pending,
                     "version": intent.next_version,
                     DUE_TIME: now,
                 }
             ),
         )
 
-    def _publish(self, intent: OutboxIntent, lease: IntentStatus) -> bool:
+    def _publish(self, intent: OutboxIntent) -> bool:
+        redrive = intent.state == IntentStatus.PUBLISHED
+        lease = (
+            intent.state
+            if redrive
+            else IntentStatus.apply(Transition(intent.state, IntentStatus.CLAIMED), self._observer)
+        )
+        cause = TransitionCause.REPUBLISH_WITH_INCREMENT if redrive else TransitionCause.STANDARD
+        published = IntentStatus.apply(
+            Transition(lease, IntentStatus.PUBLISHED, cause), self._observer
+        )
         leased_until = epoch_ms(self._clock.now() + self._timing.claim_timeout)
         claimed = StateChanges(
             assign={
-                "state": lease,
                 "version": intent.next_version,
                 DUE_TIME: leased_until,
-                PUBLISHING: lease == IntentStatus.PUBLISHED,
+                PUBLISHING: redrive,
+                **({} if redrive else {"state": lease}),
             }
         )
         if not self._update(intent, claimed):
             return False
         self._queue.publish(intent.message)
         locked = replace(intent, state=lease, version=intent.next_version, due_at=leased_until)
+        return self._finalize_publication(locked, published)
+
+    def _finalize_publication(self, locked: OutboxIntent, published: IntentStatus) -> bool:
         deadline = epoch_ms(self._clock.now() + self._timing.published_timeout)
         sent = StateChanges(
-            assign={
-                "state": IntentStatus.PUBLISHED,
-                "version": locked.next_version,
-                DUE_TIME: deadline,
-            },
+            assign={"state": published, "version": locked.next_version, DUE_TIME: deadline},
             increment={"publishCount": 1},
             remove=frozenset({PUBLISHING}),
         )

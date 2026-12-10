@@ -29,6 +29,7 @@ from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
 SCOPE = AdmissionScope("issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7)
 BODY = '{"documentType":"01","externalId":"sale-test","total":"12.50"}'
@@ -64,7 +65,10 @@ def _client(
     clock: MemoryClock | None = None,
 ) -> InvoiceHandler:
     instant = clock or MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
-    return InvoiceHandler(AdmissionService(objects, state, instant, faults), _validate_invoice)
+    return InvoiceHandler(
+        AdmissionService(objects, state, instant, faults, observer=RecordingTransitionObserver()),
+        _validate_invoice,
+    )
 
 
 def _validate_invoice(payload: PayloadValue) -> dict[str, PayloadValue]:

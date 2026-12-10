@@ -22,8 +22,9 @@ from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
-from invoicing.application.admission.reservation_state import ReservationState
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.reservation_state import ReservationState
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -39,10 +40,16 @@ AFTER_COMMIT = FaultPoint("admission.after_commit")
 
 class AdmissionService:
     def __init__(
-        self, objects: ObjectStore, state: StateStore, clock: Clock, faults: FaultInjector
+        self,
+        objects: ObjectStore,
+        state: StateStore,
+        clock: Clock,
+        faults: FaultInjector,
+        *,
+        observer: TransitionObserver,
     ) -> None:
         self._journal = AdmissionJournal(objects)
-        self._state = AdmissionState(state)
+        self._state = AdmissionState(state, observer)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock
         self._faults = faults
