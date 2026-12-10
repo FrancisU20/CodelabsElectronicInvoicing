@@ -490,7 +490,8 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | `staging/` | Cargas sin copiar | 7 días | No |
 | `manifests/` | Manifiestos inmutables | **El mayor entre** cierre del lote + 90 días y la retención de su anchor; 24 h sin anchor | Sí |
 | `admissions/` | Anchor (con payload) y `decision.json` | 90 días tras el estado final (≥ ventana PITR de 35 días) | Sí |
-| `claim/`, `signed/`, `attempts/`, `authorized/`, `delivered/` | Evidencia fiscal | 7 años | Sí |
+| `claim/` | Adjudicación de secuenciales | Sin expiración (Object Lock de 7 años y denegación de borrado, §7.2) | Sí |
+| `signed/`, `attempts/`, `authorized/`, `delivered/` | Evidencia fiscal | 7 años | Sí |
 | `deliveries/` | Solicitudes e intentos de entrega | 7 años | Sí |
 | `email-events/` | Eventos de entrega, rebote, queja y rechazo (no `send` ni `open`) | 90 días | Sí |
 | `suppressions/gen-<g>/<yyyy>/<mm>/<dd>/<hh>/<eventId>.json` | Ledger de supresiones por generación de ingreso | Hasta su levantamiento | Sí |

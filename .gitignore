@@ -15,3 +15,5 @@ dist/
 *.p12
 *.pfx
 .DS_Store
+
+cdk.out/

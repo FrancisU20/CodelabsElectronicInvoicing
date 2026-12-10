@@ -11,6 +11,8 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-24.04
+    env:
+      CDK_CLI_VERSION: "2.1149.0"
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -22,11 +24,33 @@ jobs:
           version: "0.13.8"
       - name: Install Python and dependencies
         run: uv sync --locked
+      - name: Set up Node for CDK
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
       - name: Lint
         run: uv run --locked ruff check .
       - name: Check formatting
         run: uv run --locked ruff format --check .
       - name: Check types
-        run: uv run --locked mypy src tests
+        run: uv run --locked mypy src infra tests
       - name: Run non-integration tests
         run: uv run --locked pytest -m "not integration"
+      - name: Synthesize using test accounts
+        run: |
+          INVOICING_CDK_TARGETS="$(cat infra/targets.example.json)" \
+            npx --yes --package "aws-cdk@$CDK_CLI_VERSION" cdk synth --quiet --no-lookups --no-notices
+      - name: Synthesize the master release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.INVOICING_CDK_TARGETS != ''
+        env:
+          INVOICING_CDK_TARGETS: ${{ vars.INVOICING_CDK_TARGETS }}
+        run: |
+          npx --yes --package "aws-cdk@$CDK_CLI_VERSION" cdk synth --quiet --no-lookups --no-notices \
+            --output "$RUNNER_TEMP/production-assembly"
+      - name: Publish the master release assembly
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master' && vars.INVOICING_CDK_TARGETS != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cdk.out
+          path: ${{ runner.temp }}/production-assembly
+          if-no-files-found: error

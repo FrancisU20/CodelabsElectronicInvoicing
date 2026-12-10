@@ -18,3 +18,8 @@
 | §9 | `ports.services.xml_signer.XmlSigner` | `test_xml_signer_sign_returns_bytes_for_bound_request` | T0.3 |
 | §2.2 | `ports.services.clock.Clock` | `test_clock_now_exposes_utc_and_advances_without_waiting` | T0.3 |
 | §7.2 | `ports.services.fault_injector.FaultInjector` | `test_fault_injector_hit_raises_once_at_armed_point` | T0.3 |
+| Anexo 02 §A6, §1.2 | `infra.ci_oidc_stack.CiOidcStack`, `infra.deployment_policy` | `tests/unit/infrastructure/test_oidc.py` | T0.4 |
+| §7.1, §12 | `infra.foundation_table.create_table` | `test_foundation_enables_pitr_and_one_keys_only_due_index` | T0.4 |
+| §7.5, §12 | `infra.storage.create_bucket`, `infra.replication`, `infra.evidence_stack.EvidenceStack` | `tests/unit/infrastructure/test_foundations.py` | T0.4 |
+| §10.4, §12 | `docs/runbooks/accounts.md` y `infra.foundation_stack.FoundationStack` | `test_foundations_leave_email_control_outside_cloudformation` | T0.4 |
+| §1.2 | `infra.bootstrap_policy.execution_policy` | `tests/unit/infrastructure/test_bootstrap_policy.py` | T0.4 |

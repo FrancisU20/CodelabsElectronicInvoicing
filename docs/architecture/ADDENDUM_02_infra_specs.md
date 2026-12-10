@@ -1,0 +1,38 @@
+# Anexo 02 · Especificaciones de infraestructura
+
+Este anexo precisa [la arquitectura v3.4](ARCHITECTURE_v3_4.md) para la infraestructura base.
+
+## A6 · Despliegue de producción con OIDC
+
+Francisco habilita GitHub Pro y protege `master` antes de aprovisionar el rol de producción. La protección exige PR, bloquea los pushes directos y forzados y no admite excepciones. La [configuración de GitHub](../runbooks/github_settings.md) documenta esta excepción para el repositorio.
+
+`deploy-prod-dispatch.yml` se ejecuta mediante `workflow_dispatch` y llama a `deploy-prod.yml`. El workflow reutilizable comprueba el evento manual, `refs/heads/master` y la ruta exacta del despachador antes de solicitar credenciales.
+
+| Condición de `GithubDeployProd` | Valor exacto con `StringEquals` |
+|---|---|
+| `token.actions.githubusercontent.com:aud` | `sts.amazonaws.com` |
+| `token.actions.githubusercontent.com:sub` | `repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780:ref:refs/heads/master` |
+| `token.actions.githubusercontent.com:job_workflow_ref` | `FrancisU20/CodelabsElectronicInvoicing/.github/workflows/deploy-prod.yml@refs/heads/master` |
+| `token.actions.githubusercontent.com:workflow` | `Deploy prod dispatch` |
+
+CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. Antes del primer despliegue, Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
+
+La ejecución manual recibe el ID del build de `master`, descarga `cdk.out` y verifica su SHA-256. El `cdk diff` se publica en el resumen y se despliega el mismo ensamblado. El [procedimiento manual](../runbooks/deploy_prod.md) queda disponible como respaldo.
+
+## Índice de vencimientos de intenciones
+
+| Elemento | Contrato |
+|---|---|
+| Inventario de T0.4 | Un índice, `GSI_DUE`. |
+| Clave de partición | `dueShard` (S) con formato `DUE#<fiscalEnvironment>#<00–15>`. |
+| Clave de orden | `dueAt` (N) en milisegundos UTC desde la época UNIX. |
+| Shard | `int(sha256(intentId).hexdigest()[:8], 16) % 16`. Cambiar el reparto requiere migración. |
+| Proyección | `KEYS_ONLY`. |
+
+El `reconciler` consulta de forma paginada los 16 shards de su ambiente con `dueAt <= now`. El índice es disperso. La transacción que marca `DONE` elimina `dueShard` y `dueAt`. El índice tiene consistencia eventual. El `reconciler` relee el ítem base con lectura fuerte y escribe condicionado a la versión de la intención.
+
+La propuesta de usar el mismo índice para admisiones, barreras de supresión y entregas inciertas queda pendiente de decisión en las tareas que implementan esos flujos.
+
+## Estado operativo del control de correo
+
+El parámetro `/invoicing/<env>/email/control` de §10.4 se inicializa una vez mediante el [runbook de cuentas](../runbooks/accounts.md#crear-el-control-de-correo). CloudFormation no administra el parámetro. Las restauraciones y los cambios de proveedor modifican el estado operativo en SSM y conservan la progresión de `ingressGeneration`.
