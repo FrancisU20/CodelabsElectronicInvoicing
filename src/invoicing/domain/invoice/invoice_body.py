@@ -7,7 +7,7 @@ from functools import cached_property
 from itertools import groupby
 
 from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.domain.invoice.invoice_amount import amount, optional_text, required_text
+from invoicing.domain.invoice.invoice_amount import amount, currency, optional_text, required_text
 from invoicing.domain.invoice.invoice_line import InvoiceLine
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
 
@@ -49,6 +49,7 @@ class InvoiceBody:
                     or invoice.declared_total != invoice.paid
                 ):
                     raise ValueError("Invoice total and payments do not match its lines")
+                _ = invoice.discount
                 return invoice
             case _:
                 raise ValueError("Invalid invoice details")
@@ -69,20 +70,22 @@ class InvoiceBody:
     def _sum_tax(
         rows: tuple[tuple[tuple[str, str], Decimal, Decimal], ...],
     ) -> tuple[Decimal, Decimal]:
-        return sum((row[1] for row in rows), ZERO), sum((row[2] for row in rows), ZERO)
+        return currency(sum((row[1] for row in rows), ZERO)), currency(
+            sum((row[2] for row in rows), ZERO)
+        )
 
     @property
     def subtotal(self) -> Decimal:
-        return sum((line.base for line in self.lines), ZERO)
+        return currency(sum((line.base for line in self.lines), ZERO))
 
     @property
     def discount(self) -> Decimal:
-        return sum((line.discount for line in self.lines), ZERO)
+        return currency(sum((line.discount for line in self.lines), ZERO))
 
     @property
     def total(self) -> Decimal:
-        return self.subtotal + sum((tax[1] for tax in self.taxes.values()), ZERO)
+        return currency(self.subtotal + sum((tax[1] for tax in self.taxes.values()), ZERO))
 
     @property
     def paid(self) -> Decimal:
-        return sum((payment.total for payment in self.payments), ZERO)
+        return currency(sum((payment.total for payment in self.payments), ZERO))

@@ -43,7 +43,6 @@ class InvoiceLine:
                 groups = {(tax.code, tax.percentage_code) for tax in parsed.taxes}
                 if not parsed.quantity or parsed.base < 0 or len(groups) != len(parsed.taxes):
                     raise ValueError("Invalid invoice line totals")
-                amount(format(parsed.base, ".2f"))
                 return parsed
             case _:
                 raise ValueError("Invalid invoice item")

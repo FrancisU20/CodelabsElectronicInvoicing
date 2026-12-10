@@ -367,9 +367,39 @@ def test_signing_recovers_archived_evidence_without_a_new_signature(rig: Signing
     )
 
 
+def _line_amount(
+    price: str, *, discount: str = "0", percentage: str = "0", rate: str = "0"
+) -> dict[str, JsonValue]:
+    return {
+        "codigoPrincipal": "SERVICE",
+        "descripcion": "SERVICIO SINTETICO",
+        "cantidad": "1",
+        "precioUnitario": price,
+        "descuento": discount,
+        "impuestos": [{"codigo": "2", "codigoPorcentaje": percentage, "tarifa": rate}],
+    }
+
+
 @pytest.mark.arch("§2")
 @pytest.mark.parametrize(
-    "changes", [{"detalles": []}, {"total": "9.99"}, {"razonSocialComprador": ""}]
+    "changes",
+    [
+        {"detalles": []},
+        {"total": "9.99"},
+        {"razonSocialComprador": ""},
+        {"fechaEmision": "10/12/2100"},
+        {
+            "total": "0.00",
+            "pagos": [{"formaPago": "01", "total": "0.00"}],
+            "detalles": [_line_amount("60000000000000.00", discount="60000000000000.00")] * 2,
+        },
+        {
+            "total": "1200000000001.00",
+            "pagos": [{"formaPago": "01", "total": "1200000000001.00"}],
+            "detalles": [_line_amount("600000000000.11")] * 2
+            + [_line_amount("0.68", percentage="4", rate="15")],
+        },
+    ],
 )
 def test_unrenderable_invoice_is_rejected_before_the_turn(
     rig: SigningTestRig, changes: dict[str, JsonValue]
