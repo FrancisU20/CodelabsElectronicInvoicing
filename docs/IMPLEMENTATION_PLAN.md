@@ -54,7 +54,7 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 
 ### Pendientes identificados en T0.3
 
-- **T2.1.** Decidir cómo responde la admisión ante `WriteConflict`. La opción conservadora propuesta es `409 ADMISSION_IN_PROGRESS` con `Retry-After`. El conflicto no demuestra que exista una reserva ganadora, por lo que requiere un caso de prueba propio.
+- **T2.1.** La respuesta ante `WriteConflict` previo a `COMMITTED` es `409 ADMISSION_IN_PROGRESS` con `Retry-After`. El valor inicial propuesto y el criterio de prueba están en el [dictamen de T2.1](reviews/T2.1.md).
 - **T2.8 o etapa 5.** Añadir el listado por prefijo a `ObjectStore` y su prueba de contrato en la primera tarea que lo necesite para enumerar supresiones (§10.4) o para restauración (§7.4).
 
 ## 3. Flujo por tarea

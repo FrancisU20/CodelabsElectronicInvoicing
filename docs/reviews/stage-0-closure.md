@@ -1,0 +1,44 @@
+# Revisión de cierre de la etapa 0
+
+**Dictamen.** T2.1 puede empezar con fakes. El criterio de avance de la etapa 0 queda abierto y bloquea las tareas que dependen de la evidencia operativa.
+
+Francisco confirmó esta interpretación de §16 el 10 de diciembre de 2026. El cierre formal exige una factura autorizada en `CERTIFICATION` y pruebas negativas sobre `dev` desplegado. T2.1 implementa la admisión y su handler con fakes. Esas pruebas no requieren firma, SRI ni AWS. [Arquitectura §16](../architecture/ARCHITECTURE_v3_4.md#16-plan-de-implementación) · [Plan de implementación](../IMPLEMENTATION_PLAN.md)
+
+## Aprobado e integrado en `dev`
+
+Base revisada `fcfcce2`. Quality pasó en el merge del PR #7. En una copia de `dev` pasaron Ruff, formato, mypy y 132 pruebas. El PR #7 integró los tres dictámenes de T0.5 y T0.6.
+
+| Tarea | PR | Dictamen final | Criterio del plan |
+| --- | --- | --- | --- |
+| T0.1 · Repositorio y calidad | [#1](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/1) | Aprobado en segunda revisión | Cumplido |
+| T0.2 · Núcleo de dominio | [#2](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/2) | Aprobado en tercera revisión | Cumplido |
+| T0.3 · Puertos y fakes | [#3](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/3) | Aprobado en segunda revisión | Cumplido. Pruebas de contrato en `tests/contracts/` |
+| T0.4 · Infraestructura CDK | [#4](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/4) | Aprobado en tercera revisión | Cumplido en el repositorio. La operación sigue pendiente |
+| T0.5 · Evaluación del firmante | [#5](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/5) | Aprobado en segunda revisión | Parcial. Falta la evidencia de Francisco de `RECIBIDA` y `AUTORIZADO` |
+| T0.6 · Simuladores | [#6](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/6) | Aprobado en segunda revisión | Usables en pruebas y sintetizados para `dev`. Despliegue pendiente |
+
+## Pendientes operativos
+
+| Pendiente | Evidencia requerida | Dónde empieza a bloquear |
+| --- | --- | --- |
+| T0.4 · Cuentas `dev` y `evidence`, bootstrap acotado, `EvidenceStage` y control de correo en SSM | Stacks desplegadas y verificación del parámetro con `get-parameter` | Primeras integraciones de adaptadores en `dev`. A más tardar, T2.10 |
+| T0.4 · GitHub Pro, ruleset de `master`, cuatro claims y `ProdStage/invoicing-prod-oidc` | Registro del despachador en modo verificación y aprovisionamiento del rol | Primer despliegue en la cuenta `prod`, incluida `CERTIFICATION` |
+| T0.6 · Simuladores desplegados en `dev` | `403` sin firma y `AUTORIZADO` después de `RESPONSE_LOST_AFTER_RECEIPT` | Integración de T2.5 y T2.8 en `dev` |
+| T0.5 · Dos envíos a `celcer` | Estado y códigos de Python y Java | Elección del firmante en T2.4. §15 exige comprobante autorizado por tipo para la salida a producción |
+| Pruebas negativas de `dev` (§16) | Resultados sobre `dev` desplegado | Cierre formal de etapa 0 e integración de T2.10 |
+| Solicitud de acceso de producción a SES (§16) | Constancia de la solicitud, aún sin registrar en repositorio ni runbooks | Correo real en `prod`, incluida certificación en T2.8 si aplica |
+
+## Decisiones y dependencias de la etapa 2
+
+| Tema | Decisión o responsable | Antes de |
+| --- | --- | --- |
+| `WriteConflict` en admisión | Respuesta `409 ADMISSION_IN_PROGRESS` con `Retry-After`. Valor inicial propuesto y pruebas en el [dictamen de T2.1](T2.1.md) | T2.1 |
+| `GSI_DUE` como índice único de vencimientos | Decisión de Francisco | T2.2 |
+| Python 3.12 del repositorio y Python 3.14 de la capa Codelabs | Decisión de Francisco para el runtime de Lambda | T2.10 |
+| Zona `Pacific/Galapagos` en Lambda | Verificar `tzdata` en el runtime | T2.10 |
+| Listado por prefijo en `ObjectStore` | Incorporarlo cuando lo necesiten supresiones o restauración | T2.8 o etapa 5 |
+| GitHub Pro y la regla de costo cero | Decisión de Francisco | Primer despliegue en `prod` |
+
+## Orden propuesto
+
+T2.1, T2.2, T2.3 y T2.7 pueden construirse con fakes mientras se completan las validaciones. T2.4 requiere los resultados de `celcer` para escoger el firmante. La integración de T2.5 y T2.8 en `dev` requiere los simuladores desplegados. T2.10 requiere completar el aprovisionamiento y registrar las pruebas negativas de `dev`.
