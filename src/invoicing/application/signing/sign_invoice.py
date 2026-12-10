@@ -26,6 +26,7 @@ from invoicing.ports.state.state_store import StateStore
 
 AFTER_INVOICE_XML = FaultPoint("invoice.after_xml")
 SIGNING_RETRY = timedelta(minutes=1)
+SIGNING_BLOCKED_METRIC = "SigningBlocked"
 
 
 class SignInvoice:
@@ -57,6 +58,7 @@ class SignInvoice:
             )
             evidence = self._signed_revision(document)
         except SigningError as error:
+            self._observer.increment(SIGNING_BLOCKED_METRIC)
             patch = update_document(document, StateChanges(assign={"errorCode": error.code}))
             return OutboxEffect((patch,), epoch_ms(self._clock.now() + SIGNING_RETRY))
         return OutboxEffect(

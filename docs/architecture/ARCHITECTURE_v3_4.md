@@ -380,7 +380,7 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 | Entidad | `PK` | `SK` |
 |---|---|---|
-| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`) |
+| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`, `ruc`, `businessName`, `headOffice`, `providerRuc`, `accountingRequired`, `rimpeProfile`) |
 | Cliente | `CLIENT#<clientId>` | `PROFILE` (`disabledAt`, `tokensValidAfter`, `tokenProfile`) |
 | Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
 | Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |

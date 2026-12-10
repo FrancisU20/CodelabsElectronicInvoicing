@@ -56,3 +56,5 @@
 | §7.3 | `SignedInvoiceArchive` | `test_signing_recovers_archived_evidence_without_a_new_signature` | T2.4 |
 | Anexo 01 §A1, §2 | `InvoiceRequest.from_payload`, `canonicalize_invoice`, `InvoiceBody` | `test_invoice_hash_canonicalizes_civil_date_and_fiscal_decimals`, `test_unrenderable_invoice_is_rejected_before_the_turn` | T2.4 |
 | §3, §7.3, §9 | `SignerHandler`, `LambdaXmlSigner`, `verify_signature`, `AwsCertificateStore` | `test_worker_invokes_the_signer_through_its_serialized_function_boundary`, `test_signing_does_not_complete_a_tampered_archived_invoice`, `test_certificate_store_does_not_accept_a_plaintext_parameter`, `test_signer_rejects_a_mismatched_schema_version_before_reading_certificate` | T2.4 |
+| §8, §9, §17 P-07 (certificados) | `ScopedXmlSigner`, `SigningRequest` | `test_signer_refuses_a_certificate_that_is_not_active`, `test_signer_rejects_a_request_outside_the_document_binding`, `test_signer_reuses_certificate_material_while_the_profile_is_unchanged` | T2.4 · revisión |
+| Anexo 01 §A4 | `SignInvoice.prepare` | `test_popular_business_profile_fails_closed_before_signing` verifica `SigningBlocked` y conserva `NUMBER_CLAIMED` | T2.4 · revisión |

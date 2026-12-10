@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 
-from invoicing.adapters.signing.scoped_xml_signer import ScopedXmlSigner
+from invoicing.adapters.signing.scoped_xml_signer import CERTIFICATE_CACHE_TTL, ScopedXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_journal import AdmissionJournal
@@ -149,7 +149,7 @@ class SigningTestRig:
 
     def request(self, document: str, *, access_key: str | None = None) -> SigningRequest:
         envelope = self.xml.render(ISSUER, access_key or self.access_key(document), PAYLOAD)
-        return SigningRequest(document, SCOPE.issuer_id, SCOPE.environment, envelope)
+        return SigningRequest(document, SCOPE.issuer_id, SCOPE.environment, envelope, revision=1)
 
     def patch_profile(self, fields: StateChanges) -> None:
         self.series.state.transact((StatePatch(PROFILE, fields, ()),))
@@ -160,8 +160,8 @@ def identity() -> tuple[CertificateMaterial, str]:
     return _generate_identity()
 
 
-def _generate_identity() -> tuple[CertificateMaterial, str]:
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+def _generate_identity(key_size: int = 2048) -> tuple[CertificateMaterial, str]:
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
     name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Synthetic SRI signer")])
     certificate = (
         x509.CertificateBuilder()
@@ -262,6 +262,7 @@ def test_popular_business_profile_fails_closed_before_signing(rig: SigningTestRi
 
     header = rig.series.attributes(document_header_key(document))
     assert header["errorCode"] == SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED
+    assert "SigningBlocked" in rig.series.observer.metrics
     assert header["fiscalStatus"] == FiscalStatus.NUMBER_CLAIMED
     rig.xml_spy.validate.assert_not_called()
     rig.signer_spy.sign.assert_not_called()
@@ -459,3 +460,141 @@ def test_signer_rejects_a_mismatched_schema_version_before_reading_certificate(
         rig.signer.sign(invalid)
 
     assert rig.certificates.accesses == []
+
+
+@pytest.mark.arch("P-07")
+@pytest.mark.parametrize("case", ["suspended", "expired", "weak-key", "suspended-during-read"])
+def test_signer_refuses_a_certificate_that_is_not_active(
+    rig: SigningTestRig, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, _pending = rig.adjudicate()
+    request = rig.request(document)
+    match case:
+        case "suspended":
+            rig.patch_profile(StateChanges(assign={"certificateStatus": "SUSPENDED"}))
+        case "expired":
+            rig.series.clock.advance(timedelta(days=2))
+        case "weak-key":
+            material, fingerprint = _generate_identity(key_size=1024)
+            rig.certificates.material[CERTIFICATE] = material
+            rig.patch_profile(StateChanges(assign={"activeCertificateFingerprint": fingerprint}))
+        case "suspended-during-read":
+            read = rig.certificates.read
+
+            def read_and_suspend(scope: CertificateScope) -> CertificateMaterial:
+                material = read(scope)
+                rig.patch_profile(StateChanges(assign={"certificateStatus": "SUSPENDED"}))
+                return material
+
+            monkeypatch.setattr(rig.certificates, "read", read_and_suspend)
+
+    with pytest.raises(SigningError, match=SigningErrorCode.CERTIFICATE_NOT_ACTIVE):
+        rig.signer.sign(request)
+
+
+@pytest.mark.arch("P-07")
+@pytest.mark.parametrize(
+    "case", ["revision", "status", "sequential", "access-key", "signed", "other-issuer"]
+)
+def test_signer_rejects_a_request_outside_the_document_binding(
+    rig: SigningTestRig, case: str
+) -> None:
+    document, _pending = rig.adjudicate()
+    request = _outside_document_binding(rig, rig.request(document), case)
+
+    with pytest.raises(SigningError, match=SigningErrorCode.SIGNING_SCOPE_MISMATCH):
+        rig.signer.sign(request)
+
+    assert rig.certificates.accesses == []
+
+
+def _outside_document_binding(
+    rig: SigningTestRig, request: SigningRequest, case: str
+) -> SigningRequest:
+    content = request.unsigned_xml
+    match case:
+        case "revision":
+            return replace(request, revision=2)
+        case "status":
+            rig.series.state.transact(
+                (
+                    StatePatch(
+                        document_header_key(request.document_id),
+                        StateChanges(assign={"fiscalStatus": FiscalStatus.SIGNED}),
+                        (),
+                    ),
+                )
+            )
+            return request
+        case "sequential":
+            return replace(
+                request,
+                unsigned_xml=content.replace(
+                    b"<secuencial>000001042</secuencial>", b"<secuencial>000001043</secuencial>"
+                ),
+            )
+        case "access-key":
+            access_key = rig.access_key(request.document_id)
+            key = AccessKey.decode(access_key)
+            numeric_code = f"{(int(key.numeric_code) + 1) % 10**8:08d}"
+            changed = replace(key, numeric_code=numeric_code).encode()
+            return replace(
+                request, unsigned_xml=content.replace(access_key.encode(), changed.encode())
+            )
+        case "signed":
+            return replace(
+                request,
+                unsigned_xml=content.replace(
+                    b"</factura>",
+                    b'<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#"/></factura>',
+                ),
+            )
+        case "other-issuer":
+            return _request_with_another_issuer(rig, request)
+        case _:
+            raise AssertionError("Unknown binding test case")
+
+
+def _request_with_another_issuer(rig: SigningTestRig, request: SigningRequest) -> SigningRequest:
+    issuer = "issuer-other"
+    scope = replace(CERTIFICATE, issuer_id=issuer)
+    material, fingerprint = _generate_identity()
+    rig.certificates.material[scope] = material
+    profile = {
+        **rig.series.attributes(PROFILE),
+        "ruc": "9999999998001",
+        "certificateStatus": "ACTIVE",
+        "activeCertificateVersion": scope.version,
+        "activeCertificateFingerprint": fingerprint,
+    }
+    rig.series.state.transact(
+        (
+            StatePut(
+                StateItem(StateKey(f"ISSUER#{issuer}", PROFILE.sort_key), profile),
+                (),
+            ),
+        )
+    )
+    return replace(request, issuer_id=issuer)
+
+
+@pytest.mark.arch("§8")
+def test_signer_reuses_certificate_material_while_the_profile_is_unchanged(
+    rig: SigningTestRig,
+) -> None:
+    document, _pending = rig.adjudicate()
+    request = rig.request(document)
+
+    assert rig.signer.sign(request)
+    assert rig.signer.sign(request)
+    assert rig.certificates.accesses == [CERTIFICATE]
+
+    rig.patch_profile(StateChanges(assign={"certificateStatus": "SUSPENDED"}))
+    with pytest.raises(SigningError, match=SigningErrorCode.CERTIFICATE_NOT_ACTIVE):
+        rig.signer.sign(request)
+    assert rig.certificates.accesses == [CERTIFICATE]
+
+    rig.patch_profile(StateChanges(assign={"certificateStatus": "ACTIVE"}))
+    rig.series.clock.advance(CERTIFICATE_CACHE_TTL + timedelta(seconds=1))
+    assert rig.signer.sign(request)
+    assert rig.certificates.accesses == [CERTIFICATE, CERTIFICATE]

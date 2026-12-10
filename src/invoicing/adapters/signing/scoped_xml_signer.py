@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta
 from hmac import compare_digest
 
 from cryptography import x509
@@ -20,11 +21,14 @@ from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.certificate_material_store import CertificateMaterialStore
+from invoicing.ports.services.certificate_scope import CertificateScope
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.signing_request import SigningRequest
 from invoicing.ports.state.state_store import StateStore
 
 MIN_RSA_BITS = 2048
+CERTIFICATE_CACHE_SIZE = 16
+CERTIFICATE_CACHE_TTL = timedelta(minutes=15)
 
 
 class ScopedXmlSigner:
@@ -39,6 +43,9 @@ class ScopedXmlSigner:
         self._certificates = certificates
         self._clock = clock
         self._invoice_xml = invoice_xml
+        self._identity_cache: dict[
+            tuple[CertificateScope, str], tuple[datetime, RSAPrivateKey, x509.Certificate]
+        ] = {}
 
     def sign(self, request: SigningRequest) -> bytes:
         root = self._check_document(request)
@@ -48,6 +55,7 @@ class ScopedXmlSigner:
         key, cert = self._load_identity(selected)
         if self._active(target, root) != selected:
             raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
+        self._remember_identity(selected, key, cert)
         try:
             signed = SriProfileSigner().sign(
                 root,
@@ -87,18 +95,16 @@ class ScopedXmlSigner:
         return ActiveCertificate.read(profile, target)
 
     def _load_identity(self, selected: ActiveCertificate) -> tuple[RSAPrivateKey, x509.Certificate]:
-        material = self._certificates.read(selected.scope)
-        try:
-            key, certificate, _chain = pkcs12.load_key_and_certificates(
-                material.pkcs12, material.password
-            )
-        except ValueError:
-            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE) from None
+        cache_key = (selected.scope, selected.fingerprint)
+        cached = self._identity_cache.get(cache_key)
+        if cached is not None and self._clock.now() < cached[0]:
+            _expires_at, key, certificate = cached
+        else:
+            self._identity_cache.pop(cache_key, None)
+            key, certificate = self._read_identity(selected)
         now = self._clock.now()
         if (
-            not isinstance(key, RSAPrivateKey)
-            or key.key_size < MIN_RSA_BITS
-            or certificate is None
+            key.key_size < MIN_RSA_BITS
             or not certificate.not_valid_before_utc <= now <= certificate.not_valid_after_utc
             or not compare_digest(
                 certificate.fingerprint(hashes.SHA256()).hex(), selected.fingerprint
@@ -106,6 +112,33 @@ class ScopedXmlSigner:
         ):
             raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
         return key, certificate
+
+    def _read_identity(self, selected: ActiveCertificate) -> tuple[RSAPrivateKey, x509.Certificate]:
+        material = self._certificates.read(selected.scope)
+        try:
+            key, certificate, _chain = pkcs12.load_key_and_certificates(
+                material.pkcs12, material.password
+            )
+        except ValueError:
+            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE) from None
+        if not isinstance(key, RSAPrivateKey) or certificate is None:
+            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
+        return key, certificate
+
+    def _remember_identity(
+        self, selected: ActiveCertificate, key: RSAPrivateKey, certificate: x509.Certificate
+    ) -> None:
+        cache_key = (selected.scope, selected.fingerprint)
+        if cache_key in self._identity_cache:
+            return
+        if len(self._identity_cache) >= CERTIFICATE_CACHE_SIZE:
+            oldest = next(iter(self._identity_cache))
+            del self._identity_cache[oldest]
+        self._identity_cache[cache_key] = (
+            self._clock.now() + CERTIFICATE_CACHE_TTL,
+            key,
+            certificate,
+        )
 
 
 def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Element:

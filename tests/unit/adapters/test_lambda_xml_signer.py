@@ -15,7 +15,9 @@ SIGNER_FUNCTION = "arn:aws:lambda:us-east-1:111111111111:function:invoice-signer
 
 @pytest.mark.arch("§3")
 def test_worker_invokes_the_signer_through_its_serialized_function_boundary() -> None:
-    request = SigningRequest("doc-test", "issuer-test", FiscalEnvironment.CERTIFICATION, b"<test/>")
+    request = SigningRequest(
+        "doc-test", "issuer-test", FiscalEnvironment.CERTIFICATION, b"<test/>", revision=1
+    )
     signed = b"<test>fixture-signature</test>"
     handler = SignerHandler(MemoryXmlSigner(((request, signed),)))
     client = Mock()

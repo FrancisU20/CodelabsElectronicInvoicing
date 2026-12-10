@@ -112,7 +112,11 @@ def test_email_sender_send_preserves_uncertain_attempt(email_factory: EmailFacto
 @pytest.mark.arch("§9")
 def test_xml_signer_sign_returns_bytes_for_bound_request(signer_factory: SignerFactory) -> None:
     request = SigningRequest(
-        "document-1", "issuer-1", FiscalEnvironment.CERTIFICATION, b"<invoice/>"
+        "document-1",
+        "issuer-1",
+        FiscalEnvironment.CERTIFICATION,
+        b"<invoice/>",
+        revision=1,
     )
     signature = b"<signed-invoice/>"
     signer = signer_factory(((request, signature),))
