@@ -37,4 +37,7 @@ strict = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "--strict-config --strict-markers"
-markers = ["integration: tests that require external services"]
+markers = [
+    "arch(section): behavior specified by an architecture section",
+    "integration: tests that require external services",
+]
