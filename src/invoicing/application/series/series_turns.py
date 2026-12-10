@@ -1,8 +1,8 @@
 from datetime import datetime, timedelta
-from secrets import randbits
+from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
-from invoicing.application.document_effects import ABSENT, append_feed
+from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
@@ -11,6 +11,7 @@ from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_updates import HOLD_FIELDS, hold_document, update_document
+from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.domain.states.transition import Transition
@@ -26,6 +27,8 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateValue
 
+NUMERIC_CODE_LIMIT = 10**8
+NORMAL_EMISSION = "1"
 ORDER_HOLD_MAX = timedelta(seconds=60)
 SERIES_NOT_INITIALIZED_METRIC = "SeriesNotInitialized"
 SERIES_GAP_STILL_OPEN_METRIC = "SeriesGapStillOpen"
@@ -53,10 +56,12 @@ class SeriesTurns:
         self._observer = observer
         self._hold = hold
 
-    def prepare(self, progress: DocumentProgress) -> OutboxEffect:
+    def load(self, progress: DocumentProgress) -> SeriesDocument | None:
+        return SeriesDocument.load(self._store, progress)
+
+    def prepare(self, document: SeriesDocument | None) -> OutboxEffect:
         now = self._clock.now()
         retry_at = epoch_ms(now + self._hold)
-        document = SeriesDocument.load(self._store, progress)
         if document is None:
             return OutboxEffect(retry_at=retry_at)
         if document.status not in TURN_CANDIDATES:
@@ -209,9 +214,11 @@ class SeriesTurns:
                 update_document(
                     document,
                     StateChanges(
-                        assign={"fiscalStatus": claimed}, remove=HOLD_FIELDS | {"errorCode"}
+                        assign={"fiscalStatus": claimed, "accessKey": _access_key(document)},
+                        remove=HOLD_FIELDS | {"errorCode"},
                     ),
                 ),
+                enqueue_turn(document.progress, now),
                 *self._reset_gap_document(document, counter, now),
                 *append_feed(self._store, document.progress, claimed, now),
             )
@@ -284,3 +291,18 @@ class SeriesTurns:
             StateChanges(assign={"fiscalStatus": status, "errorCode": code}, remove=HOLD_FIELDS),
         )
         return OutboxEffect((patch, *append_feed(self._store, document.progress, status, now)))
+
+
+def _access_key(document: SeriesDocument) -> str:
+    series = document.series
+    return AccessKey(
+        issue_date=document.issue_date,
+        document_type=series.document_type,
+        issuer_tax_id=series.ruc,
+        fiscal_environment=series.environment.sri_code,
+        establishment=series.establishment,
+        emission_point=series.point,
+        sequential=f"{document.sequential:09d}",
+        numeric_code=f"{randbelow(NUMERIC_CODE_LIMIT):08d}",
+        emission_type=NORMAL_EMISSION,
+    ).encode()

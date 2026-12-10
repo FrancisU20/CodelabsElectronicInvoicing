@@ -9,3 +9,4 @@ class SigningRequest:
     issuer_id: str
     environment: FiscalEnvironment
     unsigned_xml: bytes
+    revision: int = 1

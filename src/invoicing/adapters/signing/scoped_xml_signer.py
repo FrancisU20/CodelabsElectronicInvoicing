@@ -1,0 +1,139 @@
+from hmac import compare_digest
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
+from cryptography.hazmat.primitives.serialization import pkcs12
+from lxml import etree
+from signxml.exceptions import SignXMLException
+
+from invoicing.adapters.signing.active_certificate import ActiveCertificate
+from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
+from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
+from invoicing.adapters.signing.sri_signature_verifier import verify_signature
+from invoicing.adapters.signing.xml_parser import parse_invoice
+from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.signing.issuer_profile import load_issuer_profile
+from invoicing.application.signing.signing_error import SigningError
+from invoicing.application.signing.signing_error_code import SigningErrorCode
+from invoicing.domain.access_key import AccessKey
+from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.services.certificate_material_store import CertificateMaterialStore
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.signing_request import SigningRequest
+from invoicing.ports.state.state_store import StateStore
+
+MIN_RSA_BITS = 2048
+
+
+class ScopedXmlSigner:
+    def __init__(
+        self,
+        state: StateStore,
+        certificates: CertificateMaterialStore,
+        clock: Clock,
+        invoice_xml: SriInvoiceXml,
+    ) -> None:
+        self._state = state
+        self._certificates = certificates
+        self._clock = clock
+        self._invoice_xml = invoice_xml
+
+    def sign(self, request: SigningRequest) -> bytes:
+        root = self._check_document(request)
+        self._invoice_xml.validate(request.unsigned_xml)
+        target = AdmissionTarget(request.issuer_id, request.environment)
+        selected = self._active(target, root)
+        key, cert = self._load_identity(selected)
+        if self._active(target, root) != selected:
+            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
+        try:
+            signed = SriProfileSigner().sign(
+                root,
+                key=key,
+                cert=[cert],
+                reference_uri=f"#{INVOICE_ID}",
+                id_attribute="id",
+            )
+        except (SignXMLException, ValueError):
+            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+        content = etree.tostring(signed, encoding="UTF-8", xml_declaration=True)
+        self._invoice_xml.validate(content)
+        verify_signature(content, cert)
+        return content
+
+    def _check_document(self, request: SigningRequest) -> etree._Element:
+        header = self._state.get_strong(document_header_key(request.document_id))
+        if header is None:
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        fields = header.attributes
+        if (
+            fields.get("issuerId") != request.issuer_id
+            or fields.get("fiscalEnvironment") != request.environment
+            or fields.get("revision") != request.revision
+            or fields.get("fiscalStatus") != FiscalStatus.NUMBER_CLAIMED
+        ):
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        access_key = fields.get("accessKey")
+        if not isinstance(access_key, str):
+            raise SigningError(SigningErrorCode.ACCESS_KEY_MISSING)
+        return _check_xml_identity(request, access_key)
+
+    def _active(self, target: AdmissionTarget, root: etree._Element) -> ActiveCertificate:
+        profile = load_issuer_profile(self._state, target)
+        if profile is None or profile.attributes.get("ruc") != root.findtext("infoTributaria/ruc"):
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        return ActiveCertificate.read(profile, target)
+
+    def _load_identity(self, selected: ActiveCertificate) -> tuple[RSAPrivateKey, x509.Certificate]:
+        material = self._certificates.read(selected.scope)
+        try:
+            key, certificate, _chain = pkcs12.load_key_and_certificates(
+                material.pkcs12, material.password
+            )
+        except ValueError:
+            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE) from None
+        now = self._clock.now()
+        if (
+            not isinstance(key, RSAPrivateKey)
+            or key.key_size < MIN_RSA_BITS
+            or certificate is None
+            or not certificate.not_valid_before_utc <= now <= certificate.not_valid_after_utc
+            or not compare_digest(
+                certificate.fingerprint(hashes.SHA256()).hex(), selected.fingerprint
+            )
+        ):
+            raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
+        return key, certificate
+
+
+def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Element:
+    try:
+        key = AccessKey.decode(access_key)
+        root = parse_invoice(request.unsigned_xml)
+    except (ValueError, etree.LxmlError):
+        raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+    if (
+        key.fiscal_environment != request.environment.sri_code
+        or root.findtext("infoTributaria/ambiente") != key.fiscal_environment
+        or root.findtext("infoTributaria/claveAcceso") != access_key
+        or not _matches_access_key(root, key)
+        or root.get("id") != INVOICE_ID
+        or root.find(f".//{DS}Signature") is not None
+    ):
+        raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+    return root
+
+
+def _matches_access_key(root: etree._Element, key: AccessKey) -> bool:
+    expected = {
+        "infoTributaria/ruc": key.issuer_tax_id,
+        "infoTributaria/codDoc": key.document_type,
+        "infoTributaria/tipoEmision": key.emission_type,
+        "infoTributaria/estab": key.establishment,
+        "infoTributaria/ptoEmi": key.emission_point,
+        "infoTributaria/secuencial": key.sequential,
+        "infoFactura/fechaEmision": key.issue_date.strftime("%d/%m/%Y"),
+    }
+    return all(root.findtext(path) == value for path, value in expected.items())

@@ -19,6 +19,25 @@ class AccessKey:
     numeric_code: str
     emission_type: str
 
+    @classmethod
+    def decode(cls, value: str) -> "AccessKey":
+        digits = _digits(value, 49)
+        issued = date(int(digits[4:8]), int(digits[2:4]), int(digits[:2]))
+        key = cls(
+            issued,
+            digits[8:10],
+            digits[10:23],
+            digits[23],
+            digits[24:27],
+            digits[27:30],
+            digits[30:39],
+            digits[39:47],
+            digits[47],
+        )
+        if key.encode() != value:
+            raise ValueError("Invalid access key checksum")
+        return key
+
     def encode(self) -> str:
         components = (
             _digits(self.document_type, 2),

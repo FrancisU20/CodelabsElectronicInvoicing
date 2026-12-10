@@ -37,6 +37,25 @@ class AdmissionJournal:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
+    def payload(self, target: AdmissionTarget, key: str, document_id: str) -> dict[str, JsonValue]:
+        stored = self._objects.get(f"{_prefix(target, key)}/anchor.json")
+        if stored is None:
+            raise AdmissionError(UNAVAILABLE)
+        match _record(stored.content):
+            case {
+                "id": identifier,
+                "issuerId": issuer,
+                "fiscalEnvironment": environment,
+                "payload": dict(payload),
+            } if (
+                identifier == document_id
+                and issuer == target.issuer_id
+                and environment == target.environment
+            ):
+                return payload
+            case _:
+                raise AdmissionError(UNAVAILABLE)
+
     def create_anchor(self, request: InvoiceRequest, identifier: str) -> AdmissionAnchor:
         generation = request.scope.activation_generation
         record: JsonValue = {
