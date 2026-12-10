@@ -8,7 +8,7 @@ from invoicing.application.admission.admission_error import (
     UNAVAILABLE,
     AdmissionError,
 )
-from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
@@ -22,8 +22,8 @@ class AdmissionJournal:
     def __init__(self, objects: ObjectStore) -> None:
         self._objects = objects
 
-    def anchor(self, scope: AdmissionScope, key: str) -> AdmissionAnchor | None:
-        stored = self._objects.get(f"{_prefix(scope, key)}/anchor.json")
+    def anchor(self, target: AdmissionTarget, key: str) -> AdmissionAnchor | None:
+        stored = self._objects.get(f"{_prefix(target, key)}/anchor.json")
         if stored is None:
             return None
         match _record(stored.content):
@@ -48,20 +48,20 @@ class AdmissionJournal:
             "issuerId": request.scope.issuer_id,
             "activationGeneration": generation,
         }
-        key = f"{_prefix(request.scope, request.admission_key)}/anchor.json"
+        key = f"{_prefix(request.scope.target, request.admission_key)}/anchor.json"
         try:
             self._objects.put_if_absent(
                 key, canonical_json_bytes(record), tags={ANCHOR_TAG: "false"}
             )
         except PreconditionFailed:
-            existing = self.anchor(request.scope, request.admission_key)
+            existing = self.anchor(request.scope.target, request.admission_key)
             if existing is None:
                 raise AdmissionError(IN_PROGRESS) from None
             return existing
         return AdmissionAnchor(identifier, request.digest, generation)
 
-    def decision(self, scope: AdmissionScope, key: str) -> AdmissionDecision | None:
-        stored = self._objects.get(f"{_prefix(scope, key)}/decision.json")
+    def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
+        stored = self._objects.get(f"{_prefix(target, key)}/decision.json")
         if stored is None:
             return None
         match _record(stored.content):
@@ -82,26 +82,26 @@ class AdmissionJournal:
                 raise AdmissionError(UNAVAILABLE)
 
     def record(
-        self, scope: AdmissionScope, admission_key: str, decision: AdmissionDecision
+        self, target: AdmissionTarget, admission_key: str, decision: AdmissionDecision
     ) -> AdmissionDecision:
-        key = f"{_prefix(scope, admission_key)}/decision.json"
+        key = f"{_prefix(target, admission_key)}/decision.json"
         try:
             self._objects.put_if_absent(key, canonical_json_bytes(_decision_record(decision)))
         except PreconditionFailed:
-            existing = self.decision(scope, admission_key)
+            existing = self.decision(target, admission_key)
             if existing is None:
                 raise AdmissionError(IN_PROGRESS) from None
             return existing
         return decision
 
-    def mark_confirmed(self, scope: AdmissionScope, admission_key: str) -> None:
-        stored = self._objects.get(f"{_prefix(scope, admission_key)}/anchor.json")
+    def mark_confirmed(self, target: AdmissionTarget, admission_key: str) -> None:
+        stored = self._objects.get(f"{_prefix(target, admission_key)}/anchor.json")
         if stored is not None and stored.tags.get(ANCHOR_TAG) != "true":
             self._objects.set_tags(stored.reference, {**stored.tags, ANCHOR_TAG: "true"})
 
 
-def _prefix(scope: AdmissionScope, admission_key: str) -> str:
-    return f"admissions/{scope.environment}/{scope.issuer_id}/{admission_key}"
+def _prefix(target: AdmissionTarget, admission_key: str) -> str:
+    return f"admissions/{target.environment}/{target.issuer_id}/{admission_key}"
 
 
 def _record(content: bytes) -> JsonValue:
@@ -132,4 +132,6 @@ def _decision_record(decision: AdmissionDecision) -> JsonValue:
             "hash": decision.digest,
             "at": decision.decided_at.isoformat(),
         }
+    if decision.outcome == DecisionOutcome.ABANDONED:
+        return {"outcome": decision.outcome}
     raise ValueError("Unsupported admission decision")

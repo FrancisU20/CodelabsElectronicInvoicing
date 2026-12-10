@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
@@ -9,6 +10,10 @@ class AdmissionScope:
     client_id: str
     environment: FiscalEnvironment
     activation_generation: int
+
+    @property
+    def target(self) -> AdmissionTarget:
+        return AdmissionTarget(self.issuer_id, self.environment)
 
     def __post_init__(self) -> None:
         if not self.issuer_id or "/" in self.issuer_id or not self.client_id:

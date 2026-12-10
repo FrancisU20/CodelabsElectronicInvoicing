@@ -5,6 +5,7 @@ from threading import Barrier
 import pytest
 
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
@@ -19,6 +20,29 @@ from invoicing.ports.state.state_value import StateScalar, StateValue
 from invoicing.ports.write_conflict import WriteConflict
 
 pytestmark = pytest.mark.arch("§7.1")
+
+
+def test_due_index_query_returns_only_sparse_items_up_to_now(state_store: StateStore) -> None:
+    shard = "DUE#CERTIFICATION#01"
+    pending = StateKey("ADMISSION#pending", "STATE")
+    intent = StateKey("DOC#example", "INTENT#due")
+    records = (
+        StateItem(pending, {"state": "PENDING", "dueShard": shard, "dueAt": 10}),
+        StateItem(intent, {"state": "PUBLISHED", "dueShard": shard, "dueAt": 20}),
+        StateItem(StateKey("ADMISSION#later", "STATE"), {"dueShard": shard, "dueAt": 21}),
+        StateItem(StateKey("ADMISSION#active", "STATE"), {"state": "ACTIVE", "dueShard": shard}),
+        StateItem(StateKey("DOC#example", "INTENT#done"), {"state": "DONE", "dueAt": 10}),
+        StateItem(
+            StateKey("ADMISSION#other", "STATE"), {"dueShard": "DUE#CERTIFICATION#02", "dueAt": 10}
+        ),
+    )
+    state_store.transact(tuple(StatePut(record) for record in records))
+
+    page = state_store.query_due(shard, 20, None)
+
+    assert page.keys == (pending, intent)
+    assert page.cursor is None
+    assert state_store.query_due(shard, 20, DueCursor(10, pending)).keys == (intent,)
 
 
 def test_transact_failing_condition_preserves_every_item(state_store: StateStore) -> None:

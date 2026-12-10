@@ -1,5 +1,7 @@
 from typing import Protocol
 
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
@@ -18,5 +20,7 @@ class StateStore(Protocol):
     def query_strong(
         self, key_range: StateRange, *, limit: int, after: str | None = None
     ) -> StatePage: ...
+
+    def query_due(self, shard: str, until_ms: int, cursor: DueCursor | None) -> DuePage: ...
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None: ...

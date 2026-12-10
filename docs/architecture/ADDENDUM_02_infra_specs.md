@@ -21,19 +21,21 @@ CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin
 
 El despachador OIDC recibe el ID del build de `master`, descarga `cdk.out` y verifica su SHA-256. El `cdk diff` se publica en el resumen y se despliega el mismo ensamblado.
 
-## Índice de vencimientos de intenciones
+## Índice de vencimientos
 
 | Elemento | Contrato |
 |---|---|
-| Inventario de T0.4 | Un índice, `GSI_DUE`. |
+| Inventario | Un índice, `GSI_DUE`, compartido por intenciones y admisiones pendientes. |
 | Clave de partición | `dueShard` (S) con formato `DUE#<fiscalEnvironment>#<00–15>`. |
 | Clave de orden | `dueAt` (N) en milisegundos UTC desde la época UNIX. |
-| Shard | `int(sha256(intentId).hexdigest()[:8], 16) % 16`. Cambiar el reparto requiere migración. |
+| Shard | `int(sha256(identifier).hexdigest()[:8], 16) % 16`. Usar `intentId` para intenciones y `admissionKey` para admisiones. Cambiar el reparto requiere migración. |
 | Proyección | `KEYS_ONLY`. |
+| Admisiones | La reserva indexa `ADMISSION#…/STATE` con `dueAt` igual al instante de reserva más 15 min. La activación o el abandono eliminan ambos atributos en su transacción. |
+| Intenciones | La intención conserva ambos atributos mientras esté pendiente de publicar o completar. La transacción que marca `DONE` elimina ambos. |
 
-El `reconciler` consulta de forma paginada los 16 shards de su ambiente con `dueAt <= now`. El índice es disperso. La transacción que marca `DONE` elimina `dueShard` y `dueAt`. El índice tiene consistencia eventual. El `reconciler` relee el ítem base con lectura fuerte y escribe condicionado a la versión de la intención.
+El `reconciler` consulta de forma paginada los 16 shards de su ambiente con `dueAt <= now`. El índice disperso tiene consistencia eventual. El prefijo `ADMISSION#` de `PK` identifica una admisión y `INTENT#` de `SK` identifica una intención. El reconciliador registra e ignora claves desconocidas y sigue con la página.
 
-La propuesta de usar el mismo índice para admisiones, barreras de supresión y entregas inciertas queda pendiente de decisión en las tareas que implementan esos flujos.
+Antes de actuar, releer el ítem base con lectura fuerte. Para admisiones exigir `PENDING` y `dueAt <= now`, y resolver la decisión inmutable antes de liberar o activar. Para intenciones verificar de nuevo estado y vencimiento, y escribir con condición de versión. La extensión a barreras de supresión y entregas inciertas se decide en sus tareas.
 
 ## Estado operativo del control de correo
 
