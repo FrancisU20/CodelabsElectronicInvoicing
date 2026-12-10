@@ -12,11 +12,17 @@ dependencies = []
 dev = [
     "aws-cdk-lib==2.278.0",
     "constructs>=10,<11",
+    "cryptography==51.0.1",
+    "httpx==0.29.0",
     "hypothesis",
+    "lxml==6.2.1",
     "mypy",
     "pre-commit",
     "pytest",
     "ruff",
+    "signxml==5.4.0",
+    "types-lxml",
+    "xmlsec==1.3.18",
 ]
 
 [tool.uv.build-backend]
