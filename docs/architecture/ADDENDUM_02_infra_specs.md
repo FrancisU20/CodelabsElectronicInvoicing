@@ -4,7 +4,9 @@ Este anexo precisa [la arquitectura v3.4](ARCHITECTURE_v3_4.md) para la infraest
 
 ## A6 · Despliegue de producción con OIDC
 
-Francisco habilita GitHub Pro y protege `master` antes de aprovisionar el rol de producción. La protección exige PR, bloquea los pushes directos y forzados y no admite excepciones. La [configuración de GitHub](../runbooks/github_settings.md) documenta esta excepción para el repositorio.
+El repositorio privado permanece en GitHub Free. Francisco despliega en `prod` con su perfil SSO mediante el [procedimiento manual](../runbooks/deploy_prod.md#despliegue-manual-con-sso). `ProdStage/invoicing-prod-oidc` queda sin aprovisionar e `INVOICING_PROD_DEPLOY_ENABLED` queda sin definir.
+
+El diseño OIDC se reserva para cuando exista protección efectiva de `master`. La protección exige PR, bloquea los pushes directos y forzados y mantiene vacía la lista de excepciones. La [configuración de GitHub](../runbooks/github_settings.md) documenta las comprobaciones.
 
 `deploy-prod-dispatch.yml` se ejecuta mediante `workflow_dispatch` y llama a `deploy-prod.yml`. El workflow reutilizable comprueba el evento manual, `refs/heads/master` y la ruta exacta del despachador antes de solicitar credenciales.
 
@@ -15,9 +17,9 @@ Francisco habilita GitHub Pro y protege `master` antes de aprovisionar el rol de
 | `token.actions.githubusercontent.com:job_workflow_ref` | `FrancisU20/CodelabsElectronicInvoicing/.github/workflows/deploy-prod.yml@refs/heads/master` |
 | `token.actions.githubusercontent.com:workflow` | `Deploy prod dispatch` |
 
-CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. Antes del primer despliegue, Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
+CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. Antes de aprovisionar el rol OIDC, Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
 
-La ejecución manual recibe el ID del build de `master`, descarga `cdk.out` y verifica su SHA-256. El `cdk diff` se publica en el resumen y se despliega el mismo ensamblado. El [procedimiento manual](../runbooks/deploy_prod.md) queda disponible como respaldo.
+El despachador OIDC recibe el ID del build de `master`, descarga `cdk.out` y verifica su SHA-256. El `cdk diff` se publica en el resumen y se despliega el mismo ensamblado.
 
 ## Índice de vencimientos de intenciones
 

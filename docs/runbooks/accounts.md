@@ -2,19 +2,19 @@
 
 La cuenta de administración existente gestiona AWS Organizations, IAM Identity Center y facturación. Las otras tres cuentas se aprovisionan como miembros, según la [arquitectura §1.1](../architecture/ARCHITECTURE_v3_4.md#11-cuentas-y-ambientes-fiscales).
 
-| Cuenta lógica | Finalidad | Recursos de esta solución |
-|---|---|---|
-| Administración | Identidad, organización, políticas y facturación | Gestión de cuentas y acceso del personal |
-| `dev` | Desarrollo y pruebas automatizadas | Aplicación y simuladores con certificados sintéticos |
-| `prod` | Certificación y producción fiscal | Recursos propios por ambiente fiscal |
-| `evidence` | Custodia de réplicas | Buckets de destino y claves KMS de réplica |
+| Cuenta lógica | Nombre en Organizations | Finalidad | Recursos de esta solución |
+|---|---|---|---|
+| Administración | — | Identidad, organización, políticas y facturación | Gestión de cuentas y acceso del personal |
+| `dev` | `codelabs-invoicing-dev` | Desarrollo y pruebas automatizadas | Aplicación y simuladores con certificados sintéticos |
+| `prod` | `codelabs-invoicing-prod` | Certificación y producción fiscal | Recursos propios por ambiente fiscal |
+| `evidence` | `codelabs-invoicing-evidence` | Custodia de réplicas | Buckets de destino y claves KMS de réplica |
 
 ## Aprovisionar cuentas y acceso
 
 1. Entrar a AWS Organizations desde la cuenta de administración de Codelabs mediante IAM Identity Center con MFA. Confirmar primero si las cuentas de facturación ya existen para evitar duplicarlas.
-2. Aprovisionar las cuentas miembro `dev`, `prod` y `evidence` que falten, cada una con un correo corporativo exclusivo. Si la organización usa AWS Control Tower, usar su Account Factory. Colocar las cuentas en las unidades organizativas que autorice el administrador. [Creación de cuentas miembro en AWS Organizations](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_accounts_create.html)
+2. Aprovisionar las cuentas miembro que falten en el orden `dev`, `evidence`, `prod`. Usar un correo exclusivo con el patrón `aws-codelabs-invoicing-<cuenta>@<dominio corporativo>` y colocar las cuentas en la OU `Workloads`. [Creación de cuentas miembro en AWS Organizations](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_accounts_create.html)
 3. Asignar acceso por cuenta mediante grupos y conjuntos de permisos de IAM Identity Center. Separar el acceso humano de los roles de CI. Las cargas y los certificados reales se mantienen en las cuentas y ambientes fiscales de la tabla. [Administración de cuentas AWS](https://docs.aws.amazon.com/accounts/latest/reference/getting-started.html)
-4. Registrar los IDs de las cuentas, las regiones autorizadas y la correspondencia con cada perfil SSO en el inventario privado de operación. `CERTIFICATION` y `PRODUCTION` comparten la cuenta `prod` con despliegues distintos. La región de `evidence` se configura aparte.
+4. Registrar los IDs de las cuentas, las regiones autorizadas y la correspondencia con cada perfil SSO en el inventario privado de operación. `CERTIFICATION` y `PRODUCTION` comparten la cuenta `prod` con despliegues distintos. La SCP `region-guard` de `Workloads` limita los servicios regionales a `us-east-1`. Configurar tanto la región escritora como la región de `evidence` en `us-east-1`.
 5. Para cada cuenta, iniciar sesión con el perfil SSO asignado y comprobar el ID de la cuenta antes de aprovisionar recursos.
 
    ```sh
@@ -26,7 +26,7 @@ La cuenta de administración existente gestiona AWS Organizations, IAM Identity 
 
 1. Verificar cuenta y región tanto al sintetizar como al desplegar. Limitar el bootstrap de CDK a los destinos que reciban stacks y usar la política de ejecución del apartado siguiente. [Bootstrap de AWS CDK](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
 2. Provisionar los destinos de réplica y sus claves en `evidence` antes de conectar los orígenes. Verificar el versionado y Object Lock en origen y destino, así como el acceso entre cuentas al bucket y a la clave KMS administrada por el cliente. [Requisitos de réplica de S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html) · [Réplica cifrada con KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-config-for-kms-objects.html)
-3. Antes de habilitar CI para producción, aplicar el sujeto OIDC y el control de aprobación que queden registrados en la decisión de T0.4. Comprobar que el rol de `dev` carece de acceso a `prod` y `evidence`.
+3. Comprobar que el rol de `dev` carece de acceso a `prod` y `evidence`. Francisco despliega las stacks fiscales de `prod` mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso).
 
 ## Ejecutar el bootstrap con permisos acotados
 
@@ -80,13 +80,15 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 
 ## Orden de aprovisionamiento de T0.4
 
-1. Habilitar GitHub Pro y aplicar el [ruleset de `master`](github_settings.md).
+El repositorio sigue en GitHub Free. Los pasos 1, 5, 6 y 8 corresponden al diseño OIDC de [A6](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc) y están suspendidos. Francisco usa su perfil SSO para el despliegue manual de producción.
+
+1. **Suspendido.** Aplicar la [protección efectiva de `master`](github_settings.md).
 2. Ejecutar el [bootstrap con permisos acotados](#ejecutar-el-bootstrap-con-permisos-acotados) en cada cuenta y región. Las stacks base usan el qualifier `hnb659fds`. Las stacks de producción pasan exclusivamente el rol de ejecución de CloudFormation de ese bootstrap.
 3. Sintetizar con el inventario de cuentas y regiones y aprovisionar solo `EvidenceStage/invoicing-evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack evita desplegar un origen con valores provisionales.
 4. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en `INVOICING_CDK_TARGETS`. Generar el build de `master` con los valores definitivos.
-5. Verificar los cuatro claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol).
-6. Aprovisionar `ProdStage/invoicing-prod-oidc` con el acceso humano autorizado de la cuenta de producción.
+5. **Suspendido.** Verificar los cuatro claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol).
+6. **Suspendido.** `ProdStage/invoicing-prod-oidc` queda sin aprovisionar.
 7. [Crear y verificar el control de correo](#crear-el-control-de-correo) para `dev`, `certification` y `production`.
-8. Establecer `INVOICING_PROD_DEPLOY_ENABLED=true` para habilitar el despliegue de las stacks base fiscales.
+8. **Suspendido.** `INVOICING_PROD_DEPLOY_ENABLED` queda sin definir.
 
-Para habilitar los despliegues de desarrollo, aprovisionar `DevStage/invoicing-dev-oidc` tras el bootstrap de `dev`, mediante el acceso humano de esa cuenta.
+Las stacks de `dev` pueden desplegarse después de su propio bootstrap, con el acceso humano de esa cuenta. `DevStage` opera sin destino de réplica. Desplegar el [simulador de `dev`](../reports/T0.6.md) con su rol de ejecución dedicado.

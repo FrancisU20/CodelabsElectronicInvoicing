@@ -37,7 +37,8 @@ Base revisada `fcfcce2`. Quality pasó en el merge del PR #7. En una copia de `d
 | Python 3.12 del repositorio y Python 3.14 de la capa Codelabs | Decisión de Francisco para el runtime de Lambda | T2.10 |
 | Zona `Pacific/Galapagos` en Lambda | Verificar `tzdata` en el runtime | T2.10 |
 | Listado por prefijo en `ObjectStore` | Incorporarlo cuando lo necesiten supresiones o restauración | T2.8 o etapa 5 |
-| GitHub Pro y la regla de costo cero | Decisión de Francisco | Primer despliegue en `prod` |
+| GitHub Pro y la regla de costo cero | Decidido: GitHub Free. A6 requiere registrar el despliegue compatible ([T0 operativa](T0-operations.md#propuestas-de-cambio-de-arquitectura)) | Primer despliegue en `prod` |
+| Región de `evidence` frente a la SCP `region-guard` | Decisión de Francisco ([T0 operativa](T0-operations.md#propuestas-de-cambio-de-arquitectura)) | `EvidenceStage` y primer despliegue en `prod` |
 
 ## Orden propuesto
 

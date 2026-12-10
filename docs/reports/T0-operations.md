@@ -2,7 +2,7 @@
 
 ## Estado
 
-Verificación parcial. El bootstrap de `dev` terminó. Una política de AWS Organizations bloqueó el bootstrap de `evidence`. Las validaciones de `dev` en AWS y la evidencia de `celcer` siguen pendientes.
+Despliegues de `dev` y `evidence` verificados en `us-east-1`. Las siete pruebas negativas de `dev` pasaron. La evidencia de `celcer` sigue pendiente para el cierre de la etapa 0.
 
 ## Cuentas y acceso
 
@@ -12,33 +12,40 @@ Verificación parcial. El bootstrap de `dev` terminó. Una política de AWS Orga
 | 2 | `codelabs-invoicing-evidence` | `SUCCEEDED`, OU `Workloads`, perfil SSO verificado con STS. |
 | 3 | `codelabs-invoicing-prod` | `SUCCEEDED`, OU `Workloads`, perfil SSO verificado con STS. El alcance de producción terminó con el aprovisionamiento y la verificación de acceso. |
 
-Se confirmó la recepción de un mensaje de prueba por cada alias en el buzón de administración. Las tres cuentas tienen la asignación `AdministratorAccess` en IAM Identity Center. El renombrado de cuentas existentes se gestiona fuera de esta tarea. El repositorio continúa en GitHub Free.
+Se confirmó la recepción de un mensaje de prueba por cada alias en el buzón de administración. Las tres cuentas tienen la asignación `AdministratorAccess` en IAM Identity Center. El repositorio continúa en GitHub Free. Francisco desplegará las stacks fiscales de `prod` con el [procedimiento manual con SSO](../runbooks/deploy_prod.md#despliegue-manual-con-sso).
 
 ## Infraestructura
 
 | Cuenta | Región | Stack o recurso | Resultado |
 |---|---|---|---|
 | `dev` | `us-east-1` | `CDKToolkit` | Desplegada. Protección contra terminación y política acotada `InvoicingCdkExecution` verificadas. |
-| `evidence` | `us-west-2` | `CDKToolkit` | Política `InvoicingCdkExecution` creada. El bootstrap se detuvo en la consulta de la stack, antes de crearla. |
-| `evidence` | `us-west-2` | `invoicing-evidence` | Pendiente del bootstrap. Queda pendiente obtener los `ReplicaKeyArn`. |
-| `dev` | `us-east-1` | `invoicing-dev-foundation`, `invoicing-dev-oidc`, `invoicing-dev-simulators` | Pendientes. El orden de operación exige desplegar `invoicing-evidence` primero. El parámetro de correo y el rol de simuladores quedan pendientes. |
+| `evidence` | `us-east-1` | `CDKToolkit` | Desplegada con protección contra terminación. Versión `v2` de `InvoicingCdkExecution` verificada como predeterminada y adjunta al rol de ejecución mediante la política administrada. |
+| `evidence` | `us-east-1` | `invoicing-evidence` | `CREATE_COMPLETE`. Se obtuvieron dos `ReplicaKeyArn` distintos, uno para cada ambiente fiscal. Se guardaron en la configuración privada. |
+| `dev` | `us-east-1` | `invoicing-dev-foundation` | `CREATE_COMPLETE`. `DevStage` opera sin destino de réplica y puede desplegarse antes de `evidence`. |
+| `dev` | `us-east-1` | `invoicing-dev-oidc` | `CREATE_COMPLETE`. |
+| `dev` | `us-east-1` | `invoicing-dev-simulators` | `CREATE_COMPLETE` con el rol `InvoicingDevSimulatorsExecution`. |
+| `dev` | `us-east-1` | `/invoicing/dev/email/control` | Creado sin sobrescritura y verificado. Modo `OPEN` con SES y Brevo deshabilitados. |
 
-CloudFormation devolvió `AccessDenied` para `cloudformation:DescribeStacks` sobre `stack/CDKToolkit/*` en `us-west-2`, con el mensaje `with an explicit deny in a service control policy`. Se detuvo la operación. El fallo ocurrió antes de crear la stack de `evidence` y antes de crear datos temporales de las pruebas.
+El intento inicial en `us-west-2` terminó con `AccessDenied` para `cloudformation:DescribeStacks` sobre `stack/CDKToolkit/*`. La SCP `region-guard` limita los servicios regionales a `us-east-1`. El intento se detuvo antes de crear la stack de `evidence`.
+
+La prueba CDK verifica el destino S3 y la condición regional de KMS para la réplica en `us-east-1`. La prueba con un objeto queda para el primer despliegue de los orígenes fiscales. `INVOICING_PROD_DEPLOY_ENABLED` sigue sin definir en GitHub.
 
 ## Pruebas negativas de `dev`
 
 | Caso | Criterio | Resultado |
 |---|---|---|
-| a | URL SOAP sin firma SigV4 devuelve HTTP `403`. | Pendiente de despliegue. |
-| b | Recepción con ambiente `2` devuelve `ENVIRONMENT_REJECTED` y figura en `calls`. | Pendiente de despliegue. |
-| c | Destinatario fuera del patrón sintético rechazado sin escribir `MESSAGE#`. | Pendiente de despliegue. |
-| d | `RESPONSE_LOST_AFTER_RECEIPT` tarda unos 21 s y luego da `AUTORIZADO`. `TIMEOUT_BEFORE_RECEIPT` deja cero coincidencias con otra clave. | Pendiente de despliegue. |
-| e | `PROCESSING` devuelve `70`, luego `AUTORIZADO` y `43` ante reenvío. | Pendiente de despliegue. |
-| f | `GithubDeployDev` carece de acceso a roles y recursos de `evidence` y `prod`. | Pendiente del rol en `dev`. |
-| g | Las stacks de `dev` carecen de certificados y parámetros con material real. | Pendiente de despliegue. |
+| a | URL SOAP sin firma SigV4 devuelve HTTP `403`. | Aprobada. La URL sin firma devolvió HTTP `403`. |
+| b | Recepción con ambiente `2` devuelve `ENVIRONMENT_REJECTED` y figura en `calls`. | Aprobada. Fault `ENVIRONMENT_REJECTED` y un rechazo registrado en `calls`. |
+| c | Destinatario fuera del patrón sintético rechazado sin escribir `MESSAGE#`. | Aprobada. El simulador rechazó el destinatario y la consulta devolvió cero mensajes. |
+| d | `RESPONSE_LOST_AFTER_RECEIPT` tarda unos 21 s y luego da `AUTORIZADO`. `TIMEOUT_BEFORE_RECEIPT` deja cero coincidencias con otra clave. | Aprobada. HTTP `504` tras 22,2 s y consulta `AUTORIZADO`. El timeout previo devolvió HTTP `504` y la otra clave tuvo cero coincidencias. |
+| e | `PROCESSING` devuelve `70`, luego `AUTORIZADO` y `43` ante reenvío. | Aprobada. Secuencia `70` → `AUTORIZADO` → `43`. |
+| f | `GithubDeployDev` carece de acceso a roles y recursos de `evidence` y `prod`. | Aprobada. La simulación de IAM desde `dev` denegó asumir roles y leer recursos de S3, DynamoDB, KMS y CloudFormation en ambas cuentas. |
+| g | Las stacks de `dev` carecen de certificados y parámetros con material real. | Aprobada. Se inspeccionaron las tres plantillas desplegadas. El bucket de certificados carecía de versiones y SSM solo tenía el parámetro de control operativo bajo `/invoicing/`. |
+
+Se eliminaron los 13 registros sintéticos de la ejecución y se verificó con lectura fuerte que ambas particiones quedaron vacías.
 
 ## `celcer`
 
-Python y Java siguen pendientes. Faltan las rutas locales de los dos XML, el XSD 2.1.0 con el esquema de firma y el certificado `.p12`. La ejecución interactiva y el formato de evidencia están en [T0.5](T0.5.md#pendiente-para-francisco).
+Python y Java siguen pendientes. Falta la carpeta local y el nombre del archivo `.p12`. La ejecución interactiva y el formato de evidencia están en [T0.5](T0.5.md#pendiente-para-francisco).
 
 La etapa 0 sigue abierta. Se mantiene el dictamen que permite retomar T2.1 con fakes. [Revisión de cierre](../reviews/stage-0-closure.md)
