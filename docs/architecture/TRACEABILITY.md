@@ -29,3 +29,12 @@
 | §10.1, §17 P-12 y P-13 (parcial) | `simulators.email` | `tests/unit/simulators/test_email.py` | T0.6 |
 | §1.1, §10.1 | `invoicing.adapters.sri_soap.dev_dispatcher_auth`, `invoicing.adapters.email.simulated_email_sender` | `tests/unit/adapters/test_dev_dispatcher_auth.py`, `test_simulated_email_sender.py` | T0.6 |
 | §1.1, §9 | `infra.simulator_stack` | `tests/unit/infrastructure/test_simulators.py` | T0.6 |
+| §4.1, §6.1, §17 P-02 (a)(b) | `AdmissionService`, `AdmissionJournal`, `AdmissionState` | `test_post_recovers_same_document_after_interruption`, `test_post_honors_abandonment_during_final_reservation_read` | T2.1 |
+| §4.1, §7.5 | `ObjectStore.set_tags` | `test_set_tags_preserves_immutable_object_version` | T2.1 |
+| §4.1, §6.2, §17 P-02 (c) | `AdmissionService._reserve_and_commit`, `InvoiceHandler` | `test_post_supersedes_interleaved_anchor_and_replays_winner`, `test_post_returns_retry_after_for_write_conflict_before_commit`, `test_post_preserves_commit_if_activation_conflicts` | T2.1 |
+| §6.2, §7.1, §17 P-09 (parcial) | `AdmissionService._business_replay` | `test_post_replays_documents_past_transport_ttl_and_preserves_conflict_precedence` | T2.1 |
+| §1.1, §4.1 | `AdmissionService.read`, `InvoiceHandler` | `test_get_hides_an_admission_from_other_issuers_and_environments` | T2.1 |
+| Anexo 01 §A3 | `InvoiceHandler.handle` | `test_get_passes_opaque_document_identifier_to_the_lookup` | T2.1 |
+| §4.1, §6.2, §7.1, §7.5 | `AdmissionService._business_replay`, `FoundationStack` | `test_post_replays_active_business_key_after_journal_expiry`, `test_foundation_expires_transport_items` | T2.1 |
+| §4.1, §6.1, §17 P-02 (a)(b) | `AdmissionState._feed`, `AdmissionService._activate` | `test_post_sequences_feed_and_recovers_activation_that_loses_the_feed_race` | T2.1 |
+| §4.1, §6.2, §17 P-02 (c) | `AdmissionService._reserve_and_commit` | `test_post_refuses_commit_when_reservation_vanishes_before_decision` | T2.1 |

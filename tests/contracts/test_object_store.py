@@ -45,6 +45,21 @@ def test_put_if_absent_competing_claimants_have_single_winner(object_store: Obje
     assert winners == (stored.content,)
 
 
+@pytest.mark.arch("§4.1")
+def test_set_tags_preserves_immutable_object_version(object_store: ObjectStore) -> None:
+    reference = object_store.put_if_absent(
+        "admissions/CERTIFICATION/test/anchor.json", b"anchor", tags={"confirmed": "false"}
+    )
+    original = object_store.get(reference.key)
+    assert original is not None and original.tags == {"confirmed": "false"}
+
+    object_store.set_tags(reference, {"confirmed": "true"})
+
+    updated = object_store.get(reference.key, version_id=reference.version_id)
+    assert updated is not None and updated.tags == {"confirmed": "true"}
+    assert (updated.reference, updated.content) == (reference, original.content)
+
+
 def test_put_if_absent_write_conflict_stores_nothing_and_retry_succeeds(
     object_store_conflicts: tuple[ObjectStore, Callable[[int], None]],
 ) -> None:
