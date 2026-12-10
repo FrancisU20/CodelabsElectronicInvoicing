@@ -20,6 +20,7 @@ from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.application.series.series_turn_worker import SeriesTurnWorker
 from invoicing.application.series.series_turns import (
     ORDER_HOLD_MAX,
+    SERIES_GAP_STILL_OPEN_METRIC,
     SERIES_NOT_INITIALIZED_METRIC,
     SeriesTurns,
 )
@@ -111,9 +112,14 @@ class SeriesTestRig:
         return waiting, intent
 
     def resolve(
-        self, resolution: GapResolution, identifier: str, *, reference: str = "void-fixture"
+        self,
+        resolution: GapResolution,
+        identifier: str,
+        *,
+        reference: str = "void-fixture",
+        sequential: int = 1042,
     ) -> HttpResponse:
-        fields = {"resolution": resolution, "gapResolutionId": identifier, "sequential": 1042}
+        fields = {"resolution": resolution, "gapResolutionId": identifier, "sequential": sequential}
         if resolution == GapResolution.SKIP_AND_CONTINUE:
             fields.update({"cause": "VOIDED_IN_ERP", "erpReference": reference})
         return self.gaps.handle(SCOPE, HttpRequest("POST", GAP_PATH, {}, json.dumps(fields)))
@@ -419,3 +425,127 @@ def test_successive_gaps_publish_distinct_missing_numbers(rig: SeriesTestRig) ->
     events = rig.state.query_strong(FEED_EVENTS, limit=10).items
     assert tuple(event.attributes["missingSequential"] for event in events[1:]) == (1042, 1043)
     assert rig.attributes(SERIES.counter)["openGap"] == 1043
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize("resolution", [GapResolution.WAIT, GapResolution.SKIP_AND_CONTINUE])
+def test_gap_resolution_for_another_sequential_returns_gap_not_open(
+    rig: SeriesTestRig, resolution: GapResolution
+) -> None:
+    rig.active_gap()
+    counter = rig.attributes(SERIES.counter)
+
+    answer = rig.resolve(resolution, "wrong-number", sequential=1043)
+
+    assert answer.status_code == 409
+    assert json.loads(answer.body)["code"] == SeriesErrorCode.GAP_NOT_OPEN
+    assert rig.objects.get(SERIES.claim(1043)) is None
+    assert rig.attributes(SERIES.counter) == counter
+    assert rig.state.get_strong(StateKey(SERIES.partition, "GAPRES#wrong-number")) is None
+
+
+@pytest.mark.arch("§7.2")
+def test_skip_with_new_id_rejects_a_void_left_by_another_resolution(
+    rig: SeriesTestRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig.active_gap()
+    reserve = rig.claims.reserve
+
+    def reserve_and_interrupt(key: str, record: dict[str, JsonValue]) -> Mapping[str, JsonValue]:
+        first_write = rig.objects.get(key) is None
+        evidence = reserve(key, record)
+        if first_write:
+            rig.state.arm_write_conflicts(1)
+        return evidence
+
+    monkeypatch.setattr(rig.claims, "reserve", reserve_and_interrupt)
+    assert rig.resolve(GapResolution.SKIP_AND_CONTINUE, "first-skip").status_code == 503
+    evidence = rig.objects.get(SERIES.claim(1042))
+    assert evidence is not None
+
+    answer = rig.resolve(GapResolution.SKIP_AND_CONTINUE, "second-skip", reference="other-void")
+
+    assert answer.status_code == 409
+    assert json.loads(answer.body)["code"] == SeriesErrorCode.GAP_NOT_OPEN
+    assert rig.objects.get(SERIES.claim(1042)) == evidence
+    assert rig.attributes(SERIES.counter)["openGap"] == 1042
+    assert rig.resolve(GapResolution.SKIP_AND_CONTINUE, "first-skip").status_code == 202
+    assert rig.attributes(SERIES.counter)["nextToDispatch"] == 1043
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize("case", ["stale-attempt", "stale-version", "unclassified-return"])
+def test_release_ignores_a_receipt_that_does_not_advance_the_current_attempt(
+    rig: SeriesTestRig, case: str
+) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    first = rig.admit(1042)
+    second = rig.admit(1043)
+    assert rig.start(first) == OutboxEffectOutcome.APPLIED
+    counter = rig.attributes(SERIES.counter)
+    attempt, version = counter["inFlightAttemptId"], counter["turnVersion"]
+    assert isinstance(attempt, str) and type(version) is int
+    receipt = TurnReceipt(
+        SERIES,
+        f"{attempt}stale" if case == "stale-attempt" else attempt,
+        version - 1 if case == "stale-version" else version,
+        ReceptionStatus.RETURNED if case == "unclassified-return" else ReceptionStatus.RECEIVED,
+    )
+
+    assert not rig.release.execute(receipt)
+    assert rig.attributes(SERIES.counter) == counter
+    assert len(rig.intents(second)) == 1
+
+
+@pytest.mark.arch("§7.2")
+def test_wait_restarts_the_hold_window_before_reporting_the_gap_again(rig: SeriesTestRig) -> None:
+    waiting, intent = rig.active_gap()
+    assert rig.resolve(GapResolution.WAIT, "restart-hold").status_code == 202
+
+    assert rig.process(intent) == OutboxEffectOutcome.RETRY
+    assert rig.attributes(document_header_key(waiting))["fiscalStatus"] == FiscalStatus.ORDER_HOLD
+    assert SERIES_GAP_STILL_OPEN_METRIC not in rig.observer.metrics
+
+    rig.clock.advance(ORDER_HOLD_MAX)
+    assert rig.outbox.reconcile(intent, SCOPE.environment)
+    assert rig.process(intent) == OutboxEffectOutcome.RETRY
+    assert (
+        rig.attributes(document_header_key(waiting))["fiscalStatus"]
+        == FiscalStatus.GAP_DECISION_REQUIRED
+    )
+    assert rig.observer.metrics.count(SERIES_GAP_STILL_OPEN_METRIC) == 1
+
+
+@pytest.mark.arch("§7.2")
+def test_conflicted_predecessor_opens_gap_for_erp_decision(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    predecessor = rig.admit(1042, issue_date="09/12/2026")
+    assert rig.start(predecessor) == OutboxEffectOutcome.APPLIED
+    conflict = rig.attributes(document_header_key(predecessor))
+    assert conflict["fiscalStatus"] == FiscalStatus.CONFLICT
+    assert conflict["errorCode"] == SeriesErrorCode.DATE_ORDER_VIOLATION
+
+    waiting = rig.admit(1043)
+    (intent,) = rig.intents(waiting)
+    assert rig.start(waiting) == OutboxEffectOutcome.RETRY
+    rig.clock.advance(ORDER_HOLD_MAX)
+    assert rig.process(intent) == OutboxEffectOutcome.RETRY
+
+    assert (
+        rig.attributes(document_header_key(waiting))["fiscalStatus"]
+        == FiscalStatus.GAP_DECISION_REQUIRED
+    )
+    assert rig.attributes(SERIES.counter)["openGap"] == 1042
+    event = rig.state.query_strong(FEED_EVENTS, limit=10).items[-1]
+    assert event.attributes["missingSequential"] == 1042
+
+    assert rig.resolve(GapResolution.SKIP_AND_CONTINUE, "skip-conflicted").status_code == 202
+    claim = rig.claims.read(SERIES.claim(1042))
+    assert claim is not None and claim["outcome"] == VOIDED
+    (wake,) = tuple(key for key in rig.intents(waiting) if key != intent)
+    assert rig.outbox.publish_pending(wake, SCOPE.environment)
+    assert rig.process(wake) == OutboxEffectOutcome.APPLIED
+    assert (
+        rig.attributes(document_header_key(waiting))["fiscalStatus"] == FiscalStatus.NUMBER_CLAIMED
+    )
+    assert rig.attributes(SERIES.counter)["inFlightSeq"] == 1043

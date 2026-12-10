@@ -436,7 +436,7 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 - `fechaEmision` menor que `lastDispatchedDate` → `CONFLICT DATE_ORDER_VIOLATION`.
 
 **Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
-- Si la lectura fuerte de `NUMBER#000001042` encuentra un registro o hay un turno vigente, el 1043 sigue en `ORDER_HOLD`. Si falta el registro, la transacción exige su ausencia y la versión vigente de `COUNTER`, abre `openGap = 1042`, mueve el 1043 a `GAP_DECISION_REQUIRED` y publica un evento con `missingSequential` en el feed. Cada hueco recién abierto tiene un evento, incluso si el documento ya estaba en `GAP_DECISION_REQUIRED`.
+- Si la lectura fuerte de `NUMBER#000001042` encuentra un registro cuyo documento no está en `CONFLICT`, o hay un turno vigente, el 1043 sigue en `ORDER_HOLD`. Si falta el registro, o si su documento terminó en `CONFLICT`, la transacción exige ese mismo estado (ausencia del registro, o el mismo `documentId` con el documento en `CONFLICT`) y la versión vigente de `COUNTER`, abre `openGap = 1042`, mueve el 1043 a `GAP_DECISION_REQUIRED` y publica un evento con `missingSequential` en el feed. Cada hueco recién abierto tiene un evento, incluso si el documento ya estaba en `GAP_DECISION_REQUIRED`.
 - **Decide el emisor**, a través de su ERP: `POST …/series/{seriesId}/gap-resolutions` con una de estas resoluciones:
 
 | Resolución | Efecto |

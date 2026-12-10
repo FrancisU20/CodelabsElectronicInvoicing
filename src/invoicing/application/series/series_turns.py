@@ -20,6 +20,8 @@ from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
+from invoicing.ports.state.state_condition import StateCondition
+from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateValue
@@ -96,19 +98,40 @@ class SeriesTurns:
             return OutboxEffect(retry_at=document.hold_until)
         if counter.in_flight is not None:
             return OutboxEffect(retry_at=deadline)
-        prior = document.series.number(counter.next_number)
-        if self._store.get_strong(prior) is not None:
+        predecessor = self._predecessor_checks(document.series.number(counter.next_number))
+        if predecessor is None:
             return OutboxEffect(retry_at=deadline)
         if counter.open_gap is not None:
             if counter.gap_document != document.progress.identifier:
                 return OutboxEffect(retry_at=deadline)
             self._observer.increment(SERIES_GAP_STILL_OPEN_METRIC)
-        return OutboxEffect(self._open_gap(document, counter, now), deadline)
+        return OutboxEffect(self._open_gap(document, counter, now, predecessor), deadline)
+
+    def _predecessor_checks(self, number: StateKey) -> tuple[StateCheck, ...] | None:
+        indexed = self._store.get_strong(number)
+        if indexed is None:
+            return (StateCheck(number, (ABSENT,)),)
+        document_id = indexed.attributes.get("documentId")
+        if not isinstance(document_id, str):
+            return None
+        header_key = document_header_key(document_id)
+        header = self._store.get_strong(header_key)
+        if header is None or header.attributes.get("fiscalStatus") != FiscalStatus.CONFLICT:
+            return None
+        return (
+            StateCheck(number, (StateCondition(equal={"documentId": document_id}),)),
+            StateCheck(
+                header_key, (StateCondition(equal={"fiscalStatus": FiscalStatus.CONFLICT}),)
+            ),
+        )
 
     def _open_gap(
-        self, document: SeriesDocument, counter: SeriesCounter, now: datetime
+        self,
+        document: SeriesDocument,
+        counter: SeriesCounter,
+        now: datetime,
+        predecessor: tuple[StateCheck, ...],
     ) -> tuple[StateOperation, ...]:
-        check_prior = StateCheck(document.series.number(counter.next_number), (ABSENT,))
         if counter.open_gap is not None:
             counter_update: StateOperation = StateCheck(counter.key, (counter.gap_condition(),))
         else:
@@ -128,7 +151,7 @@ class SeriesTurns:
             )
         return (
             counter_update,
-            check_prior,
+            *predecessor,
             *self._announce_gap(document, counter, now),
         )
 
