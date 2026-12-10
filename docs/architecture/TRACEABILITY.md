@@ -9,3 +9,12 @@
 | Anexo 01 §A2 | `hashing.admission_key.AdmissionKey.encode` | `tests/unit/test_admission_key.py` | T0.2 |
 | Anexo 01 §A3 | `batch_row.row_document_id` | `tests/unit/test_batch_row.py` | T0.2 |
 | Anexo 01 §A4 | `states.fiscal_status.FiscalStatus.apply`, `states.delivery_status.DeliveryStatus.apply`, `states.intent_status.IntentStatus.apply` | `tests/unit/test_transitions.py` | T0.2 |
+| §7.2, §7.3 | `ports.objects.object_store.ObjectStore` | `tests/contracts/test_object_store.py` | T0.3 |
+| §4.1, §6.1, §7.1, §7.2 | `ports.state.state_store.StateStore` | `tests/contracts/test_state_store.py` | T0.3 |
+| §3, §7.1 | `ports.messaging.queue.Queue` | `test_queue_publish_preserves_repeated_intent_references` | T0.3 |
+| §10.4 | `ports.services.control_params.ControlParams` | `test_read_email_control_returns_current_parameter_or_fails_closed` | T0.3 |
+| §1.1, §5.1 | `ports.services.sri_client.SriClient` | `test_sri_client_rejects_other_environment_and_preserves_distinct_outcomes` | T0.3 |
+| §10.1 | `ports.services.email_sender.EmailSender` | `test_email_sender_send_preserves_uncertain_attempt` | T0.3 |
+| §9 | `ports.services.xml_signer.XmlSigner` | `test_xml_signer_sign_returns_bytes_for_bound_request` | T0.3 |
+| §2.2 | `ports.services.clock.Clock` | `test_clock_now_exposes_utc_and_advances_without_waiting` | T0.3 |
+| §7.2 | `ports.services.fault_injector.FaultInjector` | `test_fault_injector_hit_raises_once_at_armed_point` | T0.3 |
