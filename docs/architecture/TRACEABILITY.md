@@ -21,4 +21,5 @@
 | Anexo 02 §A6, §1.2 | `infra.ci_oidc_stack.CiOidcStack`, `infra.deployment_policy` | `tests/unit/infrastructure/test_oidc.py` | T0.4 |
 | §7.1, §12 | `infra.foundation_table.create_table` | `test_foundation_enables_pitr_and_one_keys_only_due_index` | T0.4 |
 | §7.5, §12 | `infra.storage.create_bucket`, `infra.replication`, `infra.evidence_stack.EvidenceStack` | `tests/unit/infrastructure/test_foundations.py` | T0.4 |
-| §10.4 | `infra.foundation_stack.FoundationStack` | `test_foundation_creates_email_control_with_providers_disabled` | T0.4 |
+| §10.4, §12 | `docs/runbooks/accounts.md` y `infra.foundation_stack.FoundationStack` | `test_foundations_leave_email_control_outside_cloudformation` | T0.4 |
+| §1.2 | `infra.bootstrap_policy.execution_policy` | `tests/unit/infrastructure/test_bootstrap_policy.py` | T0.4 |

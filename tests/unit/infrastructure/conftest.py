@@ -38,6 +38,13 @@ def prod_foundation(infrastructure: App) -> Template:
 
 
 @pytest.fixture
+def certification_foundation(infrastructure: App) -> Template:
+    return Template.from_stack(
+        _stack(infrastructure, "ProdStage", "invoicing-certification-foundation")
+    )
+
+
+@pytest.fixture
 def prod_oidc(infrastructure: App) -> Template:
     return Template.from_stack(_stack(infrastructure, "ProdStage", "invoicing-prod-oidc"))
 

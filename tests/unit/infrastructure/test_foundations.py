@@ -141,14 +141,9 @@ def test_prod_replicates_versioned_encrypted_evidence_to_its_account(
 
 
 @pytest.mark.arch("§10.4")
-def test_foundation_creates_email_control_with_providers_disabled(dev_foundation: Template) -> None:
-    dev_foundation.has_resource_properties(
-        "AWS::SSM::Parameter",
-        {
-            "Name": "/invoicing/dev/email/control",
-            "Value": (
-                '{"mode":"OPEN","ses":false,"brevo":false,'
-                '"ingressGeneration":1,"ingressMode":"S3_THEN_TABLE"}'
-            ),
-        },
-    )
+def test_foundations_leave_email_control_outside_cloudformation(
+    dev_foundation: Template, certification_foundation: Template, prod_foundation: Template
+) -> None:
+    dev_foundation.resource_count_is("AWS::SSM::Parameter", 0)
+    certification_foundation.resource_count_is("AWS::SSM::Parameter", 0)
+    prod_foundation.resource_count_is("AWS::SSM::Parameter", 0)

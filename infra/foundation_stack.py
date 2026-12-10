@@ -1,8 +1,5 @@
-import json
-
 from aws_cdk import CliCredentialsStackSynthesizer, RemovalPolicy, Stack
 from aws_cdk import aws_kms as kms
-from aws_cdk import aws_ssm as ssm
 from constructs import Construct
 
 from infra.deployment_names import storage_name
@@ -12,14 +9,6 @@ from infra.replication import attach_replication, create_replication_role
 from infra.replication_target import ReplicationTarget
 from infra.storage import create_bucket
 from infra.storage_kind import StorageKind
-
-INITIAL_EMAIL_CONTROL = {
-    "mode": "OPEN",
-    "ses": False,
-    "brevo": False,
-    "ingressGeneration": 1,
-    "ingressMode": "S3_THEN_TABLE",
-}
 
 
 class FoundationStack(Stack):
@@ -34,13 +23,6 @@ class FoundationStack(Stack):
         )
         create_table(self, target.environment)
         self._create_storage(target.environment, target.evidence)
-        control = ssm.StringParameter(
-            self,
-            "EmailControl",
-            parameter_name=f"/invoicing/{target.environment}/email/control",
-            string_value=json.dumps(INITIAL_EMAIL_CONTROL, separators=(",", ":")),
-        )
-        control.apply_removal_policy(RemovalPolicy.RETAIN)
 
     def _create_storage(self, environment: str, evidence: ReplicationTarget | None) -> None:
         storage_key = kms.Key(

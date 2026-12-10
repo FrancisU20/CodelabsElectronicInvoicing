@@ -32,3 +32,7 @@ La ejecución manual recibe el ID del build de `master`, descarga `cdk.out` y ve
 El `reconciler` consulta de forma paginada los 16 shards de su ambiente con `dueAt <= now`. El índice es disperso. La transacción que marca `DONE` elimina `dueShard` y `dueAt`. El índice tiene consistencia eventual. El `reconciler` relee el ítem base con lectura fuerte y escribe condicionado a la versión de la intención.
 
 La propuesta de usar el mismo índice para admisiones, barreras de supresión y entregas inciertas queda pendiente de decisión en las tareas que implementan esos flujos.
+
+## Estado operativo del control de correo
+
+El parámetro `/invoicing/<env>/email/control` de §10.4 se inicializa una vez mediante el [runbook de cuentas](../runbooks/accounts.md#crear-el-control-de-correo). CloudFormation no administra el parámetro. Las restauraciones y los cambios de proveedor modifican el estado operativo en SSM y conservan la progresión de `ingressGeneration`.

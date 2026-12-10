@@ -16,5 +16,16 @@ def storage_name(environment: str, purpose: str, account: str, region: str) -> s
     return f"invoicing-{environment}-{purpose}-{account}-{region}"
 
 
+def bootstrap_bucket_name(account: str, region: str) -> str:
+    return f"cdk-{CDK_BOOTSTRAP_QUALIFIER}-assets-{account}-{region}"
+
+
+def bootstrap_version_arn(account: str, region: str, *, partition: str = "aws") -> str:
+    return (
+        f"arn:{partition}:ssm:{region}:{account}:"
+        f"parameter/cdk-bootstrap/{CDK_BOOTSTRAP_QUALIFIER}/version"
+    )
+
+
 def replication_role_name(environment: str) -> str:
     return f"invoicing-replicate-{environment}"

@@ -1,5 +1,4 @@
 import json
-from typing import cast
 
 import pytest
 from aws_cdk.assertions import Match, Template
@@ -34,27 +33,6 @@ def test_production_trust_requires_the_four_exact_oidc_claims(prod_oidc: Templat
             },
         },
     )
-
-
-@pytest.mark.parametrize(
-    "subject",
-    [
-        "repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780:ref:refs/heads/dev",
-        "repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780:ref:refs/heads/another",
-        "repo:FrancisU20/CodelabsElectronicInvoicing:ref:refs/heads/master",
-    ],
-)
-def test_production_trust_rejects_any_other_subject(prod_oidc: Template, subject: str) -> None:
-    role = prod_oidc.get_resource_id(
-        "AWS::IAM::Role", {"Properties": {"RoleName": "GithubDeployProd"}}
-    )
-    properties = prod_oidc.find_resources("AWS::IAM::Role")[role]["Properties"]
-    condition = cast(
-        dict[str, str],
-        properties["AssumeRolePolicyDocument"]["Statement"][0]["Condition"]["StringEquals"],
-    )
-
-    assert condition["token.actions.githubusercontent.com:sub"] != subject
 
 
 def test_dev_role_isolate_deploy_permissions_from_prod_and_evidence(

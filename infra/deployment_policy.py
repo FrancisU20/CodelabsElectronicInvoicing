@@ -3,7 +3,11 @@ from collections.abc import Sequence
 from aws_cdk import Stack
 from aws_cdk import aws_iam as iam
 
-from infra.deployment_names import CDK_BOOTSTRAP_QUALIFIER, execution_role_arn
+from infra.deployment_names import (
+    bootstrap_bucket_name,
+    bootstrap_version_arn,
+    execution_role_arn,
+)
 
 
 def deployment_policy(stack: Stack, stack_names: Sequence[str]) -> iam.PolicyDocument:
@@ -43,11 +47,10 @@ def deployment_policy(stack: Stack, stack_names: Sequence[str]) -> iam.PolicyDoc
 
 
 def _asset_statements(stack: Stack) -> list[iam.PolicyStatement]:
-    bucket_name = f"cdk-{CDK_BOOTSTRAP_QUALIFIER}-assets-{stack.account}-{stack.region}"
+    bucket_name = bootstrap_bucket_name(stack.account, stack.region)
     asset_bucket = f"arn:{stack.partition}:s3:::{bucket_name}"
-    bootstrap_parameter = (
-        f"arn:{stack.partition}:ssm:{stack.region}:{stack.account}:"
-        f"parameter/cdk-bootstrap/{CDK_BOOTSTRAP_QUALIFIER}/version"
+    bootstrap_parameter = bootstrap_version_arn(
+        stack.account, stack.region, partition=stack.partition
     )
     return [
         iam.PolicyStatement(
@@ -57,5 +60,7 @@ def _asset_statements(stack: Stack) -> list[iam.PolicyStatement]:
             actions=["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
             resources=[f"{asset_bucket}/*"],
         ),
-        iam.PolicyStatement(actions=["ssm:GetParameter"], resources=[bootstrap_parameter]),
+        iam.PolicyStatement(
+            actions=["ssm:GetParameter", "ssm:GetParameters"], resources=[bootstrap_parameter]
+        ),
     ]
