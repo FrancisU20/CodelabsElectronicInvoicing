@@ -80,6 +80,8 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 
 ## Orden de aprovisionamiento de T0.4
 
+El repositorio permanece en GitHub Free. El orden numerado documenta el diseño de A6 para habilitar producción y queda en espera de un diseño compatible. Para `dev` y `evidence` se puede continuar con el inventario privado, acceso SSO, bootstrap acotado y aprovisionamiento de sus stacks. La activación del despliegue fiscal queda sujeta a la decisión de arquitectura de producción. [Plan de implementación](../IMPLEMENTATION_PLAN.md#etapa-0--fundaciones)
+
 1. Habilitar GitHub Pro y aplicar el [ruleset de `master`](github_settings.md).
 2. Ejecutar el [bootstrap con permisos acotados](#ejecutar-el-bootstrap-con-permisos-acotados) en cada cuenta y región. Las stacks base usan el qualifier `hnb659fds`. Las stacks de producción pasan exclusivamente el rol de ejecución de CloudFormation de ese bootstrap.
 3. Sintetizar con el inventario de cuentas y regiones y aprovisionar solo `EvidenceStage/invoicing-evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack evita desplegar un origen con valores provisionales.

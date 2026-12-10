@@ -1,6 +1,6 @@
 # Protección de master para despliegues de producción
 
-Francisco habilita GitHub Pro y la protección de `master` en este repositorio privado antes de aprovisionar el rol `GithubDeployProd`. El flujo permanece deshabilitado hasta completar estas comprobaciones. [Disponibilidad de la protección de ramas](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
+**Estado vigente.** Este repositorio privado permanece en GitHub Free por decisión de Francisco. El flujo OIDC de producción de A6 queda deshabilitado. Las secciones siguientes describen los requisitos del diseño de A6 y quedan como referencia hasta que se apruebe un camino de despliegue compatible con GitHub Free. [Decisión en el plan](../IMPLEMENTATION_PLAN.md#etapa-0--fundaciones) · [Disponibilidad de la protección de ramas](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 
 ## Configurar el ruleset
 

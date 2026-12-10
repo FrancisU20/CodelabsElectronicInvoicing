@@ -1,6 +1,6 @@
 # Revisión de cierre de la etapa 0
 
-**Dictamen.** T2.1 puede empezar con fakes. El criterio de avance de la etapa 0 queda abierto y bloquea las tareas que dependen de la evidencia operativa.
+**Dictamen.** La implementación de T0.1–T0.6 queda cerrada. T2.1 puede empezar con fakes. El criterio operativo de la etapa 0 queda abierto y bloquea las tareas que dependen de esa evidencia.
 
 Francisco confirmó esta interpretación de §16 el 10 de diciembre de 2026. El cierre formal exige una factura autorizada en `CERTIFICATION` y pruebas negativas sobre `dev` desplegado. T2.1 implementa la admisión y su handler con fakes. Esas pruebas no requieren firma, SRI ni AWS. [Arquitectura §16](../architecture/ARCHITECTURE_v3_4.md#16-plan-de-implementación) · [Plan de implementación](../IMPLEMENTATION_PLAN.md)
 
@@ -22,7 +22,7 @@ Base revisada `fcfcce2`. Quality pasó en el merge del PR #7. En una copia de `d
 | Pendiente | Evidencia requerida | Dónde empieza a bloquear |
 | --- | --- | --- |
 | T0.4 · Cuentas `dev` y `evidence`, bootstrap acotado, `EvidenceStage` y control de correo en SSM | Stacks desplegadas y verificación del parámetro con `get-parameter` | Primeras integraciones de adaptadores en `dev`. A más tardar, T2.10 |
-| T0.4 · GitHub Pro, ruleset de `master`, cuatro claims y `ProdStage/invoicing-prod-oidc` | Registro del despachador en modo verificación y aprovisionamiento del rol | Primer despliegue en la cuenta `prod`, incluida `CERTIFICATION` |
+| T0.4 · Despliegue en la cuenta `prod` con GitHub Free | Dictamen de arquitectura con un camino de despliegue que preserve los controles de promoción, seguido de su verificación | Primer despliegue en la cuenta `prod`, incluida `CERTIFICATION`. La prueba local contra `celcer` sigue disponible |
 | T0.6 · Simuladores desplegados en `dev` | `403` sin firma y `AUTORIZADO` después de `RESPONSE_LOST_AFTER_RECEIPT` | Integración de T2.5 y T2.8 en `dev` |
 | T0.5 · Dos envíos a `celcer` | Estado y códigos de Python y Java | Elección del firmante en T2.4. §15 exige comprobante autorizado por tipo para la salida a producción |
 | Pruebas negativas de `dev` (§16) | Resultados sobre `dev` desplegado | Cierre formal de etapa 0 e integración de T2.10 |
@@ -37,7 +37,7 @@ Base revisada `fcfcce2`. Quality pasó en el merge del PR #7. En una copia de `d
 | Python 3.12 del repositorio y Python 3.14 de la capa Codelabs | Decisión de Francisco para el runtime de Lambda | T2.10 |
 | Zona `Pacific/Galapagos` en Lambda | Verificar `tzdata` en el runtime | T2.10 |
 | Listado por prefijo en `ObjectStore` | Incorporarlo cuando lo necesiten supresiones o restauración | T2.8 o etapa 5 |
-| GitHub Pro y la regla de costo cero | Decisión de Francisco | Primer despliegue en `prod` |
+| Plan de GitHub para el repositorio | Decisión cerrada de Francisco. Repositorio privado en GitHub Free | El diseño de despliegue debe ajustarse antes del primer despliegue en `prod` |
 
 ## Orden propuesto
 

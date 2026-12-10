@@ -25,7 +25,9 @@
 | **T0.5** Spike del firmante XAdES | Comparar una librería Python y `xades4j` (Java) firmando una factura XML de ejemplo; verificador independiente; script local `tools/spike_sign_and_send.py` que Francisco ejecuta con **su** certificado contra `celcer` | Informe comparativo en el reporte; XML firmado que valida contra el XSD; **evidencia de Francisco**: `RECIBIDA` y `AUTORIZADO` en pruebas. El certificado nunca entra al repositorio. | §2.2, ADR 011 |
 | **T0.6** Simuladores | `simulators/sri`: recepción y autorización SOAP con escenarios configurables (`RECIBIDA`, `DEVUELTA` por código, código 70, timeout, respuesta perdida, sin coincidencias, latencia). `simulators/email`: aceptación, 5xx tras aceptación, eventos tardíos, quejas fuera de orden | Ambos simuladores usables desde las pruebas y desplegables en `dev`; escenarios documentados | §1.1, §5.1, §10 |
 
-**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco despliega `dev` y `evidence`.
+**Implementación de la etapa 0 cerrada.** T0.1–T0.6 están aprobadas e integradas en `dev`. El cierre operativo de §16 queda pendiente de una factura autorizada en `CERTIFICATION` y de pruebas negativas sobre `dev` desplegado. El [dictamen de cierre](reviews/stage-0-closure.md) reúne la evidencia disponible y los pendientes.
+
+**Decisión de Francisco sobre GitHub.** El repositorio permanece privado en **GitHub Free**. La compra de GitHub Pro queda descartada. El despliegue OIDC de producción de A6 queda deshabilitado hasta aprobar un diseño compatible con GitHub Free que preserve los controles de promoción. El aprovisionamiento de `dev` y `evidence`, las pruebas negativas de `dev` y la certificación local en `celcer` conservan sus propios requisitos. [Runbook de cuentas](runbooks/accounts.md) · [Pruebas de certificación](reports/T0.5.md#pendiente-para-francisco)
 
 ### Etapa 2 · Factura individual de punta a punta
 
