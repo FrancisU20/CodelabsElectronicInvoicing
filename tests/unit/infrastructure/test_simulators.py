@@ -1,8 +1,11 @@
+from typing import cast
+
 import pytest
 from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Template
 
 from infra.deployment_names import DEV_SIMULATORS
+from infra.simulator_bootstrap_policy import simulator_execution_policy
 
 
 @pytest.mark.arch("§1.1")
@@ -36,4 +39,26 @@ def test_simulators_exist_only_in_dev(infrastructure: App) -> None:
     assert all(
         not candidate.find_resources("AWS::Lambda::Function")
         for candidate in stacks["ProdStage"] + stacks["EvidenceStage"]
+    )
+
+
+@pytest.mark.arch("§1.2")
+def test_simulator_role_requires_only_regional_log_discovery_at_global_scope() -> None:
+    policy = simulator_execution_policy("111111111111", "us-east-1")
+    statements = cast(list[dict[str, object]], policy["Statement"])
+    assert [statement for statement in statements if statement["Resource"] == ["*"]] == [
+        {
+            "Effect": "Allow",
+            "Resource": ["*"],
+            "Action": [
+                "logs:DescribeLogGroups",
+                "logs:DescribeIndexPolicies",
+                "logs:DescribeResourcePolicies",
+            ],
+            "Condition": {"StringEquals": {"aws:RequestedRegion": "us-east-1"}},
+        }
+    ]
+    assert all(
+        "lambda:InvokeFunction" not in cast(list[str], statement["Action"])
+        for statement in statements
     )
