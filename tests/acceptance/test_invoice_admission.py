@@ -31,8 +31,13 @@ from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
-SCOPE = AdmissionScope("issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7)
-BODY = '{"documentType":"01","externalId":"sale-test","total":"12.50"}'
+SCOPE = AdmissionScope(
+    "issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7, "9999999999999"
+)
+BODY = (
+    '{"documentType":"01","externalId":"sale-test","total":"12.50",'
+    '"estab":"001","ptoEmi":"001","secuencial":"000001042","fechaEmision":"10/12/2026"}'
+)
 BUSINESS_KEY = StateKey("ISSUER#issuer-test#CERTIFICATION", "EXT#sale-test")
 FEED_KEY = StateKey("FEED#CERTIFICATION#issuer-test", "SEQ#00000000000000000001")
 FEED_EVENTS = StateRange(FEED_KEY.partition_key, "SEQ#", "SEQ#99999999999999999999")

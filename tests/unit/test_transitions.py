@@ -54,7 +54,7 @@ EXPECTED_FISCAL_QUALIFIED = {
         }
     ),
     (FiscalStatus.GAP_DECISION_REQUIRED, FiscalStatus.ORDER_HOLD): frozenset(
-        {TransitionCause.WAIT}
+        {TransitionCause.WAIT, TransitionCause.PREDECESSOR_TAKES_TURN}
     ),
     (FiscalStatus.GAP_DECISION_REQUIRED, FiscalStatus.NUMBER_CLAIMED): frozenset(
         {

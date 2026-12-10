@@ -1,0 +1,68 @@
+from datetime import date
+
+from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.document_effects import enqueue_turn
+from invoicing.application.series.series_counter import SeriesCounter
+from invoicing.application.series.series_number import indexed_document
+from invoicing.application.series.turn_receipt import TurnReceipt
+from invoicing.domain.states.series_turn_state import SeriesTurnState
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_observer import TransitionObserver
+from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_store import StateStore
+
+IN_FLIGHT_FIELDS = frozenset({"inFlightSeq", "inFlightAttemptId", "inFlightDocumentId"})
+
+
+class ReleaseSeriesTurn:
+    def __init__(self, store: StateStore, clock: Clock, observer: TransitionObserver) -> None:
+        self._store = store
+        self._clock = clock
+        self._observer = observer
+
+    def execute(self, receipt: TurnReceipt) -> bool:
+        if not receipt.advances_series:
+            return False
+        stored = self._store.get_strong(receipt.series.counter)
+        if stored is None:
+            return False
+        counter = SeriesCounter.read(stored)
+        if (
+            counter.frozen
+            or counter.version != receipt.turn_version
+            or counter.attempt_id != receipt.attempt_id
+            or counter.document_id is None
+        ):
+            return False
+        header = self._store.get_strong(document_header_key(counter.document_id))
+        issue_date = header.attributes.get("issueDate") if header is not None else None
+        if not isinstance(issue_date, str):
+            raise ValueError("Held turn has no issue date")
+        next_number = counter.next_number + 1
+        transition = self._release(counter, date.fromisoformat(issue_date), next_number)
+        next_document = indexed_document(self._store, receipt.series, next_number)
+        wake = () if next_document is None else (enqueue_turn(next_document, self._clock.now()),)
+        try:
+            self._store.transact((transition, *wake))
+        except PreconditionFailed:
+            return False
+        return True
+
+    def _release(self, counter: SeriesCounter, issue_date: date, next_number: int) -> StatePatch:
+        SeriesTurnState.apply(Transition(counter.status, SeriesTurnState.IDLE), self._observer)
+        last_date = max(counter.last_date or issue_date, issue_date)
+        return StatePatch(
+            counter.key,
+            StateChanges(
+                assign={
+                    "nextToDispatch": next_number,
+                    "lastDispatchedDate": last_date.isoformat(),
+                    "turnVersion": counter.version + 1,
+                },
+                remove=IN_FLIGHT_FIELDS,
+            ),
+            (counter.held_condition(),),
+        )

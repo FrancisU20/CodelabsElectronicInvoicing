@@ -10,7 +10,8 @@ from invoicing.application.admission.admission_error import (
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.decision_outcome import DecisionOutcome
-from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
+from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed

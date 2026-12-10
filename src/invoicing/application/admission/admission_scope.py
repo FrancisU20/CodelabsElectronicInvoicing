@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -10,6 +11,7 @@ class AdmissionScope:
     client_id: str
     environment: FiscalEnvironment
     activation_generation: int
+    issuer_ruc: str
 
     @property
     def target(self) -> AdmissionTarget:
@@ -20,3 +22,5 @@ class AdmissionScope:
             raise ValueError("Invalid admission scope")
         if type(self.activation_generation) is not int or self.activation_generation < 0:
             raise ValueError("Invalid activation generation")
+        if not re.fullmatch(r"[0-9]{13}", self.issuer_ruc):
+            raise ValueError("Invalid issuer RUC")

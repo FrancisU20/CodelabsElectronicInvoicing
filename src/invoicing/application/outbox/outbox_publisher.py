@@ -1,6 +1,8 @@
+from collections.abc import Callable
 from dataclasses import replace
 
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
+from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import (
     DOCUMENT_PREFIX,
@@ -68,6 +70,15 @@ class OutboxPublisher:
         revision: int,
         effect: tuple[StateOperation, ...],
     ) -> OutboxEffectOutcome:
+        return self.apply_effect(key, environment, revision, lambda intent: OutboxEffect(effect))
+
+    def apply_effect(
+        self,
+        key: StateKey,
+        environment: FiscalEnvironment,
+        revision: int,
+        prepare: Callable[[OutboxIntent], OutboxEffect],
+    ) -> OutboxEffectOutcome:
         intent = self._read(key, environment)
         if intent is None or intent.revision != revision:
             return OutboxEffectOutcome.IGNORED
@@ -75,6 +86,9 @@ class OutboxPublisher:
             return OutboxEffectOutcome.ALREADY_DONE
         if intent.state != IntentStatus.PUBLISHED or self._publish_lease_is_open(intent):
             return OutboxEffectOutcome.RETRY
+        effect = prepare(intent)
+        if effect.retry_at is not None:
+            return self._defer_effect(intent, effect)
         done = IntentStatus.apply(
             Transition(intent.state, IntentStatus.DONE, TransitionCause.EFFECT_TRANSACTION),
             self._observer,
@@ -83,8 +97,18 @@ class OutboxPublisher:
             assign={"state": done, "version": intent.next_version},
             remove=DUE_ATTRIBUTES | {PUBLISHING},
         )
-        if self._transact((StatePatch(key, completed, (intent.condition(),)), *effect)):
+        if self._transact((StatePatch(key, completed, (intent.condition(),)), *effect.operations)):
             return OutboxEffectOutcome.APPLIED
+        return OutboxEffectOutcome.RETRY
+
+    def _defer_effect(self, intent: OutboxIntent, effect: OutboxEffect) -> OutboxEffectOutcome:
+        deferred = StateChanges(
+            assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
+            remove=frozenset({PUBLISHING}),
+        )
+        self._transact(
+            (StatePatch(intent.key, deferred, (intent.condition(),)), *effect.operations)
+        )
         return OutboxEffectOutcome.RETRY
 
     def _publish_lease_is_open(self, intent: OutboxIntent) -> bool:

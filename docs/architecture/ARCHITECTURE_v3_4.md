@@ -384,8 +384,8 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | Cliente | `CLIENT#<clientId>` | `PROFILE` (`disabledAt`, `tokensValidAfter`, `tokenProfile`) |
 | Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
 | Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |
-| Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `turnVersion`, `lastDispatchedDate`, `openGap`); `EXCEPTION#<seq>` |
-| Documento | `DOC#<documentId>` | `HEADER`, `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
+| Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `inFlightDocumentId`, `turnVersion`, `lastDispatchedDate`, `openGap`, `gapDocumentId`, `initializedFrom`); `NUMBER#<seq de 9 dígitos>` (`documentId`, sin TTL); `GAPRES#<gapResolutionId>` (`resolution`, `sequential`, `payloadHash`, `clientId`, `at`, sin TTL); `EXCEPTION#<seq>` |
+| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential` e `issueDate`), `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
 | Claves de negocio | `ISSUER#<issuerId>#<env>` o `DOC#<documentId>` | `EXT#`, `BATCHREF#`, `CORRREF#`, `DELIVREF#`, `CANCELREF#` (`state`: `RESERVED` \| `ACTIVE`; `ownerAdmissionKey`, `resourceId`, `payloadHash`; sin TTL) |
 | Idempotencia | `IDEM#…` | `REQUEST` (TTL 30 días) |
 | Feed | `FEED#<env>#<issuerId>` | `HEAD` / `SEQ#<20 dígitos>` |
@@ -413,6 +413,10 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 **Piloto:** el emisor **conserva su punto de emisión actual** y PowerBuilder sigue siendo el **único numerador**.
 
+**Alta y admisión.** El caso de uso administrativo `InitializeSeries` recibe la identidad fiscal de la serie y el corte verificado del ERP. Crea `COUNTER` con condición de ausencia, `nextToDispatch = cutSequential + 1`, `lastDispatchedDate = cutDate`, `turnVersion = 0`, `frozen = false` e `initializedFrom = {cutSequential, cutDate, cutEvidence}`. Las referencias de evidencia son opacas. Una serie nueva usa corte cero y fecha nula. Repetir el mismo corte es idempotente. Un corte distinto devuelve `SERIES_ALREADY_INITIALIZED`. Cada ambiente tiene su propio corte, incluido `CERTIFICATION`. El alta se invoca por operación administrativa, sin endpoint público.
+
+La admisión toma el RUC del contexto autorizado. El validador de factura aporta `estab`, `ptoEmi`, `secuencial` (nueve dígitos) y `fechaEmision` (dd/mm/aaaa). La reserva guarda `seriesKey`, `sequential` e `issueDate` en `HEADER` sin leer `COUNTER`. La activación lee con consistencia fuerte `NUMBER#<seq>` y, si falta, lo crea con condición de ausencia en su transacción. Si existe, la activación conserva el registro. Al adjudicar se respeta el claim existente y, cuando falta, solo el documento indexado puede crearlo. Una activación que pierde la condición se reintenta. Si el worker encuentra la serie sin inicializar, conserva el documento en `ACCEPTED`, guarda `SERIES_NOT_INITIALIZED` en `errorCode`, emite `SeriesNotInitialized` y devuelve `RETRY` con la intención vigente.
+
 **Despacho serializado por serie con turno único (H-09):**
 - `SERIES#…/COUNTER` guarda `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `turnVersion` y `lastDispatchedDate`.
 - **Tomar el turno:** actualización condicional con `inFlightSeq` vacío, `nextToDispatch = seq` y `turnVersion = v`. Se escriben `inFlightSeq = seq`, el `attemptId` y `turnVersion = v+1`. Un documento con un número mayor espera en `ORDER_HOLD`.
@@ -426,12 +430,13 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | Fallo previo al envío de bytes (R1) | El intento se **cierra** con su `result.json` (`PRE_SEND_FAILURE`). El turno y el secuencial se conservan, y la siguiente llamada recibe un **`attemptId` nuevo** mediante una actualización de `COUNTER` condicionada a `turnVersion` y a `inFlightAttemptId = <intento cerrado>`. Cada llamada tiene su propio par `request.json`/`result.json`. |
 | Timeout o respuesta perdida tras un posible envío | **El turno se conserva** con la serie en `RECONCILING`. Se resuelve por consulta de la clave (§5.1) o por la excepción auditada `RELEASE_TURN`, con doble aprobación y constancia. |
 
+- Al liberar el turno se consulta con lectura fuerte `NUMBER#<seq+1>`. Si existe, la misma transacción crea una intención para el siguiente documento.
 - **La serie avanza una sola vez**, al registrar el resultado habilitante (`RECIBIDA` o `DEVUELTA`) del **intento vigente**. La condición `inFlightAttemptId = attemptId` impide que el resultado de un intento cerrado mueva la serie.
 - La autorización fiscal posterior sigue en paralelo y no retiene el turno.
 - `fechaEmision` menor que `lastDispatchedDate` → `CONFLICT DATE_ORDER_VIOLATION`.
 
 **Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
-- La serie pasa a `openGap = 1042` y el 1043 a `GAP_DECISION_REQUIRED`, con un evento en el feed.
+- Si la lectura fuerte de `NUMBER#000001042` encuentra un registro o hay un turno vigente, el 1043 sigue en `ORDER_HOLD`. Si falta el registro, la transacción exige su ausencia y la versión vigente de `COUNTER`, abre `openGap = 1042`, mueve el 1043 a `GAP_DECISION_REQUIRED` y publica un evento con `missingSequential` en el feed. Cada hueco recién abierto tiene un evento, incluso si el documento ya estaba en `GAP_DECISION_REQUIRED`.
 - **Decide el emisor**, a través de su ERP: `POST …/series/{seriesId}/gap-resolutions` con una de estas resoluciones:
 
 | Resolución | Efecto |
@@ -440,7 +445,11 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | `SKIP_AND_CONTINUE` | El 1042 no se emitirá (anulado en el ERP). Se registra el hueco con causa y se despacha el 1043. |
 | `TRANSMIT_OUT_OF_ORDER` | **Deshabilitada en el piloto** hasta disponer de política escrita del emisor y criterio del asesor tributario. Diseño previsto: crea `SERIES#…/EXCEPTION#<seq>` con `gapResolutionId` idempotente, que permite despachar **una sola vez** ese número menor que `nextToDispatch`. La excepción tiene precedencia sobre la regla de turno y exime de `DATE_ORDER_VIOLATION` solo a ese número, sin reducir `nextToDispatch` ni `lastDispatchedDate`. |
 
-- Con `SKIP_AND_CONTINUE`, `nextToDispatch` salta el número con un registro del hueco y su causa.
+- `seriesId` usa `<estab>-<ptoEmi>-<docType>` en el contexto autorizado del emisor y ambiente. El cuerpo contiene `gapResolutionId`, `sequential` y `resolution`. Para saltar exige `cause = VOIDED_IN_ERP` y `erpReference` como identificador opaco de hasta 128 caracteres, normalizado a NFC y sin datos personales. `TRANSMIT_OUT_OF_ORDER` devuelve `422 RESOLUTION_NOT_ENABLED` en el piloto.
+- El servicio guarda cada resolución en `GAPRES#<gapResolutionId>`. Repetir el mismo ID y hash devuelve `202` con `Idempotent-Replay: true`. Si cambia el hash, devuelve `409 BUSINESS_KEY_CONFLICT`.
+- `WAIT` registra la decisión y devuelve el documento a `ORDER_HOLD` con otra ventana de espera. El hueco sigue abierto. Cada reevaluación vencida con el hueco abierto emite `SeriesGapStillOpen`. Puede llegar un `SKIP_AND_CONTINUE` con un ID nuevo.
+- `SKIP_AND_CONTINUE` reserva el hash del ID en `GAPRES#` con `preparationState = PREPARING`. Luego crea el claim inmutable del número saltado con `If-None-Match: *` y `{outcome: VOIDED, gapResolutionId, cause, erpReference, clientId, at}`. El mismo ID y contenido permiten reanudar la escritura de estado. Otro claim devuelve `409 GAP_NOT_OPEN`. En una transacción se exige `openGap = sequential`, la versión vigente y el turno libre, se avanza a `sequential + 1`, se limpia el hueco, se confirma `GAPRES#` sin la marca de preparación y se publica una intención en el outbox para continuar la serie. El documento en espera se adjudica al conseguir su turno.
+- Si el 1042 toma el turno antes de la resolución, la toma cierra el hueco y devuelve el 1043 a `ORDER_HOLD`. Una resolución posterior sin registro previo devuelve `409 GAP_NOT_OPEN`.
 - El conector puede responder automáticamente porque conoce su outbox: si el 1042 existe y está pendiente → `WAIT`; si el ERP lo anuló → `SKIP_AND_CONTINUE`.
 - **Política por defecto del emisor (`gapPolicy`):** `WAIT_FOR_ERP`. La tabla la configura el emisor por escrito, con criterio del asesor tributario.
 
@@ -449,7 +458,7 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 **Costo operativo de serializar:** como el turno se conserva hasta el resultado de la recepción (incluida la espera del limitador), el throughput por serie queda limitado a ≈ 1 documento por cada ciclo de firma + recepción (≈ 0,5 doc/s a 2 s, ≈ 1.800 doc/h `[MED]`). Un lote de 10.000 en la misma serie de la caja tardaría ≈ 5,5 h y la caja quedaría en la cola de esa serie.
 - **Opción para el emisor que necesite independencia:** habilitar un **segundo punto de emisión** para el masivo. Implica un trámite ante el SRI y configurar la serie en el ERP; no tiene costo AWS adicional.
 
-**Adjudicación en S3:** `claim/<env>/<ruc>/<estab>/<point>/<docType>/<sequential>` con `If-None-Match: *`. Si ya pertenece a otro documento → `CONFLICT SEQUENTIAL_ALREADY_CLAIMED`. La política del bucket prohíbe borrar o expirar.
+**Adjudicación en S3:** `claim/<env>/<ruc>/<estab>/<point>/<docType>/<sequential>` con `If-None-Match: *`. Si ya pertenece a otro documento o contiene `VOIDED`, el documento pasa a `CONFLICT SEQUENTIAL_ALREADY_CLAIMED`. Un claim del mismo documento permite reanudar la toma del turno. La política del bucket prohíbe borrar o expirar.
 
 ### 7.3 Evidencia por revisión e intento
 
@@ -723,6 +732,8 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 
 Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido; las tarifas `[PUB]` son públicas de us-east-1. El turno de serie y las generaciones de ingreso de la v3.3 reutilizan escrituras ya contadas (actualizaciones de `COUNTER` dentro de transacciones existentes y el mismo PUT de supresión), así que su incremento es despreciable frente a estas partidas `[MED]`.
 
+T2.3 agrega un ítem `NUMBER#` por documento en la transacción de activación. Eso agrega lecturas fuertes de `HEADER` y `NUMBER#` en la activación, y una escritura transaccional por documento con número nuevo. Para un ítem de hasta 1 KB, son 2 WRU adicionales, aproximadamente USD 0,0125 por 10.000 documentos a la tarifa de la tabla. Cada resolución agrega un `GAPRES#`. Cada salto agrega también una escritura condicional de preparación y un PUT retentivo `claim/` en origen, con su réplica.
+
 **Variable `prod` v3.2:** 3,34332 + 1,8738 = **USD 5,21712 por cada 10.000** (2 avisos). Con 1 aviso: −1,12 (SES) − 0,30 (3 PUT menos en origen y réplica) = **USD 3,79712**.
 
 ### 13.3 Escenarios mensuales (2 avisos)
@@ -790,7 +801,7 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 | Diario de numeración del ERP | Cliente piloto (ERP) | Pareja `(serie, secuencial) ↔ externalId` persistida y exportable; corte verificable | **Bloquea** la salida |
 | Envío en orden por serie y respuesta de `gap-resolutions` | Cliente piloto (ERP) | Conector que publica en orden y responde `WAIT` o `SKIP_AND_CONTINUE` | **Bloquea** la salida |
 | `gapPolicy` del emisor | Emisor, con asesor tributario | Política escrita | Sin política escrita: `WAIT_FOR_ERP` (orden sobre inmediatez) |
-| Tratamiento de huecos | Asesor tributario | Criterio escrito | No bloquea; sin criterio, `SKIP_AND_CONTINUE` exige aprobación manual |
+| Tratamiento de huecos | Emisor, con asesor tributario | Política y referencia de anulación en el ERP | El emisor autoriza `SKIP_AND_CONTINUE` al registrar la anulación. CodeLabs registra la evidencia según §7.2. |
 | Causal R2 (códigos `DEVUELTA` que admiten reenvío) | CodeLabs con asesor tributario | Lista cerrada de la ficha 2.34 | No bloquea; sin la lista, solo R1 y R3 |
 | Matriz de entrega (§10.3): consumidor final, impreso | Asesor tributario | Criterio escrito | No bloquea; regla provisional habilitada |
 | Matriz de entrega: liquidación de compra | Asesor tributario | Criterio escrito | **Bloquea** liquidaciones en `PRODUCTION` |

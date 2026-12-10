@@ -1,11 +1,12 @@
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.document_effects import INVOICE_OPERATION
+from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
 from invoicing.domain.hashing.payload_hash import payload_hash
 
-INVOICE_OPERATION = "INVOICE"
 INVOICE_DOCUMENT_TYPE = "01"
 
 
@@ -16,6 +17,7 @@ class InvoiceRequest:
     external_id: str
     digest: str
     payload: dict[str, JsonValue]
+    number: InvoiceNumber
 
     @classmethod
     def from_payload(
@@ -39,4 +41,5 @@ class InvoiceRequest:
             external_id,
             payload_hash(INVOICE_OPERATION, scope.environment, scope.issuer_id, payload),
             normalized,
+            InvoiceNumber.read(scope, normalized, INVOICE_DOCUMENT_TYPE),
         )

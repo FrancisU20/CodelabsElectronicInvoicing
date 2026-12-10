@@ -6,6 +6,8 @@ class TransitionCause(Enum):
     ACTIVATION = auto()
     ADMISSION_DECIDED = auto()
     WAIT = auto()
+    PREDECESSOR_TAKES_TURN = auto()
+    SKIP_GAP = auto()
     SKIP_WITH_TURN = auto()
     R1_WITH_NEW_ATTEMPT = auto()
     R3 = auto()
