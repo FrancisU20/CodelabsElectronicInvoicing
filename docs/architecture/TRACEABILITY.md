@@ -35,3 +35,6 @@
 | §6.2, §7.1, §17 P-09 (parcial) | `AdmissionService._business_replay` | `test_post_replays_documents_past_transport_ttl_and_preserves_conflict_precedence` | T2.1 |
 | §1.1, §4.1 | `AdmissionService.read`, `InvoiceHandler` | `test_get_hides_an_admission_from_other_issuers_and_environments` | T2.1 |
 | Anexo 01 §A3 | `InvoiceHandler.handle` | `test_get_passes_opaque_document_identifier_to_the_lookup` | T2.1 |
+| §4.1, §6.2, §7.1, §7.5 | `AdmissionService._business_replay`, `FoundationStack` | `test_post_replays_active_business_key_after_journal_expiry`, `test_foundation_expires_transport_items` | T2.1 |
+| §4.1, §6.1, §17 P-02 (a)(b) | `AdmissionState._feed`, `AdmissionService._activate` | `test_post_sequences_feed_and_recovers_activation_that_loses_the_feed_race` | T2.1 |
+| §4.1, §6.2, §17 P-02 (c) | `AdmissionService._reserve_and_commit` | `test_post_refuses_commit_when_reservation_vanishes_before_decision` | T2.1 |

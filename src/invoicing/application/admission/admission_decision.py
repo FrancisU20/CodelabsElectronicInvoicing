@@ -1,14 +1,12 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-COMMITTED = "COMMITTED"
-SUPERSEDED = "SUPERSEDED"
-ABANDONED_OUTCOME = "ABANDONED"
+from invoicing.application.admission.decision_outcome import DecisionOutcome
 
 
 @dataclass(frozen=True, slots=True)
 class AdmissionDecision:
-    outcome: str
+    outcome: DecisionOutcome
     document_id: str | None = None
     digest: str | None = None
     decided_at: datetime | None = None

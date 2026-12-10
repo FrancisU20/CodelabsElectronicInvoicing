@@ -19,6 +19,7 @@ def create_table(scope: Construct, environment: str) -> dynamodb.Table:
             point_in_time_recovery_enabled=True, recovery_period_in_days=35
         ),
         stream=dynamodb.StreamViewType.NEW_AND_OLD_IMAGES,
+        time_to_live_attribute="expiresAt",
         deletion_protection=True,
         removal_policy=RemovalPolicy.RETAIN,
     )

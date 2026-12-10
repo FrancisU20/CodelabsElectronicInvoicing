@@ -2,12 +2,7 @@ from contextlib import suppress
 from secrets import randbits
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
-from invoicing.application.admission.admission_decision import (
-    ABANDONED_OUTCOME,
-    COMMITTED,
-    SUPERSEDED,
-    AdmissionDecision,
-)
+from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_error import (
     ABANDONED,
     BUSINESS_CONFLICT,
@@ -22,8 +17,10 @@ from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
-from invoicing.application.admission.business_reservation import RESERVED, BusinessReservation
+from invoicing.application.admission.business_reservation import BusinessReservation
+from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.reservation_state import ReservationState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.objects.object_store import ObjectStore
@@ -71,11 +68,13 @@ class AdmissionService:
                 if status != FiscalStatus.ADMISSION_PENDING:
                     return AdmissionOutcome(document_id, FiscalStatus(status))
                 decision = self._journal.decision(scope, owner)
-                if decision is None or decision.outcome != COMMITTED:
+                if decision is None or decision.outcome != DecisionOutcome.COMMITTED:
                     raise AdmissionError(NOT_CONFIRMED)
                 if decision.document_id != document_id or decision.digest is None:
                     raise AdmissionError(UNAVAILABLE)
-                identity = BusinessReservation(owner, document_id, decision.digest, RESERVED)
+                identity = BusinessReservation(
+                    owner, document_id, decision.digest, ReservationState.RESERVED
+                )
                 self._activate(scope, external, identity, decision)
                 return self._accepted(document_id)
             case _:
@@ -119,13 +118,13 @@ class AdmissionService:
         if existing is not None:
             return self._resolve(request, anchor, existing, replay=True)
         latest = self._state.reservation(request.scope, request.external_id)
-        if latest is None or latest != reservation or latest.state != RESERVED:
+        if latest is None or latest != reservation or latest.state != ReservationState.RESERVED:
             concurrent = self._journal.decision(request.scope, request.admission_key)
             if concurrent is None:
                 raise AdmissionError(IN_PROGRESS)
             return self._resolve(request, anchor, concurrent, replay=True)
         decision = AdmissionDecision(
-            COMMITTED, anchor.document_id, anchor.digest, self._clock.now()
+            DecisionOutcome.COMMITTED, anchor.document_id, anchor.digest, self._clock.now()
         )
         stored = self._journal.record(request.scope, request.admission_key, decision)
         if stored is decision:
@@ -135,7 +134,7 @@ class AdmissionService:
     def _supersede(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, winner: BusinessReservation
     ) -> AdmissionOutcome:
-        decision = AdmissionDecision(SUPERSEDED, winner.document_id)
+        decision = AdmissionDecision(DecisionOutcome.SUPERSEDED, winner.document_id)
         stored = self._journal.record(request.scope, request.admission_key, decision)
         return self._resolve(request, anchor, stored, replay=True)
 
@@ -147,17 +146,17 @@ class AdmissionService:
         *,
         replay: bool,
     ) -> AdmissionOutcome:
-        if decision.outcome == SUPERSEDED:
+        if decision.outcome == DecisionOutcome.SUPERSEDED:
             winner = self._state.reservation(request.scope, request.external_id)
             if winner is None or winner.document_id != decision.document_id:
                 raise AdmissionError(IN_PROGRESS)
             return self._business_replay(request, winner)
-        if decision.outcome == ABANDONED_OUTCOME:
+        if decision.outcome == DecisionOutcome.ABANDONED:
             raise AdmissionError(ABANDONED)
         if decision.document_id != anchor.document_id or decision.digest != anchor.digest:
             raise AdmissionError(UNAVAILABLE)
         identity = BusinessReservation(
-            request.admission_key, anchor.document_id, anchor.digest, RESERVED
+            request.admission_key, anchor.document_id, anchor.digest, ReservationState.RESERVED
         )
         self._activate(request.scope, request.external_id, identity, decision)
         return self._accepted(anchor.document_id, replay=replay)
@@ -167,16 +166,8 @@ class AdmissionService:
     ) -> AdmissionOutcome:
         if reservation.digest != request.digest:
             raise AdmissionError(BUSINESS_CONFLICT)
-        if reservation.state == RESERVED:
+        if reservation.state == ReservationState.RESERVED:
             raise AdmissionError(IN_PROGRESS)
-        decision = self._journal.decision(request.scope, reservation.owner)
-        if (
-            decision is None
-            or decision.outcome != COMMITTED
-            or decision.document_id != reservation.document_id
-            or decision.digest != reservation.digest
-        ):
-            raise AdmissionError(UNAVAILABLE)
         return self._accepted(reservation.document_id, replay=True)
 
     def _activate(
@@ -186,7 +177,7 @@ class AdmissionService:
         identity: BusinessReservation,
         decision: AdmissionDecision,
     ) -> None:
-        if decision.decided_at is None or decision.outcome != COMMITTED:
+        if decision.decided_at is None or decision.outcome != DecisionOutcome.COMMITTED:
             raise AdmissionError(UNAVAILABLE)
         try:
             self._journal.mark_confirmed(scope, identity.owner)

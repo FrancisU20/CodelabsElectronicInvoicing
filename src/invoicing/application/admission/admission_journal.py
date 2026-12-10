@@ -2,18 +2,14 @@ import json
 from datetime import datetime
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
-from invoicing.application.admission.admission_decision import (
-    ABANDONED_OUTCOME,
-    COMMITTED,
-    SUPERSEDED,
-    AdmissionDecision,
-)
+from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_error import (
     IN_PROGRESS,
     UNAVAILABLE,
     AdmissionError,
 )
 from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
@@ -70,16 +66,18 @@ class AdmissionJournal:
             return None
         match _record(stored.content):
             case {
-                "outcome": "COMMITTED",
+                "outcome": DecisionOutcome.COMMITTED,
                 "id": str(identifier),
                 "hash": str(digest),
                 "at": str(at),
             }:
-                return AdmissionDecision(COMMITTED, identifier, digest, _instant(at))
-            case {"outcome": "SUPERSEDED", "winnerId": str(identifier)}:
-                return AdmissionDecision(SUPERSEDED, identifier)
-            case {"outcome": "ABANDONED"}:
-                return AdmissionDecision(ABANDONED_OUTCOME)
+                return AdmissionDecision(
+                    DecisionOutcome.COMMITTED, identifier, digest, _instant(at)
+                )
+            case {"outcome": DecisionOutcome.SUPERSEDED, "winnerId": str(identifier)}:
+                return AdmissionDecision(DecisionOutcome.SUPERSEDED, identifier)
+            case {"outcome": DecisionOutcome.ABANDONED}:
+                return AdmissionDecision(DecisionOutcome.ABANDONED)
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
@@ -125,11 +123,11 @@ def _instant(value: str) -> datetime:
 
 
 def _decision_record(decision: AdmissionDecision) -> JsonValue:
-    if decision.outcome == SUPERSEDED:
-        return {"outcome": SUPERSEDED, "winnerId": decision.document_id}
-    if decision.outcome == COMMITTED and decision.decided_at is not None:
+    if decision.outcome == DecisionOutcome.SUPERSEDED:
+        return {"outcome": decision.outcome, "winnerId": decision.document_id}
+    if decision.outcome == DecisionOutcome.COMMITTED and decision.decided_at is not None:
         return {
-            "outcome": COMMITTED,
+            "outcome": decision.outcome,
             "id": decision.document_id,
             "hash": decision.digest,
             "at": decision.decided_at.isoformat(),

@@ -35,6 +35,7 @@ BODY = '{"documentType":"01","externalId":"sale-test","total":"12.50"}'
 BUSINESS_KEY = StateKey("ISSUER#issuer-test#CERTIFICATION", "EXT#sale-test")
 FEED_KEY = StateKey("FEED#CERTIFICATION#issuer-test", "SEQ#00000000000000000001")
 FEED_EVENTS = StateRange(FEED_KEY.partition_key, "SEQ#", "SEQ#99999999999999999999")
+FEED_HEAD = StateKey(FEED_KEY.partition_key, "HEAD")
 
 
 def _journal_root(transport_key: str) -> str:
@@ -264,3 +265,107 @@ def test_post_replays_documents_past_transport_ttl_and_preserves_conflict_preced
     assert objects.get(f"{_journal_root('request-beta')}/anchor.json") is None
     assert json.loads(transport_conflict.body)["code"] == "IDEMPOTENCY_KEY_REUSED"
     assert json.loads(business_conflict.body)["code"] == "BUSINESS_KEY_CONFLICT"
+
+
+@pytest.mark.arch("§6.2")
+@pytest.mark.arch("§7.1")
+def test_post_replays_active_business_key_after_journal_expiry() -> None:
+    state, journal = MemoryStateStore(), MemoryObjectStore()
+    original = _client(journal, state, MemoryFaultInjector()).post(SCOPE, "request-alpha", BODY)
+    identifier = _anchor_id(journal)
+    assert original.status_code == 202
+    header = state.get_strong(StateKey(f"DOC#{identifier}", "HEADER"))
+    reservation = state.get_strong(BUSINESS_KEY)
+    assert header is not None and "expiresAt" not in header.attributes
+    assert reservation is not None and "expiresAt" not in reservation.attributes
+    expired = _client(MemoryObjectStore(), state, MemoryFaultInjector())
+
+    replays = (
+        expired.post(SCOPE, "request-beta", BODY),
+        expired.post(SCOPE, "request-alpha", BODY),
+    )
+
+    assert all(reply.status_code == 202 for reply in replays)
+    assert all(reply.headers["Idempotent-Replay"] == "true" for reply in replays)
+    assert all(json.loads(reply.body)["id"] == identifier for reply in replays)
+    conflict = expired.post(SCOPE, "request-beta", BODY.replace("12.50", "13.50"))
+    assert conflict.status_code == 409
+    assert json.loads(conflict.body)["code"] == "BUSINESS_KEY_CONFLICT"
+
+
+def _assert_feed(state: MemoryStateStore, identifiers: tuple[str, ...]) -> None:
+    assert tuple(
+        (event.key.sort_key, event.attributes["documentId"])
+        for event in state.query_strong(FEED_EVENTS, limit=10).items
+    ) == tuple(
+        (f"SEQ#{sequence:020d}", identifier)
+        for sequence, identifier in enumerate(identifiers, start=1)
+    )
+    head = state.get_strong(FEED_HEAD)
+    assert head is not None and head.attributes["lastSeq"] == len(identifiers)
+
+
+@pytest.mark.arch("§6.1")
+@pytest.mark.arch("§4.1")
+def test_post_sequences_feed_and_recovers_activation_that_loses_the_feed_race(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = MemoryStateStore()
+    handler = _client(MemoryObjectStore(), state, MemoryFaultInjector())
+
+    def submit(sale: str) -> str:
+        reply = handler.post(SCOPE, sale, BODY.replace("sale-test", sale))
+        assert reply.status_code == 202
+        identifier = json.loads(reply.body)["id"]
+        assert isinstance(identifier, str)
+        return identifier
+
+    first, second = submit("sale-a"), submit("sale-b")
+    _assert_feed(state, (first, second))
+    strong_read = state.get_strong
+    winner: str | None = None
+
+    def interleave(key: StateKey) -> StateItem | None:
+        nonlocal winner
+        snapshot = strong_read(key)
+        if key == FEED_HEAD:
+            monkeypatch.setattr(state, "get_strong", strong_read)
+            winner = submit("sale-d")
+        return snapshot
+
+    monkeypatch.setattr(state, "get_strong", interleave)
+    delayed = submit("sale-c")
+    assert winner is not None and _intents(state, delayed) == 0
+    read = handler.get(SCOPE, delayed)
+    assert read.status_code == 200 and json.loads(read.body)["fiscalStatus"] == "ACCEPTED"
+    assert _intents(state, delayed) == 1
+    _assert_feed(state, (first, second, winner, delayed))
+
+
+@pytest.mark.arch("§4.1")
+def test_post_refuses_commit_when_reservation_vanishes_before_decision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    journal, state = MemoryObjectStore(), MemoryStateStore()
+    handler = _client(journal, state, MemoryFaultInjector(frozenset({AFTER_RESERVATION})))
+    with pytest.raises(InjectedFault):
+        handler.post(SCOPE, "request-alpha", BODY)
+    strong_read = state.get_strong
+    reads = 0
+
+    def interleave(key: StateKey) -> StateItem | None:
+        nonlocal reads
+        if key == BUSINESS_KEY:
+            reads += 1
+            if reads == 2:
+                state.transact((StateDelete(BUSINESS_KEY),))
+        return strong_read(key)
+
+    monkeypatch.setattr(state, "get_strong", interleave)
+    reply = handler.post(SCOPE, "request-alpha", BODY)
+
+    assert reply.status_code == 409 and reply.headers["Retry-After"] == "1"
+    assert json.loads(reply.body) == {"code": "ADMISSION_IN_PROGRESS"}
+    assert journal.get(f"{_journal_root('request-alpha')}/decision.json") is None
+    assert _intents(state, _anchor_id(journal)) == 0
+    assert not state.query_strong(FEED_EVENTS, limit=10).items

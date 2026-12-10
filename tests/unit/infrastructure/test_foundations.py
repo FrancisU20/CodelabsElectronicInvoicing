@@ -47,6 +47,14 @@ def test_foundation_enables_pitr_and_one_keys_only_due_index(prod_foundation: Te
     )
 
 
+@pytest.mark.arch("§7.1")
+def test_foundation_expires_transport_items(dev_foundation: Template) -> None:
+    dev_foundation.has_resource_properties(
+        "AWS::DynamoDB::Table",
+        {"TimeToLiveSpecification": {"AttributeName": "expiresAt", "Enabled": True}},
+    )
+
+
 @pytest.mark.arch("§7.5")
 def test_foundation_governs_fiscal_evidence_disables_cert_bucket_keys_and_protects_claim(
     prod_foundation: Template,

@@ -4,6 +4,7 @@ from secrets import randbits
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
+from invoicing.application.admission.admission_record_state import AdmissionRecordState
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
@@ -11,13 +12,9 @@ from invoicing.application.admission.admission_records import (
     document_header_key,
 )
 from invoicing.application.admission.admission_scope import AdmissionScope
-from invoicing.application.admission.business_reservation import (
-    ACTIVE,
-    PENDING,
-    RESERVED,
-    BusinessReservation,
-)
+from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.invoice_request import INVOICE_OPERATION, InvoiceRequest
+from invoicing.application.admission.reservation_state import ReservationState
 from invoicing.domain.feed_sequence import encode_feed_sequence
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -33,6 +30,7 @@ from invoicing.ports.state.state_value import StateScalar, StateValue
 
 ABSENT = StateCondition(item_exists=False)
 TRANSPORT_TTL = timedelta(days=30)
+TRANSPORT_EXPIRY_ATTRIBUTE = "expiresAt"
 DUE_SHARDS = 16
 
 
@@ -53,8 +51,8 @@ class AdmissionState:
                 "resourceId": str(identifier),
                 "payloadHash": str(digest),
                 "state": str(state),
-            } if state in {RESERVED, ACTIVE}:
-                return BusinessReservation(owner, identifier, digest, state)
+            } if state in {ReservationState.RESERVED, ReservationState.ACTIVE}:
+                return BusinessReservation(owner, identifier, digest, ReservationState(state))
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
@@ -65,7 +63,7 @@ class AdmissionState:
                 _create(
                     admission_state_key(key),
                     {
-                        "state": PENDING,
+                        "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
                         "operation": INVOICE_OPERATION,
                     },
@@ -73,7 +71,7 @@ class AdmissionState:
                 _create(
                     business_key(request.scope, request.external_id),
                     {
-                        "state": RESERVED,
+                        "state": ReservationState.RESERVED,
                         "resourceId": identifier,
                         "ownerAdmissionKey": key,
                         "payloadHash": anchor.digest,
@@ -92,7 +90,10 @@ class AdmissionState:
     ) -> None:
         identifier, key = reservation.document_id, reservation.owner
         admission = self._store.get_strong(admission_state_key(key))
-        if admission is not None and admission.attributes.get("state") == ACTIVE:
+        if (
+            admission is not None
+            and admission.attributes.get("state") == AdmissionRecordState.ACTIVE
+        ):
             if admission.attributes.get("resourceId") != identifier:
                 raise AdmissionError(UNAVAILABLE)
             return
@@ -100,17 +101,17 @@ class AdmissionState:
             (
                 _change(
                     admission_state_key(key),
-                    {"state": ACTIVE},
+                    {"state": AdmissionRecordState.ACTIVE},
                     {
-                        "state": PENDING,
+                        "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
                     },
                 ),
                 _change(
                     business_key(scope, external_id),
-                    {"state": ACTIVE},
+                    {"state": ReservationState.ACTIVE},
                     {
-                        "state": RESERVED,
+                        "state": ReservationState.RESERVED,
                         "ownerAdmissionKey": key,
                         "resourceId": identifier,
                     },
@@ -128,7 +129,7 @@ class AdmissionState:
                     {
                         "resourceId": identifier,
                         "payloadHash": reservation.digest,
-                        "expiresAt": int((at + TRANSPORT_TTL).timestamp()),
+                        TRANSPORT_EXPIRY_ATTRIBUTE: int((at + TRANSPORT_TTL).timestamp()),
                     },
                 ),
                 _intent(scope, identifier, at),

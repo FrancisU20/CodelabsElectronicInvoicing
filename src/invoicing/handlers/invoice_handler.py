@@ -1,9 +1,10 @@
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
     IN_PROGRESS,
+    NOT_CONFIRMED,
     NOT_FOUND,
     UNAVAILABLE,
     AdmissionError,
@@ -20,6 +21,12 @@ DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RETRY_AFTER_SECONDS = "1"
 INVALID_REQUEST = "INVALID_REQUEST"
+ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
+    IN_PROGRESS: (409, {"Retry-After": RETRY_AFTER_SECONDS}),
+    NOT_CONFIRMED: (404, {}),
+    NOT_FOUND: (404, {}),
+    UNAVAILABLE: (503, {}),
+}
 
 
 class InvoiceHandler:
@@ -84,18 +91,13 @@ def _json_object(pairs: list[tuple[str, PayloadValue]]) -> dict[str, PayloadValu
 
 
 def _error(error: AdmissionError) -> HttpResponse:
-    match error.code:
-        case "ADMISSION_IN_PROGRESS":
-            return _json(409, {"code": IN_PROGRESS}, {"Retry-After": RETRY_AFTER_SECONDS})
-        case "ADMISSION_NOT_CONFIRMED" | "DOCUMENT_NOT_FOUND":
-            return _json(404, {"code": error.code})
-        case "ADMISSION_UNAVAILABLE":
-            return _json(503, {"code": UNAVAILABLE})
-        case _:
-            return _json(409, {"code": error.code})
+    status, headers = ADMISSION_ERROR_RESPONSES.get(error.code, (409, {}))
+    return _json(status, {"code": error.code}, headers)
 
 
-def _json(status: int, body: dict[str, str], headers: dict[str, str] | None = None) -> HttpResponse:
+def _json(
+    status: int, body: dict[str, str], headers: Mapping[str, str] | None = None
+) -> HttpResponse:
     return HttpResponse(
         status, {"Content-Type": "application/json", **(headers or {})}, json.dumps(body)
     )
