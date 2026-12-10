@@ -7,9 +7,9 @@ from cryptography import x509
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import pkcs12
 from lxml import etree
-from signxml.xades.xades import XAdESSigner
 
 from tools.xades_spike.invoice import DOCUMENT_ID, parse_xml
+from tools.xades_spike.sri_profile_signer import SriProfileSigner
 
 JAVA_CLASSES = Path(__file__).parent / "build/classes"
 
@@ -26,7 +26,7 @@ def read_identity(path: Path, password: str) -> tuple[RSAPrivateKey, x509.Certif
 
 
 def sign_python(invoice: bytes, private_key: RSAPrivateKey, certificate: x509.Certificate) -> bytes:
-    signed = XAdESSigner().sign(
+    signed = SriProfileSigner().sign(
         parse_xml(invoice),
         key=private_key,
         cert=[certificate],

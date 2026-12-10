@@ -34,8 +34,6 @@ def _write_private(path: Path, payload: bytes) -> None:
 def _sign(arguments: argparse.Namespace, invoice: bytes) -> None:
     if parse_xml(invoice).find(f".//{DS}Signature") is not None:
         raise ValueError("Provide an unsigned invoice")
-    if arguments.send and arguments.java_classpath is None:
-        raise ValueError("Certification submission requires the Java RSA-SHA1 candidate")
     validate_schema(invoice, arguments.schema)
     certificate_path = _outside_checkout(arguments.pkcs12)
     output_path = _outside_checkout(arguments.output)
@@ -57,9 +55,9 @@ def _sign(arguments: argparse.Namespace, invoice: bytes) -> None:
     _write_private(output_path, signed)
     if arguments.send:
         with httpx.Client(timeout=30.0, trust_env=False) as client:
-            status = receive(client, signed)
-        print(status)
-        if status != "RECIBIDA":
+            outcome = receive(client, signed)
+        print(f"{outcome.status} {','.join(outcome.codes)}".strip())
+        if outcome.status != "RECIBIDA":
             raise SystemExit(2)
         return
     print("XSD_AND_SIGNATURE_VALID")
@@ -89,9 +87,9 @@ def main() -> None:
             _sign(arguments, invoice)
             return
         with httpx.Client(timeout=30.0, trust_env=False) as client:
-            status = authorize(client, access_key)
-        print(status)
-        if status != "AUTORIZADO":
+            outcome = authorize(client, access_key)
+        print(f"{outcome.status} {','.join(outcome.codes)}".strip())
+        if outcome.status != "AUTORIZADO":
             raise SystemExit(2)
     except (
         OSError,

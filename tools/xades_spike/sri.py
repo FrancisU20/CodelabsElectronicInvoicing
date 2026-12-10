@@ -1,17 +1,20 @@
 from base64 import b64encode
+from re import compile
 
 import httpx
 from lxml import etree
 
 from tools.xades_spike.invoice import parse_xml
+from tools.xades_spike.sri_outcome import SriOutcome
 
 CERTIFICATION_URL = "https://celcer.sri.gob.ec/comprobantes-electronicos-ws"
 SOAP = "{http://schemas.xmlsoap.org/soap/envelope/}"
 RECEPTION = "{http://ec.gob.sri.ws.recepcion}"
 AUTHORIZATION = "{http://ec.gob.sri.ws.autorizacion}"
+MESSAGE_CODE = compile(r"[0-9]{1,3}")
 
 
-def receive(client: httpx.Client, signed_bytes: bytes) -> str:
+def receive(client: httpx.Client, signed_bytes: bytes) -> SriOutcome:
     receipts = _request(
         client,
         "RecepcionComprobantesOffline",
@@ -21,10 +24,11 @@ def receive(client: httpx.Client, signed_bytes: bytes) -> str:
     status = receipts.findtext("RespuestaRecepcionComprobante/estado")
     if status not in {"RECIBIDA", "DEVUELTA"}:
         raise ValueError("Unexpected certification reception status")
-    return status
+    codes = _message_codes(receipts, "RespuestaRecepcionComprobante/comprobantes/comprobante")
+    return SriOutcome(status, codes)
 
 
-def authorize(client: httpx.Client, access_key: str) -> str:
+def authorize(client: httpx.Client, access_key: str) -> SriOutcome:
     authorizations = _request(
         client,
         "AutorizacionComprobantesOffline",
@@ -38,9 +42,18 @@ def authorize(client: httpx.Client, access_key: str) -> str:
     }
     if not statuses <= {"AUTORIZADO", "NO AUTORIZADO"}:
         raise ValueError("Unexpected certification authorization status")
+    codes = _message_codes(authorizations, "autorizaciones/autorizacion")
     if "AUTORIZADO" in statuses:
-        return "AUTORIZADO"
-    return "NO AUTORIZADO" if statuses else "PENDIENTE"
+        return SriOutcome("AUTORIZADO", codes)
+    return SriOutcome("NO AUTORIZADO" if statuses else "PENDIENTE", codes)
+
+
+def _message_codes(root: etree._Element, entry_path: str) -> tuple[str, ...]:
+    return tuple(
+        code
+        for identifier in root.findall(f"{entry_path}/mensajes/mensaje/identificador")
+        if MESSAGE_CODE.fullmatch(code := (identifier.text or "").strip())
+    )
 
 
 def _request(
