@@ -489,3 +489,104 @@ def test_poller_waits_thirty_seconds_then_doubles_without_reusing_receipt_slots(
     partition = f"SOAP_LIMIT#{SCOPE.environment}#autorizacionComprobante"
     assert "holder" not in rig.series.attributes(StateKey(partition, "SLOT#0"))
     assert authorizer.authorize.call_count == 2
+
+
+ONE_HOUR_MS = 3_600_000
+
+
+def _advance_to(rig: SigningTestRig, instant: int) -> None:
+    rig.series.clock.advance(timedelta(milliseconds=instant - epoch_ms(rig.series.clock.now())))
+
+
+def _authorizer(reply: bytes | None) -> Mock:
+    authorizer = Mock()
+    authorizer.authorize.return_value = reply
+    return authorizer
+
+
+@pytest.mark.arch("§4")
+def test_received_document_without_match_moves_to_reconciling(rig: SigningTestRig) -> None:
+    document, intent, _ = _start(rig, received=True)
+    header = document_header_key(document)
+    received_at = rig.series.attributes(header)["authorizationBaseAt"]
+    assert type(received_at) is int
+    authorizer = _authorizer(_soap(rig.access_key(document)))
+    _ready(rig, intent)
+
+    assert _poller(rig, authorizer).process(intent, SCOPE.environment, 1) == (
+        OutboxEffectOutcome.RETRY
+    )
+
+    attributes = rig.series.attributes(header)
+    assert attributes["fiscalStatus"] == FiscalStatus.RECONCILING
+    assert attributes["reconcileAlertAt"] == received_at + ONE_HOUR_MS
+    events = rig.series.state.query_strong(FEED_EVENTS, limit=100).items
+    assert tuple(event.attributes["fiscalStatus"] for event in events[-2:]) == (
+        FiscalStatus.AUTH_PENDING,
+        FiscalStatus.RECONCILING,
+    )
+
+
+@pytest.mark.arch("§5.1")
+def test_backoff_polls_again_exactly_at_the_alert_time(rig: SigningTestRig) -> None:
+    document, intent, _ = _start(rig)
+    header = document_header_key(document)
+    poller = _poller(rig, _authorizer(_soap(rig.access_key(document))))
+    _ready(rig, intent)
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+    alert_at = rig.series.attributes(header)["reconcileAlertAt"]
+    assert type(alert_at) is int
+    _advance_to(rig, alert_at - 10_000)
+
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+
+    assert rig.series.attributes(header)["nextAuthorizationAt"] == alert_at
+
+
+@pytest.mark.arch("§5.1")
+@pytest.mark.parametrize("deadline", ["reconcileAlertAt", "reconcileEscalateAt"])
+def test_marked_document_keeps_rescheduling(rig: SigningTestRig, deadline: str) -> None:
+    document, intent, _ = _start(rig)
+    header = document_header_key(document)
+    poller = _poller(rig, _authorizer(_soap(rig.access_key(document))))
+    _ready(rig, intent)
+    marked_at = rig.series.attributes(header)[deadline]
+    assert type(marked_at) is int
+    _advance_to(rig, marked_at)
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+    marked = rig.series.attributes(header)
+    next_poll, queries = marked["nextAuthorizationAt"], marked["authorizationQueries"]
+    assert type(next_poll) is int and type(queries) is int
+    _advance_to(rig, next_poll)
+
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+
+    attributes = rig.series.attributes(header)
+    rescheduled = attributes["nextAuthorizationAt"]
+    assert attributes["authorizationQueries"] == queries + 1
+    assert type(rescheduled) is int and rescheduled > next_poll
+
+
+@pytest.mark.arch("§8")
+def test_authorization_transport_failure_opens_its_circuit(rig: SigningTestRig) -> None:
+    _document, intent, _ = _start(rig)
+    poller = _poller(rig, _authorizer(None))
+    _ready(rig, intent)
+
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+
+    breaker = StateKey(f"SOAP_LIMIT#{SCOPE.environment}#autorizacionComprobante", "BREAKER")
+    assert rig.series.attributes(breaker)["openUntil"] == epoch_ms(
+        rig.series.clock.now() + timedelta(seconds=30)
+    )
+
+
+@pytest.mark.arch("§7.3")
+def test_unclassified_authorization_emits_its_metric(rig: SigningTestRig) -> None:
+    _document, intent, _ = _start(rig)
+    poller = _poller(rig, _authorizer(_soap("fixture-other-key")))
+    _ready(rig, intent)
+
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+
+    assert "UnclassifiedAuthorization" in rig.series.observer.metrics

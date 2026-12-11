@@ -1,4 +1,5 @@
 import pytest
+from lxml import etree
 
 from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -48,3 +49,27 @@ def test_authorization_is_classified_for_the_signed_revision(
         unclassified,
         ignored,
     )
+
+
+def _with_fault(response: bytes) -> bytes:
+    envelope = etree.fromstring(response)
+    etree.SubElement(envelope[0], "{http://schemas.xmlsoap.org/soap/envelope/}Fault")
+    return etree.tostring(envelope)
+
+
+@pytest.mark.arch("§7.3")
+@pytest.mark.parametrize(
+    "response",
+    [
+        _soap(KEY, _entry(SIGNED)).replace(
+            b"<numeroAutorizacion>auth-test</numeroAutorizacion>", b""
+        ),
+        _with_fault(_soap(KEY, _entry(SIGNED))),
+    ],
+)
+def test_incomplete_or_ambiguous_authorization_is_unclassified(response: bytes) -> None:
+    decision = AuthorizationClassifier().classify(
+        FiscalEnvironment.CERTIFICATION, KEY, SIGNED, response
+    )
+
+    assert (decision.status, decision.unclassified) == (None, True)
