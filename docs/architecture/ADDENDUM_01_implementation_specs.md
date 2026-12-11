@@ -54,7 +54,7 @@ Ante una transición ausente de las tablas se emite la métrica `InvalidTransiti
 | `ACCEPTED` | `ORDER_HOLD`, `NUMBER_CLAIMED`, `CONFLICT`. |
 | `ORDER_HOLD` | `NUMBER_CLAIMED`, `GAP_DECISION_REQUIRED`, `CONFLICT`. |
 | `GAP_DECISION_REQUIRED` | `ORDER_HOLD` por `WAIT` o porque el secuencial anterior tomó el turno, `NUMBER_CLAIMED` por `SKIP_AND_CONTINUE` con turno, `CONFLICT`. |
-| `NUMBER_CLAIMED` | `SIGNED`, `CONFLICT`. Si la firma falla con `CERTIFICATE_NOT_ACTIVE`, se registra `errorCode` y se reintenta conservando el estado. |
+| `NUMBER_CLAIMED` | `SIGNED`, `CONFLICT`. Si la firma falla, se registra `errorCode`, se emite `SigningBlocked` y se reintenta conservando el estado y el turno de la serie. `CONFLICT` desde este estado queda reservado para una causa que la arquitectura defina con su liberación del turno. |
 | `SIGNED` | `SUBMITTING`. |
 | `SUBMITTING` | `SUBMITTING` por R1 con `attemptId` nuevo, `SRI_RECEIVED`, `RETURNED`, `RECONCILING`. |
 | `RECONCILING` | `SUBMITTING` solo por R1 o R3, `SRI_RECEIVED`, `RETURNED`, `AUTH_PENDING`, `AUTHORIZED`, `NOT_AUTHORIZED`. |

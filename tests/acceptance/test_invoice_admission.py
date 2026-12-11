@@ -32,11 +32,16 @@ from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
 SCOPE = AdmissionScope(
-    "issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7, "9999999999999"
+    "issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7, "9999999999001"
 )
 BODY = (
     '{"documentType":"01","externalId":"sale-test","total":"12.50",'
-    '"estab":"001","ptoEmi":"001","secuencial":"000001042","fechaEmision":"10/12/2026"}'
+    '"estab":"001","ptoEmi":"001","secuencial":"000001042","fechaEmision":"10/12/2026",'
+    '"tipoIdentificacionComprador":"07","razonSocialComprador":"CONSUMIDOR FINAL",'
+    '"identificacionComprador":"9999999999999","detalles":[{"codigoPrincipal":"SERVICE",'
+    '"descripcion":"SERVICIO SINTETICO","cantidad":"1","precioUnitario":"12.50","descuento":"0",'
+    '"impuestos":[{"codigo":"2","codigoPorcentaje":"0","tarifa":"0"}]}],'
+    '"pagos":[{"formaPago":"01","total":"12.50"}]}'
 )
 BUSINESS_KEY = StateKey("ISSUER#issuer-test#CERTIFICATION", "EXT#sale-test")
 FEED_KEY = StateKey("FEED#CERTIFICATION#issuer-test", "SEQ#00000000000000000001")

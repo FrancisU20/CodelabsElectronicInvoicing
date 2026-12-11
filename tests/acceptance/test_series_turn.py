@@ -4,6 +4,8 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
+from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import INITIAL_REVISION, document_header_key
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
@@ -25,6 +27,8 @@ from invoicing.application.series.series_turns import (
     SeriesTurns,
 )
 from invoicing.application.series.turn_receipt import TurnReceipt
+from invoicing.application.signing.sign_invoice import SignInvoice
+from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -41,6 +45,7 @@ from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.memory_xml_signer import MemoryXmlSigner
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
 SERIES = SeriesIdentity(SCOPE.environment, SCOPE.issuer_ruc, "001", "001", "01")
@@ -68,7 +73,18 @@ class SeriesTestRig:
             OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
             observer=self.observer,
         )
-        self.worker = SeriesTurnWorker(self.turns, self.outbox)
+        invoice_xml = SriInvoiceXml()
+        signing = SignInvoice(
+            self.state,
+            AdmissionJournal(self.objects),
+            invoice_xml,
+            MemoryXmlSigner(()),
+            archive=SignedInvoiceArchive(self.objects, invoice_xml),
+            clock=self.clock,
+            observer=self.observer,
+            faults=MemoryFaultInjector(),
+        )
+        self.worker = SeriesTurnWorker(self.turns, self.outbox, signing)
         self.invoice = _client(self.objects, self.state, MemoryFaultInjector(), self.clock)
         self.gaps = GapResolutionHandler(
             ResolveSeriesGap(self.state, self.claims, self.clock, self.observer)

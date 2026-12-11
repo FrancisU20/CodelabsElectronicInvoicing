@@ -380,12 +380,12 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 | Entidad | `PK` | `SK` |
 |---|---|---|
-| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`) |
+| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`, `ruc`, `businessName`, `headOffice`, `providerRuc`, `accountingRequired`, `rimpeProfile`) |
 | Cliente | `CLIENT#<clientId>` | `PROFILE` (`disabledAt`, `tokensValidAfter`, `tokenProfile`) |
 | Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
 | Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |
 | Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `inFlightDocumentId`, `turnVersion`, `lastDispatchedDate`, `openGap`, `gapDocumentId`, `initializedFrom`); `NUMBER#<seq de 9 dígitos>` (`documentId`, sin TTL); `GAPRES#<gapResolutionId>` (`resolution`, `sequential`, `payloadHash`, `clientId`, `at`, sin TTL); `EXCEPTION#<seq>` |
-| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential` e `issueDate`), `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
+| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential`, `issueDate` y `accessKey` al adjudicar), `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
 | Claves de negocio | `ISSUER#<issuerId>#<env>` o `DOC#<documentId>` | `EXT#`, `BATCHREF#`, `CORRREF#`, `DELIVREF#`, `CANCELREF#` (`state`: `RESERVED` \| `ACTIVE`; `ownerAdmissionKey`, `resourceId`, `payloadHash`; sin TTL) |
 | Idempotencia | `IDEM#…` | `REQUEST` (TTL 30 días) |
 | Feed | `FEED#<env>#<issuerId>` | `HEAD` / `SEQ#<20 dígitos>` |
@@ -458,7 +458,7 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 **Costo operativo de serializar:** como el turno se conserva hasta el resultado de la recepción (incluida la espera del limitador), el throughput por serie queda limitado a ≈ 1 documento por cada ciclo de firma + recepción (≈ 0,5 doc/s a 2 s, ≈ 1.800 doc/h `[MED]`). Un lote de 10.000 en la misma serie de la caja tardaría ≈ 5,5 h y la caja quedaría en la cola de esa serie.
 - **Opción para el emisor que necesite independencia:** habilitar un **segundo punto de emisión** para el masivo. Implica un trámite ante el SRI y configurar la serie en el ERP; no tiene costo AWS adicional.
 
-**Adjudicación en S3:** `claim/<env>/<ruc>/<estab>/<point>/<docType>/<sequential>` con `If-None-Match: *`. Si ya pertenece a otro documento o contiene `VOIDED`, el documento pasa a `CONFLICT SEQUENTIAL_ALREADY_CLAIMED`. Un claim del mismo documento permite reanudar la toma del turno. La política del bucket prohíbe borrar o expirar.
+**Adjudicación en S3:** `claim/<env>/<ruc>/<estab>/<point>/<docType>/<sequential>` con `If-None-Match: *`. Si ya pertenece a otro documento o contiene `VOIDED`, el documento pasa a `CONFLICT SEQUENTIAL_ALREADY_CLAIMED`. Un claim del mismo documento permite reanudar la toma del turno. La transacción de `NUMBER_CLAIMED` guarda la clave de acceso completa en `HEADER` y agrega la intención de firma. El firmante lee esa clave y coteja el ambiente del XML y de la clave contra el encabezado. La política del bucket prohíbe borrar o expirar.
 
 ### 7.3 Evidencia por revisión e intento
 
@@ -780,7 +780,7 @@ Fórmula del subtotal AWS: `11,74 + (5,21712 − 0,025) × documentosProd / 10.0
 | 008 | Token de 4 h; API ≤ 60 s desde `T0`; emisión de URL sin caché; acceso por URL ≤ 5 min desde `T0` |
 | 009 | Matriz única de entrega (§10.3); liquidación bloqueada en `PRODUCTION` hasta el criterio |
 | 010 | XML y PDF entregado con hash en S3 Standard |
-| 011 | Firmante por conformidad XAdES |
+| 011 | Firmante Python 3.12 con SignXML 5.4.0 y perfil XAdES-BES 1.3.2 enveloped del SRI (RSA-SHA1, SHA-1, C14N inclusiva); conformidad demostrada con `AUTORIZADO` en `CERTIFICATION` para factura 2.1.0 (reporte T0.5); `xades4j` descartado sin ejecución en certificación. |
 | 012 | Una región, sin VPC, réplica a `evidence` |
 | 013 | Cuatro cuentas; certificados reales solo en `prod`; ambiente fiscal fijado al admitir |
 | 014 | ERP único numerador con el punto actual; turno único por serie hasta el resultado de la recepción; resolución de huecos por el emisor; `TRANSMIT_OUT_OF_ORDER` deshabilitada en el piloto; segundo punto opcional |
@@ -797,7 +797,8 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 
 | Tema | Responsable | Evidencia pendiente | Efecto sobre la salida a producción |
 |---|---|---|---|
-| Firmante XAdES conforme | CodeLabs | Comprobante autorizado por tipo en `CERTIFICATION` | **Bloquea** cada tipo sin evidencia |
+| Firmante XAdES conforme | CodeLabs | Factura 2.1.0 autorizada en `CERTIFICATION` (T0.5). Falta un comprobante autorizado por cada tipo restante | **Bloquea** cada tipo sin evidencia |
+| Leyenda RIMPE negocio popular | Emisor, con asesor tributario; CodeLabs para la prueba en `celcer` | Criterio escrito sobre la leyenda y factura de ese régimen autorizada en `CERTIFICATION` | **Bloquea** solo a emisores de ese régimen |
 | Diario de numeración del ERP | Cliente piloto (ERP) | Pareja `(serie, secuencial) ↔ externalId` persistida y exportable; corte verificable | **Bloquea** la salida |
 | Envío en orden por serie y respuesta de `gap-resolutions` | Cliente piloto (ERP) | Conector que publica en orden y responde `WAIT` o `SKIP_AND_CONTINUE` | **Bloquea** la salida |
 | `gapPolicy` del emisor | Emisor, con asesor tributario | Política escrita | Sin política escrita: `WAIT_FOR_ERP` (orden sobre inmediatez) |

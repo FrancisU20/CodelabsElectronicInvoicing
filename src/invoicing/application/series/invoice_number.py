@@ -8,6 +8,8 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.domain.hashing.canonical_json import JsonValue
 
+XSD_ISSUE_YEARS = range(2000, 2100)
+
 
 @dataclass(frozen=True, slots=True)
 class InvoiceNumber:
@@ -27,7 +29,7 @@ class InvoiceNumber:
                 "fechaEmision": str(issue_date),
             } if re.fullmatch(r"[0-9]{9}", sequential) and int(sequential) > 0:
                 parsed = datetime.strptime(issue_date, "%d/%m/%Y").date()
-                if parsed.strftime("%d/%m/%Y") != issue_date:
+                if parsed.year not in XSD_ISSUE_YEARS or parsed.strftime("%d/%m/%Y") != issue_date:
                     raise ValueError("Invalid issue date")
                 series = SeriesIdentity(
                     scope.environment, scope.issuer_ruc, establishment, point, document_type
