@@ -2,7 +2,7 @@ from datetime import timedelta
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
-from invoicing.application.document_effects import append_feed
+from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.series.series_document import SeriesDocument
@@ -70,6 +70,7 @@ class SignInvoice:
                     ),
                 ),
                 evidence,
+                enqueue_turn(document.progress, self._clock.now()),
                 *append_feed(self._state, document.progress, next_status, self._clock.now()),
             )
         )

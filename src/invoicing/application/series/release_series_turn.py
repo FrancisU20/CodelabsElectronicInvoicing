@@ -12,7 +12,7 @@ from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_patch import StatePatch
-from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.state.state_store import StateOperation, StateStore
 
 IN_FLIGHT_FIELDS = frozenset({"inFlightSeq", "inFlightAttemptId", "inFlightDocumentId"})
 
@@ -24,11 +24,21 @@ class ReleaseSeriesTurn:
         self._observer = observer
 
     def execute(self, receipt: TurnReceipt) -> bool:
-        if not receipt.advances_series:
+        operations = self.prepare(receipt)
+        if operations is None:
             return False
+        try:
+            self._store.transact(operations)
+        except PreconditionFailed:
+            return False
+        return True
+
+    def prepare(self, receipt: TurnReceipt) -> tuple[StateOperation, ...] | None:
+        if not receipt.advances_series:
+            return None
         stored = self._store.get_strong(receipt.series.counter)
         if stored is None:
-            return False
+            return None
         counter = SeriesCounter.read(stored)
         if (
             counter.frozen
@@ -36,7 +46,7 @@ class ReleaseSeriesTurn:
             or counter.attempt_id != receipt.attempt_id
             or counter.document_id is None
         ):
-            return False
+            return None
         header = self._store.get_strong(document_header_key(counter.document_id))
         issue_date = header.attributes.get("issueDate") if header is not None else None
         if not isinstance(issue_date, str):
@@ -45,11 +55,7 @@ class ReleaseSeriesTurn:
         transition = self._release(counter, date.fromisoformat(issue_date), next_number)
         next_document = indexed_document(self._store, receipt.series, next_number)
         wake = () if next_document is None else (enqueue_turn(next_document, self._clock.now()),)
-        try:
-            self._store.transact((transition, *wake))
-        except PreconditionFailed:
-            return False
-        return True
+        return transition, *wake
 
     def _release(self, counter: SeriesCounter, issue_date: date, next_number: int) -> StatePatch:
         SeriesTurnState.apply(Transition(counter.status, SeriesTurnState.IDLE), self._observer)

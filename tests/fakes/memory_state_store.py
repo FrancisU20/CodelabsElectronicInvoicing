@@ -117,11 +117,18 @@ def _matches(condition: StateCondition, current: StateItem | None) -> bool:
     if condition.item_exists is not None and condition.item_exists != (current is not None):
         return False
     attributes = current.attributes if current is not None else {}
-    return condition.absent.isdisjoint(attributes) and all(
-        name in attributes
-        and (type(attributes[name]) is bool) == (type(expected) is bool)
-        and attributes[name] == expected
-        for name, expected in condition.equal.items()
+    return (
+        condition.absent.isdisjoint(attributes)
+        and all(
+            name in attributes
+            and (type(attributes[name]) is bool) == (type(expected) is bool)
+            and attributes[name] == expected
+            for name, expected in condition.equal.items()
+        )
+        and all(
+            type(actual := attributes.get(name)) is int and actual < threshold
+            for name, threshold in condition.less_than.items()
+        )
     )
 
 

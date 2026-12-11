@@ -385,7 +385,7 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
 | Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |
 | Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `inFlightDocumentId`, `turnVersion`, `lastDispatchedDate`, `openGap`, `gapDocumentId`, `initializedFrom`); `NUMBER#<seq de 9 dígitos>` (`documentId`, sin TTL); `GAPRES#<gapResolutionId>` (`resolution`, `sequential`, `payloadHash`, `clientId`, `at`, sin TTL); `EXCEPTION#<seq>` |
-| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential`, `issueDate` y `accessKey` al adjudicar), `REV#<n>`, `ATTEMPT#<attemptId>`, `INTENT#<intentId>` |
+| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential`, `issueDate` y `accessKey` al adjudicar), `REV#<n>`, `ATTEMPT#<attemptId>` (`phase`, `turnVersion`, `notBefore`, slots y `sendLeaseUntil`), `INTENT#<intentId>` |
 | Claves de negocio | `ISSUER#<issuerId>#<env>` o `DOC#<documentId>` | `EXT#`, `BATCHREF#`, `CORRREF#`, `DELIVREF#`, `CANCELREF#` (`state`: `RESERVED` \| `ACTIVE`; `ownerAdmissionKey`, `resourceId`, `payloadHash`; sin TTL) |
 | Idempotencia | `IDEM#…` | `REQUEST` (TTL 30 días) |
 | Feed | `FEED#<env>#<issuerId>` | `HEAD` / `SEQ#<20 dígitos>` |
@@ -393,7 +393,8 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 | Entrega | `DOC#<documentId>` | `DELIVERY#<deliveryRequestId>#<deliveryAttemptId>` |
 | Supresión | `SUPPRESSION#<recipientHmac>` | `SCOPE#GLOBAL` \| `SCOPE#ISSUER#<issuerId>` (`state`: `PENDING_BARRIER` \| `ACTIVE`, `eventId`) |
 | Salud de correo | `EMAIL_HEALTH#<env>` | `ACCOUNT#<provider>`, `ISSUER#<issuerId>`, `CREDITS#BREVO` |
-| Limitador SOAP | `SOAP_LIMIT#<env>#<operation>` | `SHARD#<k>` |
+| Limitador SOAP del ambiente | `SOAP_LIMIT#<env>#<operation>` | `SLOT#<n>` (`holder`, `leaseUntil`), `SHARD#<k>#<epochSecond>` (`calls`, `bulkCalls`, `expiresAt` a 2 min), `BREAKER` (`openUntil`) |
+| Limitador SOAP del emisor | `SOAP_LIMIT#<env>#<operation>#ISSUER#<issuerId>` | `SLOT#<n>` (`holder`, `leaseUntil`), `WINDOW#<epochSecond>` (`calls`, `expiresAt` a 2 min) |
 
 **Vencimiento de admisiones (H-02):**
 
@@ -463,7 +464,10 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 ### 7.3 Evidencia por revisión e intento
 
 - `signed/…/<accessKey>/rev-<n>.xml.gz`, con hash y `VersionId`.
-- `attempts/…/<attemptId>.request.json` y `.result.json`, inmutables.
+- `attempts/<env>/<issuerId>/<accessKey>/<attemptId>.request.json` y `.result.json` se escriben con `If-None-Match: *`. La solicitud contiene identidad del intento, documento y emisor, ambiente fiscal, clave, revisión, clave S3 del XML firmado, `VersionId`, SHA-256, `turnVersion`, operación y hora. El resultado guarda resultado fiscal o técnico, clasificación, mensajes del SRI, hash de la respuesta cuando existe y hora. Los mensajes quedan en la evidencia de S3.
+- Se guarda `request.json` antes de la transacción que registra `SUBMITTING` y el intento en `WAITING_SLOT`. El limitador asigna los dos slots y los dos contadores de tasa en una transacción con el cambio a `SENDING`. Solo tras confirmar se llama a SOAP.
+- `WAITING_SLOT` reusa el intento. `SENDING` con lease vigente espera. Con lease vencido y sin resultado, la recuperación guarda `UNCERTAIN`, pasa a `RECONCILING` y retiene el turno. El tiempo solo escala.
+- Tras escribir `result.json`, la finalización actualiza el documento, el feed y la intención en una transacción. `RECIBIDA` y `DEVUELTA` clasificada también avanzan la serie y despiertan el siguiente número, cuando existe, en la misma transacción. Un reintento con resultado persistido aplica esa evidencia sin repetir SOAP. R1 guarda primero su resultado y una solicitud nueva, renueva el intento con versión y propietario vigentes y espera al menos 30 s antes de enviar los mismos bytes. El catálogo solo clasifica códigos de recepción de la ficha 2.34. Las claves registradas o en procesamiento, el secuencial registrado y el error interno quedan en conciliación. Un código desconocido o una respuesta ininterpretable emite `UnclassifiedReturn`.
 - Versionado, Object Lock (gobernanza), fuera de PITR y réplica a `evidence`.
 
 ### 7.4 Restauración de DynamoDB
@@ -521,8 +525,9 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 
 - **Carriles:** `issue-interactive` e `issue-bulk` con concurrencia reservada. **Dentro de una serie manda el despacho serializado (§7.2)**; los carriles sirven entre series y entre emisores.
 - **Fair queues** con `MessageGroupId = issuerId`.
-- **Limitador SOAP:** llamadas simultáneas **y** llamadas por segundo, por ambiente, operación y emisor, con reserva para caja y shards (cerrado en la v3.1). Valores iniciales en `CERTIFICATION`: 2–4 slots y 2 llamadas/s `[MED]`.
-- **Circuit breaker** por ambiente y contrapresión.
+- **Limitador SOAP:** llamadas simultáneas y tasa por ventana de un segundo. Cada llamada adquiere un slot del ambiente, un slot del emisor, un token de tasa del ambiente y otro del emisor. El shard se elige con SHA-256 de `attemptId`. Los cupos por shard suman el límite del ambiente. El carril masivo tiene un subconjunto de slots y un contador adicional `bulkCalls` dentro de la misma fila de tasa para preservar la reserva para caja. Si su cupo es menor que el número de shards, la asignación de ese cupo rota por segundo y cada intento conserva su shard.
+- **Configuración inicial en `CERTIFICATION`:** 4 slots por ambiente, 2 por emisor, 1 reservado para caja, 2 llamadas/s por ambiente, 2 por emisor, 1 llamada/s reservada para caja y 1 shard. Los límites se inyectan por ambiente. Reducir el rango de slots deja vencer los leases vigentes.
+- **Contrapresión y circuito.** Ante falta de cupo, el mismo intento espera 1–2 s con jitter. El lease de slot y envío dura 90 s. Tras confirmar el resultado, cada slot se libera con condición de propietario. La tasa no se devuelve. Una falla técnica abre el circuito por ambiente y operación durante 30 s. El circuito se consulta en la transacción de adquisición.
 - **Referencia de capacidad** (no es cuota del SRI): 10.000 documentos en 10 min ≈ 67–100 slots y 33–50 llamadas/s, **repartidos en varias series**. En una sola serie aplica el límite de §7.2.
 - **Firmante:** caché acotada; presupuesto STS (600/s) y SSM (40/s); ensayo con caché fría.
 - **Visibilidad SQS** ≥ 6 × timeout + batching; `ReportBatchItemFailures`.
@@ -726,9 +731,11 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 | Réplica de esos PUT en destino | 70.000 `[MED]` | 0,005/1.000 `[PUB]` | 0,3500 |
 | Almacenamiento y transferencia de esos objetos | ≈ 3 KB/doc `[MED]` | 0,023/GB-mes y 0,02/GB `[PUB]`/`[COT]` | 0,0013 |
 | Transacciones de reserva y activación | +8 WRU/doc `[MED]` | 0,625/millón `[PUB]` | 0,0500 |
+| Limitador SOAP (slots y tasas) | 4 escrituras transaccionales por llamada y liberación condicional de los slots | 0,625/millón WRU `[PUB]` | ≈ 0,15 `[MED]` |
 | Lectura fuerte de supresión antes de cada envío | 20.000 RRU `[MED]` | 0,125/millón `[PUB]` | 0,0025 |
 | **Segundo aviso por SES** | 10.000 correos + 1 GB `[MED]` | 0,10/1.000 + 0,12/GB `[PUB]` | 1,1200 |
-| **Incremento** | | | **1,8738** |
+| **Incremento v3.2** | | | **1,8738** |
+| **Incremento con limitador T2.5** | | | **≈ 2,0238** |
 
 Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido; las tarifas `[PUB]` son públicas de us-east-1. El turno de serie y las generaciones de ingreso de la v3.3 reutilizan escrituras ya contadas (actualizaciones de `COUNTER` dentro de transacciones existentes y el mismo PUT de supresión), así que su incremento es despreciable frente a estas partidas `[MED]`.
 

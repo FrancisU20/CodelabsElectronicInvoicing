@@ -1,5 +1,7 @@
 from base64 import b64decode
 from binascii import Error as Base64Error
+from dataclasses import replace
+from datetime import datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -27,8 +29,9 @@ def verify_signature(content: bytes, certificate: x509.Certificate | None = None
     try:
         root = parse_invoice(content)
         pinned = certificate or _embedded_certificate(root)
-        _verify_profile(root, pinned)
-        XMLVerifier().verify(content, x509_cert=pinned, expect_config=VERIFIER_CONFIG)
+        signed_at = _verify_profile(root, pinned)
+        config = replace(VERIFIER_CONFIG, verification_time=signed_at)
+        XMLVerifier().verify(content, x509_cert=pinned, expect_config=config)
     except (ValueError, SignXMLException, etree.LxmlError, Base64Error):
         raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
 
@@ -40,7 +43,7 @@ def _embedded_certificate(root: etree._Element) -> x509.Certificate:
     return x509.load_der_x509_certificate(b64decode("".join(encoded.split()), validate=True))
 
 
-def _verify_profile(root: etree._Element, certificate: x509.Certificate) -> None:
+def _verify_profile(root: etree._Element, certificate: x509.Certificate) -> datetime:
     signature = _element(root, f"{DS}Signature")
     info = _element(signature, f"{DS}SignedInfo")
     transform = _element(info, f"{DS}CanonicalizationMethod")
@@ -54,6 +57,14 @@ def _verify_profile(root: etree._Element, certificate: x509.Certificate) -> None
     references = info.findall(f"{DS}Reference")
     _verify_references(references, _uri(root, "id"), _uri(properties, "Id"), _uri(keys, "Id"))
     _verify_certificate_digest(properties, certificate)
+    signing_time = datetime.fromisoformat(
+        _element(properties, f"{XADES}SignedSignatureProperties").findtext(
+            f"{XADES}SigningTime", default=""
+        )
+    )
+    if signing_time.utcoffset() is None:
+        raise ValueError("Signing time requires an explicit offset")
+    return signing_time
 
 
 def _verify_references(
