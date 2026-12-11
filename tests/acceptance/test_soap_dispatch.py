@@ -1,5 +1,7 @@
 import json
 from datetime import timedelta
+from gzip import compress
+from hashlib import sha256
 from unittest.mock import Mock
 
 import pytest
@@ -20,7 +22,10 @@ from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.signing_request import SigningRequest
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.services.transport_failure import TransportFailure
+from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import SERIES
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
@@ -137,7 +142,9 @@ def test_received_result_releases_the_turn_and_wakes_the_next_number_atomically(
 
 
 @pytest.mark.arch("§7.2")
-@pytest.mark.parametrize("code", [ReturnCode.INVALID_DOCUMENT, ReturnCode.INVALID_DATE])
+@pytest.mark.parametrize(
+    "code", [ReturnCode.INVALID_DOCUMENT, ReturnCode.INVALID_DATE, ReturnCode.LATE_ISSUE_DATE]
+)
 def test_classified_return_advances_the_series_once(rig: SigningTestRig, code: ReturnCode) -> None:
     receiver = _receiver(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
     document, dispatch = _signed(rig)
@@ -348,3 +355,140 @@ def test_replaying_a_pre_send_failure_opens_the_circuit_without_sending_again(
         (rig.series.clock.now() + R1_DELAY).timestamp() * 1000
     )
     receiver.receive.assert_called_once()
+
+
+LIMIT_PARTITION = f"SOAP_LIMIT#{SCOPE.environment}#validarComprobante"
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("outcome", [ReceptionStatus.RECEIVED, ReceptionStatus.PRE_SEND_FAILURE])
+def test_completed_attempt_returns_its_slots(rig: SigningTestRig, outcome: ReceptionStatus) -> None:
+    _receiver(rig, SriReception(outcome, transport_failure=TransportFailure.CONNECT_ERROR))
+    _document, dispatch = _signed(rig)
+
+    rig.series.process(dispatch)
+
+    slots = (
+        StateKey(LIMIT_PARTITION, "SLOT#0"),
+        StateKey(f"{LIMIT_PARTITION}#ISSUER#{SCOPE.issuer_id}", "SLOT#0"),
+    )
+    assert all("holder" not in rig.series.attributes(key) for key in slots)
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize(
+    "codes",
+    [
+        (ReturnCode.SEQUENTIAL_REGISTERED,),
+        (ReturnCode.ACCESS_KEY_PROCESSING,),
+        (ReturnCode.INTERNAL_ERROR,),
+        (ReturnCode.INVALID_DOCUMENT, ReturnCode.ACCESS_KEY_REGISTERED),
+    ],
+)
+def test_reconcile_codes_keep_the_turn_even_with_other_returned_codes(
+    rig: SigningTestRig, codes: tuple[str, ...]
+) -> None:
+    _receiver(rig, SriReception(ReceptionStatus.RETURNED, codes))
+    document, dispatch = _signed(rig)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.RECONCILING
+    )
+    assert rig.series.attributes(SERIES.counter)["inFlightSeq"] == 1042
+
+
+@pytest.mark.arch("§7.3")
+def test_uninterpretable_receipt_emits_unclassified_return(rig: SigningTestRig) -> None:
+    _receiver(
+        rig,
+        SriReception(
+            ReceptionStatus.UNCERTAIN,
+            response=b"fixture-invalid-soap",
+            transport_failure=TransportFailure.INVALID_SOAP,
+        ),
+    )
+    _document, dispatch = _signed(rig)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    assert "UnclassifiedReturn" in rig.series.observer.metrics
+
+
+@pytest.mark.arch("P-14")
+@pytest.mark.parametrize("outcome", [ReceptionStatus.PRE_SEND_FAILURE, ReceptionStatus.RECEIVED])
+def test_result_does_not_move_a_turn_frozen_during_the_call(
+    rig: SigningTestRig, outcome: ReceptionStatus
+) -> None:
+    receiver = _receiver(rig)
+    document, dispatch = _signed(rig)
+    first = rig.series.attributes(SERIES.counter)["inFlightAttemptId"]
+
+    def freeze_and_answer(_environment: FiscalEnvironment, _content: bytes) -> SriReception:
+        rig.series.state.transact(
+            (StatePatch(SERIES.counter, StateChanges(assign={"frozen": True}), ()),)
+        )
+        return SriReception(outcome, transport_failure=TransportFailure.CONNECT_ERROR)
+
+    receiver.receive.side_effect = freeze_and_answer
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+
+    frozen_counter = rig.series.attributes(SERIES.counter)
+    assert frozen_counter["inFlightAttemptId"] == first
+    assert frozen_counter["nextToDispatch"] == 1042
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SUBMITTING
+    )
+
+
+def _repoint_revision(rig: SigningTestRig, document: str, changes: dict[str, StateValue]) -> None:
+    revision = StateKey(f"DOC#{document}", "REV#1")
+    rig.series.state.transact((StatePatch(revision, StateChanges(assign=changes), ()),))
+
+
+@pytest.mark.arch("§7.3")
+def test_dispatch_does_not_send_bytes_whose_digest_differs_from_the_revision(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    document, dispatch = _signed(rig)
+    _repoint_revision(rig, document, {"signedSha256": sha256(b"fixture-wrong").hexdigest()})
+
+    with pytest.raises(ValueError, match="digest"):
+        rig.series.process(dispatch)
+
+    receiver.receive.assert_not_called()
+
+
+@pytest.mark.arch("§7.3")
+def test_dispatch_does_not_send_a_revision_repointed_after_its_request(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(ReceptionStatus.RECEIVED),
+        faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})),
+    )
+    document, dispatch = _signed(rig)
+    with pytest.raises(InjectedFault):
+        rig.series.process(dispatch)
+    other = b"<factura>fixture-other</factura>"
+    stored = rig.series.objects.put_if_absent("signed/fixture-other.xml.gz", compress(other))
+    _repoint_revision(
+        rig,
+        document,
+        {
+            "signedKey": stored.key,
+            "signedVersionId": stored.version_id,
+            "signedSha256": sha256(other).hexdigest(),
+        },
+    )
+
+    with pytest.raises(ValueError, match="immutable request"):
+        rig.series.process(dispatch)
+
+    receiver.receive.assert_not_called()

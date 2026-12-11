@@ -42,7 +42,7 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 | **T2.7** Feed | Escritura transaccional con `lastSeq`, lectura `BETWEEN`, cursor firmado, `410`, snapshot | P-11 completa | §6.1 |
 | **T2.8** Entrega y correo | RIDE PDF, `delivered/`, diario `deliveries/`, `GuardedEmailSender`, SES, circuit breaker, `email-events-ingress` con barrera, generaciones de ingreso | P-12 (a)(c)(d); P-13 | §10 |
 | **T2.9** Seguridad M2M | Cognito, bloqueo de cliente (`T0`), URLs de descarga sin caché, matriz de aislamiento | P-10; P-07 completa | §9 |
-| **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK; integración en `dev` (Francisco) | §3, §8, §11 |
+| **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK. El timeout de la función de despacho debe ser menor que `SEND_LEASE` (90 s). Una aserción CDK compara el timeout sintetizado con la constante de `dispatch_settings.py`. Integración en `dev` (Francisco) | §3, §5.1, §8, §11 |
 
 ### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
 

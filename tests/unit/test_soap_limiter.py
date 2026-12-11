@@ -12,12 +12,17 @@ from invoicing.application.dispatch.dispatch_settings import SEND_LEASE, Dispatc
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.due_index import epoch_ms
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_check import StateCheck
+from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
@@ -162,3 +167,70 @@ def test_bulk_attempt_remains_eligible_when_its_shard_has_no_quota_in_one_window
     rig.clock.advance(timedelta(seconds=1))
 
     assert rig.limiter.acquire(permit) is not None
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("case", ["header", "held", "sending", "breaker"])
+def test_acquire_refuses_a_stale_or_blocked_attempt(case: str) -> None:
+    rig = LimiterRig(LIMITS)
+    permit = rig.ready("guarded", ISSUERS[0])
+    turn = StateKey("SERIES#fixture", "COUNTER")
+    rig.state.transact(
+        (StatePut(StateItem(turn, {"turnVersion": 2 if case == "held" else 1}), ()),)
+    )
+    held = StateCheck(turn, (StateCondition(equal={"turnVersion": 1}),))
+    match case:
+        case "header":
+            rig.state.transact(
+                (
+                    StatePatch(
+                        permit.header,
+                        StateChanges(assign={"currentAttemptId": "attempt-other"}),
+                        (),
+                    ),
+                )
+            )
+        case "sending":
+            assert rig.limiter.acquire(permit, held=held) is not None
+        case "breaker":
+            rig.state.transact(
+                (
+                    StatePut(
+                        StateItem(
+                            StateKey(permit.environment_partition, "BREAKER"),
+                            {"openUntil": epoch_ms(rig.clock.now()) + 1},
+                        ),
+                        (),
+                    ),
+                )
+            )
+
+    assert rig.limiter.acquire(permit, held=held) is None
+
+
+class StaleSlotReads(MemoryStateStore):
+    def get_strong(self, key: StateKey) -> StateItem | None:
+        return None if key.sort_key.startswith("SLOT#") else super().get_strong(key)
+
+
+@pytest.mark.arch("§8")
+def test_acquire_does_not_take_a_slot_that_a_stale_read_reported_free() -> None:
+    settings = DispatchSettings(1, 1, 0, 2, 2, 0, 1)
+    rig = LimiterRig(settings)
+    rig.state = StaleSlotReads()
+    rig.limiter = SoapLimiter(rig.state, rig.clock, settings, RecordingTransitionObserver())
+    first = rig.ready("first", ISSUERS[0])
+    assert rig.limiter.acquire(first) is not None
+
+    assert rig.limiter.acquire(rig.ready("second", ISSUERS[1])) is None
+    slot = MemoryStateStore.get_strong(rig.state, StateKey(first.environment_partition, "SLOT#0"))
+    assert slot is not None and slot.attributes["holder"] == first.attempt_id
+
+
+@pytest.mark.arch("§8")
+def test_bulk_lane_leaves_the_reserved_slot_when_rate_is_available() -> None:
+    rig = LimiterRig(DispatchSettings(2, 2, 1, 4, 4, 0, 1))
+    assert rig.limiter.acquire(rig.ready("bulk", ISSUERS[0], DispatchLane.BULK)) is not None
+
+    assert rig.limiter.acquire(rig.ready("bulk-again", ISSUERS[1], DispatchLane.BULK)) is None
+    assert rig.limiter.acquire(rig.ready("interactive", ISSUERS[1])) is not None
