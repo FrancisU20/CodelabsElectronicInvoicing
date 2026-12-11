@@ -80,3 +80,16 @@ def test_put_if_absent_write_conflict_stores_nothing_and_retry_succeeds(
     with pytest.raises(WriteConflict):
         store.put_if_absent(key, b"other")
     assert store.get(key) == stored
+
+
+@pytest.mark.arch("§10.4")
+def test_prefix_pages_only_return_matching_immutable_references(object_store: ObjectStore) -> None:
+    store = object_store
+    first = store.put_if_absent("suppressions/gen-1/first", b"fixture-first")
+    second = store.put_if_absent("suppressions/gen-1/second", b"fixture-second")
+    store.put_if_absent("suppressions/gen-12/first", b"fixture-other")
+    page = store.list_prefix("suppressions/gen-1/", limit=1)
+    tail = store.list_prefix("suppressions/gen-1/", limit=1, cursor=page.next_cursor)
+    assert page.objects == (first,)
+    assert tail.objects == (second,)
+    assert tail.next_cursor is None

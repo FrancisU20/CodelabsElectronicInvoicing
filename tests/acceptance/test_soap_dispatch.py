@@ -7,8 +7,10 @@ from unittest.mock import Mock
 import pytest
 
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.dispatch.dispatch_invoice import AFTER_RECEIPT, AFTER_WAITING_SLOT
 from invoicing.application.dispatch.dispatch_settings import R1_DELAY, SEND_LEASE
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.turn_receipt import TurnReceipt
@@ -55,6 +57,7 @@ def _signed(rig: SigningTestRig) -> tuple[str, StateKey]:
         key
         for key in rig.series.intents(document)
         if rig.series.attributes(key)["state"] == IntentStatus.PENDING
+        and rig.series.attributes(key)["operation"] == INVOICE_OPERATION
     )
     assert rig.series.outbox.publish_pending(dispatch, SCOPE.environment)
     return document, dispatch
@@ -94,7 +97,13 @@ def test_signed_document_enqueues_dispatch_in_the_signing_transaction(rig: Signi
     )
 
     assert rig.series.process(signing) == OutboxEffectOutcome.APPLIED
-    (dispatch,) = tuple(key for key in rig.series.intents(document) if key not in before)
+    new = {
+        rig.series.attributes(key)["operation"]: key
+        for key in rig.series.intents(document)
+        if key not in before
+    }
+    assert new.keys() == {INVOICE_OPERATION, DeliveryOperation.INITIAL}
+    dispatch = new[INVOICE_OPERATION]
     assert rig.series.attributes(dispatch)["state"] == IntentStatus.PENDING
     assert rig.series.attributes(signing)["state"] == IntentStatus.DONE
     assert (

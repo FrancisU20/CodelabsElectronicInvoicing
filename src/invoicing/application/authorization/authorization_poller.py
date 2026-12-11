@@ -14,9 +14,10 @@ from invoicing.application.authorization.authorization_settings import (
     AuthorizationSettings,
 )
 from invoicing.application.authorization.authorization_state import AuthorizationState
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
-from invoicing.application.document_effects import append_feed
+from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
@@ -203,8 +204,14 @@ class AuthorizationPoller:
             ),
             (state.condition(),),
         )
-        feed = append_feed(self._store, state.document.progress, status, self._clock.now())
-        return OutboxEffect((update, *release, *feed))
+        now = self._clock.now()
+        feed = append_feed(self._store, state.document.progress, status, now)
+        delivery = (
+            (enqueue_turn(state.document.progress, now, operation=DeliveryOperation.AUTHORIZED),)
+            if status == FiscalStatus.AUTHORIZED
+            else ()
+        )
+        return OutboxEffect((update, *release, *feed, *delivery))
 
     def _retry(self) -> OutboxEffect:
         return OutboxEffect(

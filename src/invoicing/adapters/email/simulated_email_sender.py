@@ -34,6 +34,8 @@ class SimulatedEmailSender:
             "recipient": request.recipient,
             "deliveryAttemptId": request.delivery_attempt_id,
         }
+        if request.permitted is not None and not request.permitted():
+            return EmailSendResult(EmailSendStatus.SUPPRESSED)
         try:
             reply = self._client.invoke(
                 FunctionName=self._function_arn,

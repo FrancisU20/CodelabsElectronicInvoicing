@@ -1,0 +1,24 @@
+from dataclasses import dataclass
+
+from invoicing.application.document_progress import DocumentProgress
+from invoicing.ports.objects.object_ref import ObjectRef
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryNotice:
+    progress: DocumentProgress
+    request_id: str
+    intent_id: str
+    recipient: str | None
+    attachments: tuple[ObjectRef, ...]
+    authorized: bool
+    retry_attempt_id: str | None = None
+
+    @property
+    def attempt_id(self) -> str:
+        return self.retry_attempt_id or self.intent_id
+
+    @property
+    def prefix(self) -> str:
+        root = f"deliveries/{self.progress.target.environment}/{self.progress.identifier}"
+        return f"{root}/{self.request_id}"

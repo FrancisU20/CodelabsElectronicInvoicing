@@ -659,6 +659,7 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
   - **PUT antiguo retenido tras la conmutación:** cae en `gen-<g>`, queda dentro del drenaje y se aplica en `C1`, sea cual sea su ULID.
   - **Fallo entre S3 y la tabla en `g+1`, antes o después de declarar `C2`:** la barrera del paso 1 ya existe en la tabla nueva **antes del PUT**, de modo que el destinatario está bloqueado aunque el proveedor se habilite antes del siguiente barrido. `C2` sigue verificando cero objetos persistidos sin aplicar.
 - **Comprobación final:** cada envío consulta la supresión con lectura fuerte justo antes de llamar al proveedor, y trata `ACTIVE` y `PENDING_BARRIER` como bloqueo.
+- **Conciliación normal:** la barrera queda indexada en `GSI_DUE` en el shard del `eventId`. La primera revisión vence en 2 min. Con evidencia se aplica el mismo evento y se retiran las claves de vencimiento. Sin evidencia se conserva el bloqueo, se reprograma y a las 24 h se registra revisión manual y se emite `SUPPRESSION_BARRIER_STALE`. El ingreso autenticado en `S3_ONLY` usa el ambiente del origen y conserva el evento aun si el intento falta en la tabla nueva.
 - **Riesgo residual aceptado:** una queja que el proveedor genera mientras un envío ya está en curso.
 
 ### 10.5 Diario de entregas fuera de PITR (H-07)
@@ -671,6 +672,9 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 
 - **Recuperación:** toda solicitud sin estado terminal se reconstruye y se reprograma, incluidas las de comprobantes `AUTHORIZED`.
 - Un intento sin `result.json` se concilia por el tag `deliveryAttemptId` en `email-events/` y en el proveedor. Si no se resuelve, queda `UNCERTAIN` con la política de duplicados de §10.1.
+- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. `authorized-rev<n>` se procesa solo si el aviso inicial usó evidencia firmada y hay destinatario. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
+- Un intento incierto puede tener un único sucesor con identidad propia y `possibleDuplicate=true`. Solo se habilita si se configura el plazo medido de conciliación, tras comprobar que ningún evento resolvió el intento original. El comportamiento por defecto conserva `UNCERTAIN`.
+- El feed publica `eventType=DELIVERY_DEFERRED` junto con el estado fiscal vigente. El diferimiento no cambia la proyección fiscal del snapshot. La cola de espera se ordena por fecha del primer diferimiento dentro del ambiente, y el saldo de Brevo se reserva condicionalmente por intento.
 
 ### 10.6 Reglas generales
 
