@@ -5,6 +5,7 @@ from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemp
 from invoicing.application.delivery.email_event import EmailEvent
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.domain.hashing.canonical_json import canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -42,7 +43,7 @@ class EmailIngress:
     def receive(self, event: EmailEvent) -> None:
         if event.environment != self._environment:
             raise ValueError("Email event environment mismatch")
-        self._persist_event(event, self._control.read_email_control())
+        self._persist_event(event, self._control.read_email_control(), self._attempts)
 
     def receive_bound(
         self, event: EmailEvent, provider: EmailProvider, attempts: DeliveryAttemptIndex
@@ -50,12 +51,23 @@ class EmailIngress:
         if event.environment != self._environment:
             raise ValueError("Email event environment mismatch")
         control = self._control.read_email_control()
+        bound: DeliveryAttemptIndex | None = None
         if control.ingress_mode == IngressMode.S3_THEN_TABLE:
-            issuer = attempts.issuer(event.environment, event.attempt_id, provider, event.recipient)
-            event = replace(event, issuer_id=issuer)
-        self._persist_event(event, control)
+            try:
+                issuer = attempts.issuer(
+                    event.environment, event.attempt_id, provider, event.recipient
+                )
+            except UnknownDeliveryAttempt:
+                if not event.suppresses:
+                    raise
+            else:
+                event = replace(event, issuer_id=issuer)
+                bound = attempts
+        self._persist_event(event, control, bound)
 
-    def _persist_event(self, event: EmailEvent, control: EmailControl) -> None:
+    def _persist_event(
+        self, event: EmailEvent, control: EmailControl, attempts: DeliveryAttemptIndex | None
+    ) -> None:
         received = event.occurred_at.astimezone(UTC)
         prefix = (
             f"suppressions/gen-{control.ingress_generation}" if event.suppresses else "email-events"
@@ -82,8 +94,8 @@ class EmailIngress:
         if apply:
             self._faults.hit(AFTER_SUPPRESSION_PUT)
             self._suppressions.apply(recipient, event.event_id)
-        if self._attempts is not None and control.ingress_mode == IngressMode.S3_THEN_TABLE:
-            self._attempts.apply(event)
+        if attempts is not None and control.ingress_mode == IngressMode.S3_THEN_TABLE:
+            attempts.apply(event)
 
     def _persist(self, key: str, content: bytes) -> None:
         try:

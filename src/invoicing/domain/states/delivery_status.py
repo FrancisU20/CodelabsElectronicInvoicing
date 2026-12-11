@@ -12,6 +12,7 @@ class DeliveryStatus(StrEnum):
     PENDING = "PENDING"
     SENT = "SENT"
     UNCERTAIN = "UNCERTAIN"
+    REJECTED = "REJECTED"
     DELIVERED = "DELIVERED"
     DEFERRED = "DEFERRED"
     DEFERRED_QUOTA = "DEFERRED_QUOTA"
@@ -32,6 +33,7 @@ ORDINARY_TRANSITIONS = MappingProxyType(
             {
                 DeliveryStatus.SENT,
                 DeliveryStatus.UNCERTAIN,
+                DeliveryStatus.REJECTED,
                 DeliveryStatus.DEFERRED_QUOTA,
                 DeliveryStatus.SUPPRESSED,
                 DeliveryStatus.PHYSICAL_DELIVERY,

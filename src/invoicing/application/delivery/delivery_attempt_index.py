@@ -6,6 +6,7 @@ from invoicing.application.delivery.email_event import EmailEvent
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.delivery.simulated_recipient import simulated_recipient
+from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.application.document_effects import ABSENT
 from invoicing.domain.states.delivery_status import ORDINARY_TRANSITIONS, DeliveryStatus
 from invoicing.domain.states.transition import Transition
@@ -106,7 +107,7 @@ class DeliveryAttemptIndex:
     def _read(self, environment: FiscalEnvironment, attempt_id: str) -> StateItem:
         row = self._store.get_strong(_attempt(environment, attempt_id))
         if row is None:
-            raise ValueError("Unknown delivery attempt")
+            raise UnknownDeliveryAttempt("Unknown delivery attempt")
         return row
 
 

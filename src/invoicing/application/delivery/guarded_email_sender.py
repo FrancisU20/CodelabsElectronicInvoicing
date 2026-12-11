@@ -55,6 +55,9 @@ class GuardedEmailSender:
     def select(self, issuer: str, recipient: str) -> EmailProvider | DeliveryStatus:
         if self._suppressions.blocked(issuer, recipient):
             return DeliveryStatus.SUPPRESSED
+        allowed = recipient in self._allowlist.get(issuer, ())
+        if self._environment == FiscalEnvironment.CERTIFICATION and not self._dev and not allowed:
+            return DeliveryStatus.PHYSICAL_DELIVERY
         if self._store.get_strong(StateKey(f"EMAIL_SUSPENSION#{issuer}", "STATE")) is not None:
             return DeliveryStatus.DEFERRED_QUOTA
         try:
@@ -63,11 +66,8 @@ class GuardedEmailSender:
             return DeliveryStatus.DEFERRED_QUOTA
         if control.mode == EmailControlMode.PAUSED_RESTORE:
             return DeliveryStatus.DEFERRED_QUOTA
-        allowed = recipient in self._allowlist.get(issuer, ())
         if self._dev and not allowed:
             return EmailProvider.SIMULATOR
-        if self._environment == FiscalEnvironment.CERTIFICATION and not allowed:
-            return DeliveryStatus.DEFERRED_QUOTA
         if (
             control.mode != EmailControlMode.FORCE_BREVO
             and control.ses_enabled
@@ -122,10 +122,13 @@ class GuardedEmailSender:
             self._suspend(provider)
         return result
 
-    def _circuit_open(self, provider: EmailProvider) -> bool:
+    def circuit_deadline(self, provider: EmailProvider) -> int:
         record = self._store.get_strong(StateKey(f"EMAIL_PROVIDER#{provider}", "BREAKER"))
         until = record.attributes.get("openUntil") if record is not None else None
-        return type(until) is int and until > epoch_ms(self._clock.now())
+        return until if type(until) is int else epoch_ms(self._clock.now())
+
+    def _circuit_open(self, provider: EmailProvider) -> bool:
+        return self.circuit_deadline(provider) > epoch_ms(self._clock.now())
 
     def _suspend(self, provider: EmailProvider) -> None:
         key = StateKey(f"EMAIL_PROVIDER#{provider}", "BREAKER")

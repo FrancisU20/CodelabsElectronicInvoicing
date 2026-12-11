@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 
 from invoicing.application.admission.admission_records import document_header_key
@@ -99,6 +99,14 @@ class DeliverNotice:
             return self._defer(notice)
         if isinstance(reply, DeliveryStatus):
             status, message_id = reply, None
+        elif reply.status in {EmailSendStatus.REJECTED, EmailSendStatus.THROTTLED}:
+            retry_at = (
+                self._sender.circuit_deadline(provider)
+                if reply.status == EmailSendStatus.THROTTLED and notice.retry_attempt_id is None
+                else None
+            )
+            self._journal.result(notice, DeliveryStatus.REJECTED, None, retry_at=retry_at)
+            return self._resolve(notice, DeliveryStatus.REJECTED)
         else:
             status = (
                 DeliveryStatus.SENT
@@ -112,6 +120,10 @@ class DeliverNotice:
         return self._resolve(notice, status)
 
     def _resolve(self, notice: DeliveryNotice, status: DeliveryStatus) -> OutboxEffect:
+        if status == DeliveryStatus.REJECTED and notice.retry_attempt_id is None:
+            retry_at = self._journal.retry_at(notice)
+            if retry_at is not None:
+                return self._retry_rejected(notice, retry_at)
         wait = self._reconcile_after
         if (
             status != DeliveryStatus.UNCERTAIN
@@ -130,18 +142,28 @@ class DeliverNotice:
             return OutboxEffect()
         if self._clock.now() < started + wait:
             return OutboxEffect(retry_at=epoch_ms(started + wait))
-        entropy = int.from_bytes(
-            sha256(f"{notice.intent_id}/possible-duplicate".encode()).digest()[
-                : ULID_ENTROPY_BITS // 8
-            ]
-        )
-        retry = replace(notice, retry_attempt_id=encode_ulid(started, entropy))
-        return self.prepare(retry)
+        return self.prepare(_successor(notice, started, confirmed=False))
+
+    def _retry_rejected(self, notice: DeliveryNotice, retry_at: int) -> OutboxEffect:
+        prior = self._store.get_strong(delivery_key(notice))
+        if prior is None or prior.attributes.get("status") == DeliveryStatus.DEFERRED_QUOTA:
+            return replace(self._effect(notice, DeliveryStatus.REJECTED), retry_at=retry_at)
+        if prior.attributes.get("status") != DeliveryStatus.REJECTED:
+            raise ValueError("Rejected attempt conflicts with its recorded status")
+        if epoch_ms(self._clock.now()) < retry_at:
+            return OutboxEffect(retry_at=retry_at)
+        started = self._journal.started_at(notice)
+        if started is None:
+            raise ValueError("Rejected delivery has no attempt")
+        return self.prepare(_successor(notice, started, confirmed=True))
 
     def _claim(self, notice: DeliveryNotice, provider: EmailProvider) -> bool:
         if notice.retry_attempt_id is not None:
             prior = self._store.get_strong(delivery_key(replace(notice, retry_attempt_id=None)))
-            if prior is None or prior.attributes.get("status") != DeliveryStatus.UNCERTAIN:
+            expected = (
+                DeliveryStatus.REJECTED if notice.confirmed_rejection else DeliveryStatus.UNCERTAIN
+            )
+            if prior is None or prior.attributes.get("status") != expected:
                 return False
         if not self._journal.attempted(notice, provider, self._clock.now()):
             return False
@@ -159,7 +181,7 @@ class DeliverNotice:
             limit=1,
         )
         return bool(
-            waiting.items and waiting.items[0].attributes.get("intentId") != notice.intent_id
+            waiting.items and waiting.items[0].attributes.get("intentId") != notice.attempt_id
         )
 
     def _defer(self, notice: DeliveryNotice) -> OutboxEffect:
@@ -226,7 +248,7 @@ class DeliverNotice:
                 "revision": notice.progress.revision,
                 "status": status,
                 "authorized": notice.authorized,
-                "possibleDuplicate": notice.retry_attempt_id is not None,
+                "possibleDuplicate": notice.possible_duplicate,
                 **({"deferredAt": deferred_at} if deferred_at is not None else {}),
             },
         )
@@ -235,7 +257,8 @@ class DeliverNotice:
 
 
 def _deferred_partition(notice: DeliveryNotice) -> str:
-    return f"DEFERRED_EMAIL#{notice.progress.target.environment}"
+    target = notice.progress.target
+    return f"DEFERRED_EMAIL#{target.environment}#{target.issuer_id}"
 
 
 def _deferred_update(
@@ -250,3 +273,12 @@ def _deferred_update(
         key = StateKey(partition, f"{DEFERRED_PREFIX}{previous:020d}#{notice.attempt_id}")
         return (StateDelete(key, (StateCondition(equal={"intentId": notice.attempt_id}),)),)
     return ()
+
+
+def _successor(notice: DeliveryNotice, started: datetime, *, confirmed: bool) -> DeliveryNotice:
+    cause = "rejected/1" if confirmed else "possible-duplicate"
+    digest = sha256(f"{notice.intent_id}/{cause}".encode()).digest()
+    entropy = int.from_bytes(digest[: ULID_ENTROPY_BITS // 8])
+    return replace(
+        notice, retry_attempt_id=encode_ulid(started, entropy), confirmed_rejection=confirmed
+    )

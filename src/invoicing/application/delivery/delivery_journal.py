@@ -74,7 +74,7 @@ class DeliveryJournal:
                 "intentId": notice.intent_id,
                 "provider": provider,
                 "authorized": notice.authorized,
-                "possibleDuplicate": notice.retry_attempt_id is not None,
+                "possibleDuplicate": notice.possible_duplicate,
                 "attachments": [
                     {"key": ref.key, "versionId": ref.version_id} for ref in notice.attachments
                 ],
@@ -94,7 +94,12 @@ class DeliveryJournal:
         return DeliveryStatus(status)
 
     def result(
-        self, notice: DeliveryNotice, status: DeliveryStatus, message_id: str | None
+        self,
+        notice: DeliveryNotice,
+        status: DeliveryStatus,
+        message_id: str | None,
+        *,
+        retry_at: int | None = None,
     ) -> None:
         self._put(
             f"{notice.prefix}/{notice.attempt_id}.result.json",
@@ -102,9 +107,19 @@ class DeliveryJournal:
                 "deliveryAttemptId": notice.attempt_id,
                 "status": status,
                 "messageId": message_id,
+                **({"retryAt": retry_at} if retry_at is not None else {}),
             },
             ignore=set(),
         )
+
+    def retry_at(self, notice: DeliveryNotice) -> int | None:
+        row = self._read(f"{notice.prefix}/{notice.attempt_id}.result.json")
+        deadline = row.get("retryAt") if row is not None else None
+        if deadline is None:
+            return None
+        if type(deadline) is not int or deadline < 0:
+            raise ValueError("Invalid rejected delivery deadline")
+        return deadline
 
     def started_at(self, notice: DeliveryNotice) -> datetime | None:
         row = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")

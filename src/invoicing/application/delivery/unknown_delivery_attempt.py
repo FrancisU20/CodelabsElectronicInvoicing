@@ -1,0 +1,2 @@
+class UnknownDeliveryAttempt(ValueError):
+    pass

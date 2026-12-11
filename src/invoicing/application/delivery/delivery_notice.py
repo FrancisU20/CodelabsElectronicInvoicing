@@ -13,6 +13,11 @@ class DeliveryNotice:
     attachments: tuple[ObjectRef, ...]
     authorized: bool
     retry_attempt_id: str | None = None
+    confirmed_rejection: bool = False
+
+    @property
+    def possible_duplicate(self) -> bool:
+        return self.retry_attempt_id is not None and not self.confirmed_rejection
 
     @property
     def attempt_id(self) -> str:

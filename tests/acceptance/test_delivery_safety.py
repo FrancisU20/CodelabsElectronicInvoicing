@@ -33,6 +33,7 @@ from invoicing.application.delivery.suppression_barrier_reconciler import (
 from invoicing.application.delivery.suppression_replay import SuppressionReplay
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.feed.feed_event_type import FeedEventType
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -559,7 +560,7 @@ def test_certification_allowlist_cannot_authorize_a_different_issuer() -> None:
         environment=ENVIRONMENT,
         clock=MemoryClock(START),
     )
-    assert guard.select(ISSUER, RECIPIENT) == DeliveryStatus.DEFERRED_QUOTA
+    assert guard.select(ISSUER, RECIPIENT) == DeliveryStatus.PHYSICAL_DELIVERY
 
 
 @pytest.mark.arch("P-12")
@@ -579,6 +580,9 @@ def test_barrier_without_object_stays_blocked_and_marks_manual_review_once() -> 
 
     clock.advance(timedelta(minutes=2))
     assert not reconciler.reconcile(key)
+    pending = state.get_strong(key)
+    assert pending is not None and "manualReviewAt" not in pending.attributes
+    assert pending.attributes[DUE_TIME] == epoch_ms(START + timedelta(minutes=4))
     clock.advance(timedelta(hours=24))
     assert not reconciler.reconcile(key)
     assert not reconciler.reconcile(key)
