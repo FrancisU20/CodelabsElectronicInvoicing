@@ -1,5 +1,5 @@
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import reduce
 from itertools import repeat
@@ -22,11 +22,13 @@ from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_series_turn import SeriesTestRig
+from tests.acceptance.test_series_turn import FEED_EVENTS, SeriesTestRig
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
 
@@ -277,3 +279,120 @@ def test_snapshot_and_replay_clear_gap_when_document_returns_to_order_hold(
     if predecessor_arrives:
         assert replay.entries[-2].fiscal_status == FiscalStatus.NUMBER_CLAIMED
         assert changed.sequence == replay.entries[-2].sequence + 1
+
+
+FEED_PATH = "/v1/issuers/issuer-test"
+
+
+def _feed(store: MemoryStateStore) -> ChangeFeed:
+    return ChangeFeed(store, MemoryClock(START), bytes(range(32)))
+
+
+@pytest.mark.arch("§6.1")
+@pytest.mark.arch("§7.2")
+def test_grouped_turn_events_leave_head_on_the_last_sequence() -> None:
+    rig = SeriesTestRig()
+    rig.active_gap()
+    predecessor = rig.admit(1042)
+    assert rig.start(predecessor) == OutboxEffectOutcome.APPLIED
+    events = rig.state.query_strong(FEED_EVENTS, limit=20).items
+
+    assert rig.attributes(HEAD)["lastSeq"] == events[-1].attributes["seq"]
+    rig.state.transact(
+        append_feed(
+            rig.state, DocumentProgress(TARGET, "after-turn", 1), FiscalStatus.ACCEPTED, START
+        )
+    )
+    assert tuple(_read(_feed(rig.state), 7)) == tuple(range(1, len(events) + 2))
+
+
+@pytest.mark.arch("§6.1")
+@pytest.mark.parametrize(
+    ("method", "query", "status", "code"),
+    [
+        ("GET", "/snapshot", 503, "FEED_SNAPSHOT_NOT_READY"),
+        ("GET", "/changes?cursor=abc.def", 400, "INVALID_FEED_CURSOR"),
+        ("GET", "/changes?limit=0", 400, "INVALID_FEED_REQUEST"),
+        ("GET", "/changes?limit=101", 400, "INVALID_FEED_REQUEST"),
+        ("GET", "/changes?limit=%2B5", 400, "INVALID_FEED_REQUEST"),
+        ("GET", "/changes?cursor=", 400, "INVALID_FEED_REQUEST"),
+        ("GET", "/changes?limit=7&page=2", 400, "INVALID_FEED_REQUEST"),
+        ("POST", "/changes", 404, "NOT_FOUND"),
+    ],
+)
+def test_feed_http_contract_maps_each_refusal(
+    method: str, query: str, status: int, code: str
+) -> None:
+    store = MemoryStateStore()
+    store.transact((StatePut(StateItem(HEAD, {"lastSeq": 15})),))
+    _write(store, 16, 1)
+
+    reply = FeedHandler(_feed(store)).handle(SCOPE, HttpRequest(method, FEED_PATH + query, {}))
+
+    assert (reply.status_code, json.loads(reply.body)) == (status, {"code": code})
+    assert reply.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.arch("§6.1")
+def test_has_more_is_false_on_the_final_page() -> None:
+    store = MemoryStateStore()
+    _write(store, 1, 3)
+    feed = _feed(store)
+    first = feed.changes(TARGET, None, 2)
+    last = feed.changes(TARGET, first.cursor, 2)
+
+    assert (first.has_more, last.has_more) == (True, False)
+    assert tuple(entry.sequence for entry in last.entries) == (3,)
+
+
+@pytest.mark.arch("§6.1")
+def test_first_feed_writers_cannot_both_commit() -> None:
+    store = MemoryStateStore()
+    winner = append_feed(store, DocumentProgress(TARGET, "winner", 1), FiscalStatus.ACCEPTED, START)
+    loser = append_feed(store, DocumentProgress(TARGET, "loser", 1), FiscalStatus.ACCEPTED, START)
+    store.transact(winner)
+
+    with pytest.raises(PreconditionFailed):
+        store.transact(loser)
+    assert tuple(entry.document_id for entry in _feed(store).changes(TARGET, None, 7).entries) == (
+        "winner",
+    )
+
+
+@pytest.mark.arch("§6.1")
+@pytest.mark.parametrize("read", [ChangeFeed.changes, ChangeFeed.snapshot])
+def test_generation_change_during_a_read_requires_resync(
+    monkeypatch: pytest.MonkeyPatch,
+    read: Callable[[ChangeFeed, AdmissionTarget, str | None, int], object],
+) -> None:
+    store = MemoryStateStore()
+    _write(store, 1, 2)
+    query = store.query_strong
+
+    def rebuild_during(key_range: StateRange, *, limit: int, after: str | None = None) -> StatePage:
+        store.transact((StatePatch(HEAD, StateChanges(assign={"feedGeneration": 1})),))
+        monkeypatch.setattr(store, "query_strong", query)
+        return query(key_range, limit=limit, after=after)
+
+    monkeypatch.setattr(store, "query_strong", rebuild_during)
+    with pytest.raises(FeedError, match="FEED_RESYNC_REQUIRED"):
+        read(_feed(store), TARGET, None, 7)
+
+
+@pytest.mark.arch("§6.1")
+@pytest.mark.arch("§7.2")
+def test_repeated_wait_does_not_publish_a_second_order_hold() -> None:
+    rig = SeriesTestRig()
+    document, _intent = rig.active_gap()
+    assert rig.resolve(GapResolution.WAIT, "wait-first").status_code == 202
+    second = rig.resolve(GapResolution.WAIT, "wait-second")
+    events = rig.state.query_strong(FEED_EVENTS, limit=20).items
+    holds = tuple(
+        event
+        for event in events
+        if event.attributes["documentId"] == document
+        and event.attributes["fiscalStatus"] == FiscalStatus.ORDER_HOLD
+    )
+
+    assert second.status_code == 202
+    assert len(holds) == 2

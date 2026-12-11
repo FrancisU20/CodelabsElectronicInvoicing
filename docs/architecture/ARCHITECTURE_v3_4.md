@@ -747,6 +747,8 @@ Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido
 
 T2.3 agrega un ítem `NUMBER#` por documento en la transacción de activación. Eso agrega lecturas fuertes de `HEADER` y `NUMBER#` en la activación, y una escritura transaccional por documento con número nuevo. Para un ítem de hasta 1 KB, son 2 WRU adicionales, aproximadamente USD 0,0125 por 10.000 documentos a la tarifa de la tabla. Cada resolución agrega un `GAPRES#`. Cada salto agrega también una escritura condicional de preparación y un PUT retentivo `claim/` en origen, con su réplica.
 
+T2.7 agrega la proyección `FEED#…/DOC#<documentId>` en la transacción de cada evento del feed: una escritura transaccional de hasta 1 KB (2 WRU) por evento. Con 6 a 7 eventos por documento en el camino feliz son 12 a 14 WRU, aproximadamente USD 0,075 a 0,09 por 10.000 documentos `[MED]`. La proyección no expira: unos 0,25 KB por documento, despreciable frente al almacenamiento de la tabla.
+
 **Variable `prod` v3.2:** 3,34332 + 1,8738 = **USD 5,21712 por cada 10.000** (2 avisos). Con 1 aviso: −1,12 (SES) − 0,30 (3 PUT menos en origen y réplica) = **USD 3,79712**.
 
 ### 13.3 Escenarios mensuales (2 avisos)
