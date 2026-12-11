@@ -4,15 +4,24 @@ from secrets import randbits
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
+from invoicing.application.feed.feed_keys import (
+    FEED_RETENTION,
+    INITIAL_FEED_GENERATION,
+    SNAPSHOT_PREFIX,
+    feed_head,
+)
 from invoicing.domain.feed_sequence import encode_feed_sequence
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
+from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation, StateStore
+from invoicing.ports.state.state_value import StateValue
 
 ABSENT = StateCondition(item_exists=False)
 INVOICE_OPERATION = "INVOICE"
@@ -25,29 +34,78 @@ def append_feed(
     at: datetime,
     *,
     missing_sequential: int | None = None,
-) -> tuple[StateOperation, StateOperation]:
-    partition = f"FEED#{document.target.environment}#{document.target.issuer_id}"
-    head = StateKey(partition, "HEAD")
+    following: tuple[DocumentProgress, FiscalStatus] | None = None,
+) -> tuple[StateOperation, ...]:
+    head = feed_head(document.target)
     current = store.get_strong(head)
     previous = current.attributes.get("lastSeq") if current is not None else 0
     if type(previous) is not int:
         raise AdmissionError(UNAVAILABLE)
-    condition = ABSENT if current is None else StateCondition(equal={"lastSeq": previous})
     sequence = previous + 1
+    first = _feed_records(document, status, at, sequence, missing_sequential)
+    if following is None:
+        return _advance_feed_head(head, current, previous, sequence), *first
+    successor, successor_status = following
+    if successor.target != document.target or successor.identifier == document.identifier:
+        raise ValueError("Grouped feed transitions require distinct documents in the same scope")
+    following_sequence = sequence + 1
+    second = _feed_records(successor, successor_status, at, following_sequence, None)
+    return _advance_feed_head(head, current, previous, following_sequence), *first, *second
+
+
+def _feed_records(
+    document: DocumentProgress,
+    status: FiscalStatus,
+    at: datetime,
+    sequence: int,
+    missing_sequential: int | None,
+) -> tuple[StatePut, StatePut]:
+    partition = feed_head(document.target).partition_key
+    fields: dict[str, StateValue] = {
+        "eventId": encode_ulid(at, randbits(ULID_ENTROPY_BITS)),
+        "seq": sequence,
+        "documentId": document.identifier,
+        "fiscalStatus": status,
+        "revision": document.revision,
+        **({"missingSequential": missing_sequential} if missing_sequential is not None else {}),
+    }
     event = StateItem(
         StateKey(partition, encode_feed_sequence(sequence)),
-        {
-            "eventId": encode_ulid(at, randbits(ULID_ENTROPY_BITS)),
-            "seq": sequence,
-            "documentId": document.identifier,
-            "fiscalStatus": status,
-            "revision": document.revision,
-            **({"missingSequential": missing_sequential} if missing_sequential is not None else {}),
-        },
+        {**fields, "expiresAt": int((at + FEED_RETENTION).timestamp())},
     )
-    return StatePut(StateItem(head, {"lastSeq": sequence}), (condition,)), StatePut(
-        event, (ABSENT,)
+    projection = StateItem(StateKey(partition, f"{SNAPSHOT_PREFIX}{document.identifier}"), fields)
+    return StatePut(event, (ABSENT,)), StatePut(projection)
+
+
+def _advance_feed_head(
+    head: StateKey, current: StateItem | None, previous: int, sequence: int
+) -> StateOperation:
+    if current is None:
+        return StatePut(
+            StateItem(
+                head,
+                {
+                    "lastSeq": sequence,
+                    "feedGeneration": INITIAL_FEED_GENERATION,
+                    "oldestAvailableSeq": 1,
+                    "snapshotReady": True,
+                },
+            ),
+            (ABSENT,),
+        )
+    generation = "feedGeneration"
+    given = {generation: current.attributes[generation]} if generation in current.attributes else {}
+    expected = given.get(generation, INITIAL_FEED_GENERATION)
+    if type(expected) is not int or expected < 0:
+        raise AdmissionError(UNAVAILABLE)
+    fields = dict[str, StateValue](lastSeq=sequence)
+    if previous == 0 and "snapshotReady" not in current.attributes:
+        fields["snapshotReady"] = True
+    condition = StateCondition(
+        equal={"lastSeq": previous, **({generation: expected} if given else {})},
+        absent=frozenset() if given else frozenset({generation}),
     )
+    return StatePatch(head, StateChanges(assign=fields), (condition,))
 
 
 def enqueue_turn(

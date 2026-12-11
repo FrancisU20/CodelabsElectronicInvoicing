@@ -98,7 +98,13 @@ class SeriesTurns:
     ) -> OutboxEffect:
         deadline = epoch_ms(now + self._hold)
         if document.status == FiscalStatus.ACCEPTED:
-            return OutboxEffect((hold_document(document, deadline, self._observer),), deadline)
+            return OutboxEffect(
+                (
+                    hold_document(document, deadline, self._observer),
+                    *append_feed(self._store, document.progress, FiscalStatus.ORDER_HOLD, now),
+                ),
+                deadline,
+            )
         if document.hold_until is not None and epoch_ms(now) < document.hold_until:
             return OutboxEffect(retry_at=document.hold_until)
         if counter.in_flight is not None:
@@ -208,6 +214,9 @@ class SeriesTurns:
             or stored.get("documentId") != document.progress.identifier
         ):
             return self._conflict(document, SeriesErrorCode.ALREADY_CLAIMED, now)
+        waiting = self._gap_document(document, counter)
+        reset = self._reset_gap_document(waiting, now)
+        following = (waiting.progress, FiscalStatus.ORDER_HOLD) if waiting is not None else None
         return OutboxEffect(
             (
                 self._take_counter(document, counter, now),
@@ -219,8 +228,8 @@ class SeriesTurns:
                     ),
                 ),
                 enqueue_turn(document.progress, now),
-                *self._reset_gap_document(document, counter, now),
-                *append_feed(self._store, document.progress, claimed, now),
+                *reset,
+                *append_feed(self._store, document.progress, claimed, now, following=following),
             )
         )
 
@@ -256,11 +265,11 @@ class SeriesTurns:
             (counter.idle_condition(),),
         )
 
-    def _reset_gap_document(
-        self, document: SeriesDocument, counter: SeriesCounter, now: datetime
-    ) -> tuple[StateOperation, ...]:
+    def _gap_document(
+        self, document: SeriesDocument, counter: SeriesCounter
+    ) -> SeriesDocument | None:
         if counter.gap_document is None or counter.gap_document == document.progress.identifier:
-            return ()
+            return None
         header = self._store.get_strong(document_header_key(counter.gap_document))
         revision = header.attributes.get("revision") if header is not None else None
         if header is None or type(revision) is not int:
@@ -269,7 +278,12 @@ class SeriesTurns:
         waiting = SeriesDocument.read(header, progress)
         if waiting is None or waiting.series != document.series:
             raise ValueError("Invalid waiting document")
-        if waiting.status != FiscalStatus.GAP_DECISION_REQUIRED:
+        return waiting if waiting.status == FiscalStatus.GAP_DECISION_REQUIRED else None
+
+    def _reset_gap_document(
+        self, waiting: SeriesDocument | None, now: datetime
+    ) -> tuple[StateOperation, ...]:
+        if waiting is None:
             return ()
         return (
             hold_document(
