@@ -35,6 +35,7 @@ from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.handlers.http_request import HttpRequest
@@ -883,6 +884,8 @@ def test_admission_rejects_malformed_delivery_email(guard_rig: GuardRig, address
     )
 
     assert reply.status_code == 400
+    with pytest.raises(ValueError, match="Invalid delivery address"):
+        delivery_recipient({"deliveryEmail": address})
     assert rig.objects.get(f"{_journal_root('fixture-invalid-delivery')}/decision.json") is None
 
 
