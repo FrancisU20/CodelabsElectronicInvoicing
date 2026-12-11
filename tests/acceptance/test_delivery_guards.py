@@ -927,3 +927,71 @@ def test_confirmed_rejection_only_retries_throttling_with_one_unmarked_attempt(
         )
     else:
         rig.sender.send.assert_called_once()
+
+
+@pytest.mark.arch("§10.1")
+@pytest.mark.arch("§10.2")
+def test_deferred_successor_of_a_throttled_attempt_resumes_after_recharge() -> None:
+    rig = GuardRig()
+    rig.fiscal_header()
+    rig.sender.send.return_value = EmailSendResult(EmailSendStatus.THROTTLED)
+    processor = rig.processor()
+    rig.state.transact(processor.prepare(NOTICE).operations)
+    rig.clock.advance(timedelta(seconds=30))
+    rig.control.read_email_control.return_value = _control(
+        brevo=True
+    ).read_email_control.return_value
+    rig.state.transact(processor.prepare(NOTICE).operations)
+    assert rig.state.query_strong(WAITING, limit=2).items
+
+    rig.credits(1)
+    rig.clock.advance(timedelta(minutes=5))
+    rig.state.transact(processor.prepare(NOTICE).operations)
+
+    rig.factories[EmailProvider.BREVO].return_value.send.assert_called_once()
+    assert not rig.state.query_strong(WAITING, limit=2).items
+
+
+@pytest.mark.arch("§10.6")
+def test_brevo_event_of_another_environment_is_rejected_even_with_matching_attempt() -> None:
+    rig = GuardRig()
+    other = FiscalEnvironment.PRODUCTION
+    rig.index.register(NOTICE, EmailProvider.BREVO)
+    rig.index.register(
+        replace(
+            NOTICE,
+            progress=replace(
+                PROGRESS, target=AdmissionTarget(NOTICE.progress.target.issuer_id, other)
+            ),
+        ),
+        EmailProvider.BREVO,
+    )
+    with pytest.raises(ValueError):
+        rig.events().brevo(_brevo(environment=other), SECRET)
+    assert rig.objects.list_prefix("suppressions/", limit=7).objects == ()
+
+
+@pytest.mark.arch("§10.6")
+def test_concurrent_event_cannot_overwrite_a_newer_delivery_status(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = GuardRig()
+    rig.state.transact(rig.processor().prepare(NOTICE).operations)
+    original = rig.state.transact
+
+    def race(operations: tuple[StateOperation, ...]) -> None:
+        original(
+            (
+                StatePatch(
+                    delivery_key(NOTICE),
+                    StateChanges(assign={"status": DeliveryStatus.COMPLAINED}),
+                ),
+            )
+        )
+        original(operations)
+
+    monkeypatch.setattr(rig.state, "transact", race)
+    with pytest.raises(PreconditionFailed):
+        rig.index.apply(replace(_event(), status=DeliveryStatus.DELIVERED))
+    stored = rig.state.get_strong(delivery_key(NOTICE))
+    assert stored is not None and stored.attributes["status"] == DeliveryStatus.COMPLAINED
