@@ -1,0 +1,143 @@
+from dataclasses import replace
+from datetime import timedelta
+from functools import cache
+
+from aws_lambda_powertools.metrics import MetricUnit
+
+from invoicing.application.admission.admission_journal import AdmissionJournal
+from invoicing.application.admission.admission_reconciler import AdmissionReconciler
+from invoicing.application.admission.admission_records import admission_key_from_state
+from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT, AdmissionState
+from invoicing.application.admission.decision_outcome import DecisionOutcome
+from invoicing.application.admission.pending_admission import PendingAdmission
+from invoicing.application.delivery.guarded_email_sender import BREVO_CREDITS
+from invoicing.application.delivery.suppression_barrier_reconciler import (
+    SuppressionBarrierReconciler,
+)
+from invoicing.application.delivery.suppression_replay import SuppressionReplay
+from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.due_index import DUE_SHARDS, DUE_TIME, epoch_ms
+from invoicing.application.due_reconciler import DueReconciler
+from invoicing.composition.mail import email_control, recipient_cipher
+from invoicing.composition.outbox import outbox
+from invoicing.composition.reconcile_cursor import ReconcileCursor
+from invoicing.composition.runtime import Runtime
+from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
+from invoicing.ports.services.control_unavailable import ControlUnavailable
+from invoicing.ports.services.email_control_mode import EmailControlMode
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.state_key import StateKey
+
+PENDING_ALERT = timedelta(minutes=5)
+COMMITTED_ALERT = timedelta(minutes=2)
+
+
+@cache
+def _runtime() -> tuple[Runtime, DueReconciler]:
+    runtime = Runtime()
+    objects = runtime.objects()
+    suppressions = SuppressionStore(runtime.store, recipient_cipher(runtime))
+    replay = SuppressionReplay(runtime.environment, objects, suppressions)
+    barriers = SuppressionBarrierReconciler(
+        runtime.store, objects, replay, clock=runtime.clock, observer=runtime.observer
+    )
+    admissions = AdmissionReconciler(
+        runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
+    )
+    return runtime, DueReconciler(
+        runtime.store, admissions, outbox(runtime), runtime.clock, suppressions=barriers.reconcile
+    )
+
+
+def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
+    runtime, reconciler = _runtime()
+    if event == {"scheduled": True}:
+        _sample_control(runtime)
+        tuple(map(lambda shard: _enqueue_shard(runtime, shard), range(DUE_SHARDS)))
+        return {}
+    page = ReconcileCursor.from_event(event)
+    shard_key = f"DUE#{runtime.environment}#{page.shard:02d}"
+    if page.monitor:
+        cursor = _watch_admissions(runtime, shard_key, page.cursor)
+    else:
+        _, cursor = reconciler.reconcile_shard(runtime.environment, shard_key, page.cursor)
+    if cursor is not None and cursor != page.cursor:
+        _schedule(runtime, replace(page, cursor=cursor))
+    return {}
+
+
+def _enqueue_shard(runtime: Runtime, shard: int) -> None:
+    _schedule(runtime, ReconcileCursor(shard))
+    _schedule(runtime, ReconcileCursor(shard, monitor=True))
+
+
+def _schedule(runtime: Runtime, page: ReconcileCursor) -> None:
+    runtime.session.client("lambda").invoke(
+        FunctionName=runtime.settings["AWS_LAMBDA_FUNCTION_NAME"],
+        InvocationType="Event",
+        Payload=canonical_json_bytes(page.event()),
+    )
+
+
+def _sample_control(runtime: Runtime) -> None:
+    try:
+        active = email_control(runtime).read_email_control().mode == EmailControlMode.OPEN
+    except ControlUnavailable:
+        active = False
+    runtime.observer.publish("EmailControlClosed", float(not active), MetricUnit.Count)
+    row = runtime.store.get_strong(BREVO_CREDITS)
+    if row is not None:
+        remaining = row.attributes.get("remaining")
+        capacity = int(runtime.settings["BREVO_CREDIT_CAPACITY"])
+        if type(remaining) is int and capacity > 0:
+            runtime.observer.publish(
+                "BrevoCreditPercent", 100 * remaining / capacity, MetricUnit.Percent
+            )
+
+
+def _watch_admissions(runtime: Runtime, shard: str, cursor: DueCursor | None) -> DueCursor | None:
+    now = runtime.clock.now()
+    horizon = epoch_ms(now + ADMISSION_TIMEOUT)
+    page = runtime.store.query_due(shard, horizon, cursor)
+    tuple(map(lambda key: _watch_record(runtime, key), page.keys))
+    return page.cursor
+
+
+def _watch_record(runtime: Runtime, key: StateKey) -> None:
+    now = runtime.clock.now()
+    admission = admission_key_from_state(key)
+    if admission is not None:
+        state = AdmissionState(runtime.store, runtime.observer).pending(
+            admission, runtime.environment
+        )
+        if state is not None and state.due_at is not None:
+            _watch_admission(runtime, state, state.due_at)
+        return
+    row = runtime.store.get_strong(key)
+    due = None if row is None else row.attributes.get(DUE_TIME)
+    if (
+        row is not None
+        and row.key.sort_key.startswith("INTENT#")
+        and type(due) is int
+        and due < epoch_ms(now)
+    ):
+        runtime.observer.increment("ExpiredIntent")
+
+
+def _watch_admission(runtime: Runtime, state: PendingAdmission, deadline: int) -> None:
+    now = runtime.clock.now()
+    if epoch_ms(now + ADMISSION_TIMEOUT - PENDING_ALERT) > deadline:
+        runtime.observer.increment("AdmissionPendingOverdue")
+    decision = AdmissionJournal(runtime.objects()).decision(state.target, state.admission_key)
+    if (
+        decision is not None
+        and decision.outcome == DecisionOutcome.COMMITTED
+        and decision.decided_at is not None
+        and now - decision.decided_at > COMMITTED_ALERT
+    ):
+        runtime.observer.increment("CommittedAdmissionOverdue")
+        runtime.session.client("lambda").invoke(
+            FunctionName=runtime.settings["ADMISSION_ACTIVATOR_ARN"],
+            InvocationType="Event",
+            Payload=canonical_json_bytes({"admissionKey": state.admission_key}),
+        )

@@ -3,6 +3,7 @@ from collections.abc import Callable, Mapping
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
+    DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
     NOT_CONFIRMED,
     NOT_FOUND,
@@ -13,6 +14,7 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
@@ -27,6 +29,7 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     NOT_CONFIRMED: (404, {}),
     NOT_FOUND: (404, {}),
     UNAVAILABLE: (503, {}),
+    DOCUMENT_TOO_LARGE: (413, {}),
 }
 
 
@@ -67,6 +70,8 @@ class InvoiceHandler:
             outcome = self._service.admit(request)
         except AdmissionError as error:
             return _error(error)
+        except SigningError as error:
+            return json_response(422, {"code": error.code})
         headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
         if outcome.replay:
             headers["Idempotent-Replay"] = "true"

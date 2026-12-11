@@ -5,6 +5,7 @@ from xml.etree import ElementTree as xml
 
 from simulators.simulator_store import SimulatorStore
 from simulators.sri.access_key import TEST_ENVIRONMENT, AccessKey
+from simulators.sri.receipt_objects import ReceiptObjects
 from simulators.sri.reply import Reply
 from simulators.sri.service import AUTHORIZATION, RECEPTION, dispatch
 
@@ -13,14 +14,18 @@ RECEPTION_NS = "{http://ec.gob.sri.ws.recepcion}"
 AUTHORIZATION_NS = "{http://ec.gob.sri.ws.autorizacion}"
 RECEPTION_PATH = "/comprobantes-electronicos-ws/RecepcionComprobantesOffline"
 AUTHORIZATION_PATH = "/comprobantes-electronicos-ws/AutorizacionComprobantesOffline"
-MAX_ENVELOPE_BYTES = 512 * 1024
+MAX_ENVELOPE_BYTES = 5_000_000
 LOGGER = getLogger(__name__)
 
 
-def handle_soap(store: SimulatorStore, path: str, payload: bytes) -> tuple[int, bytes, int]:
+def handle_soap(
+    store: SimulatorStore, objects: ReceiptObjects, path: str, payload: bytes
+) -> tuple[int, bytes, int]:
     try:
-        operation, key, environment = _request(path, payload)
-        reply = dispatch(store, operation, key, environment)
+        operation, key, environment, signed_xml = _request(path, payload)
+        reply = dispatch(
+            store, objects, operation, key, environment=environment, signed_xml=signed_xml
+        )
     except (ValueError, xml.ParseError, Base64Error):
         return 500, _fault("INVALID_REQUEST"), 0
     if reply.status == "ENVIRONMENT_REJECTED":
@@ -42,7 +47,7 @@ def _parse(payload: bytes) -> xml.Element:
     return xml.fromstring(content)
 
 
-def _request(path: str, payload: bytes) -> tuple[str, AccessKey, str]:
+def _request(path: str, payload: bytes) -> tuple[str, AccessKey, str, bytes | None]:
     envelope = _parse(payload)
     body = envelope.find(f"{SOAP}Body") if envelope.tag == f"{SOAP}Envelope" else None
     if body is None or len(body) != 1:
@@ -50,17 +55,18 @@ def _request(path: str, payload: bytes) -> tuple[str, AccessKey, str]:
     operation = body[0]
     if path == AUTHORIZATION_PATH and operation.tag == f"{AUTHORIZATION_NS}{AUTHORIZATION}":
         key = AccessKey(operation.findtext("claveAccesoComprobante", ""))
-        return AUTHORIZATION, key, key.environment
+        return AUTHORIZATION, key, key.environment, None
     if path != RECEPTION_PATH or operation.tag != f"{RECEPTION_NS}{RECEPTION}":
         raise ValueError("Unsupported SOAP operation")
-    invoice = _parse(b64decode(operation.findtext("xml", ""), validate=True))
+    content = b64decode(operation.findtext("xml", ""), validate=True)
+    invoice = _parse(content)
     environment = invoice.findtext("infoTributaria/ambiente", "")
     if environment != TEST_ENVIRONMENT:
         LOGGER.warning("simulator_rejected_fiscal_environment")
     key = AccessKey(invoice.findtext("infoTributaria/claveAcceso", ""))
     if invoice.findtext("infoTributaria/ruc") != key.issuer:
         raise ValueError("Issuer does not match the access key")
-    return RECEPTION, key, environment
+    return RECEPTION, key, environment, content
 
 
 def _envelope() -> tuple[xml.Element, xml.Element]:
@@ -99,9 +105,10 @@ def _authorization(reply: Reply, access_key: str) -> bytes:
     found = reply.status == "AUTORIZADO"
     xml.SubElement(authorization, "numeroComprobantes").text = "1" if found else "0"
     matches = xml.SubElement(authorization, "autorizaciones")
-    if found:
+    if found and reply.comprobante is not None:
         receipt = xml.SubElement(matches, "autorizacion")
         xml.SubElement(receipt, "estado").text = reply.status
         xml.SubElement(receipt, "numeroAutorizacion").text = access_key
         xml.SubElement(receipt, "ambiente").text = "PRUEBAS"
-    return xml.tostring(envelope, encoding="unicode").encode()
+        xml.SubElement(receipt, "comprobante").text = reply.comprobante.decode("utf-8")
+    return xml.tostring(envelope, encoding="unicode").encode().replace(b"\r", b"&#13;")

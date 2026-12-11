@@ -3,6 +3,7 @@ from simulators.simulator_record import SimulatorRecord
 
 class MemorySimulatorStore:
     def __init__(self) -> None:
+        self._objects: dict[str, bytes] = {}
         self._records: dict[tuple[str, str], SimulatorRecord] = {}
 
     def read(self, partition: str, sort_key: str) -> SimulatorRecord | None:
@@ -21,3 +22,10 @@ class MemorySimulatorStore:
             for record in self._records.values()
             if record.partition == partition and record.sort_key.startswith(prefix)
         )
+
+    def put(self, key: str, content: bytes) -> str:
+        self._objects.setdefault(key, content)
+        return "fixture-version"
+
+    def get(self, key: str, version: str) -> bytes | None:
+        return self._objects.get(key) if version == "fixture-version" else None

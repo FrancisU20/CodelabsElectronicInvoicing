@@ -9,12 +9,12 @@ from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
+from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.application.series.series_claims import CLAIMED, VOIDED, SeriesClaims
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_updates import HOLD_FIELDS, hold_document, update_document
-from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.domain.states.transition import Transition
@@ -31,7 +31,6 @@ from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateValue
 
 NUMERIC_CODE_LIMIT = 10**8
-NORMAL_EMISSION = "1"
 ORDER_HOLD_MAX = timedelta(seconds=60)
 SERIES_NOT_INITIALIZED_METRIC = "SeriesNotInitialized"
 SERIES_GAP_STILL_OPEN_METRIC = "SeriesGapStillOpen"
@@ -343,15 +342,5 @@ class SeriesTurns:
 
 
 def _access_key(document: SeriesDocument) -> str:
-    series = document.series
-    return AccessKey(
-        issue_date=document.issue_date,
-        document_type=series.document_type,
-        issuer_tax_id=series.ruc,
-        fiscal_environment=series.environment.sri_code,
-        establishment=series.establishment,
-        emission_point=series.point,
-        sequential=f"{document.sequential:09d}",
-        numeric_code=f"{randbelow(NUMERIC_CODE_LIMIT):08d}",
-        emission_type=NORMAL_EMISSION,
-    ).encode()
+    number = InvoiceNumber(document.series, document.sequential, document.issue_date)
+    return number.access_key(f"{randbelow(NUMERIC_CODE_LIMIT):08d}")

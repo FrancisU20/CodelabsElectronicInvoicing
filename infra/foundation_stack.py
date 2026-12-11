@@ -21,17 +21,17 @@ class FoundationStack(Stack):
             synthesizer=CliCredentialsStackSynthesizer(),
             termination_protection=True,
         )
-        create_table(self, target.environment)
+        self.table = create_table(self, target.environment)
         self._create_storage(target.environment, target.evidence)
 
     def _create_storage(self, environment: str, evidence: ReplicationTarget | None) -> None:
-        storage_key = kms.Key(
+        storage_key = self.storage_key = kms.Key(
             self, "DataKey", enable_key_rotation=True, removal_policy=RemovalPolicy.RETAIN
         )
-        certificate_key = kms.Key(
+        certificate_key = self.certificate_key = kms.Key(
             self, "CertificateKey", enable_key_rotation=True, removal_policy=RemovalPolicy.RETAIN
         )
-        buckets = {
+        buckets = self.buckets = {
             purpose: create_bucket(
                 self,
                 storage_name(environment, purpose, self.account, self.region),

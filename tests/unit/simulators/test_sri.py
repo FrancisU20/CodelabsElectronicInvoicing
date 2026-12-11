@@ -1,8 +1,11 @@
 from base64 import b64encode
+from dataclasses import replace
+from xml.etree.ElementTree import fromstring
 
 import httpx
 import pytest
 
+from simulators.sri.access_key import AccessKey
 from simulators.sri.scenario import Scenario
 from simulators.sri.service import control
 from simulators.sri.soap import AUTHORIZATION_PATH, RECEPTION_PATH, handle_soap
@@ -26,7 +29,11 @@ def _invoice(environment: str = "1", key: str = ACCESS_KEY) -> bytes:
         f"<factura><infoTributaria><ambiente>{environment}</ambiente><ruc>0000000000001</ruc>"
         f"<claveAcceso>{key}</claveAcceso></infoTributaria></factura>"
     )
-    encoded = b64encode(invoice.encode()).decode()
+    return _reception_request(invoice.encode())
+
+
+def _reception_request(invoice: bytes) -> bytes:
+    encoded = b64encode(invoice).decode()
     operation = (
         '<r:validarComprobante xmlns:r="http://ec.gob.sri.ws.recepcion">'
         f"<xml>{encoded}</xml></r:validarComprobante>"
@@ -60,7 +67,7 @@ def test_authorization_after_read_timeout_distinguishes_persisted_receipt(
     _register(store, scenario)
 
     def respond(request: httpx.Request) -> httpx.Response:
-        status, body, delay = handle_soap(store, request.url.path, request.content)
+        status, body, delay = handle_soap(store, store, request.url.path, request.content)
         if delay > 20_000:
             raise httpx.ReadTimeout("Synthetic read timeout", request=request)
         return httpx.Response(status, content=body)
@@ -74,14 +81,14 @@ def test_authorization_after_read_timeout_distinguishes_persisted_receipt(
 
 def test_second_submission_of_same_key_is_returned_43() -> None:
     store = MemorySimulatorStore()
-    assert b"RECIBIDA" in handle_soap(store, RECEPTION_PATH, _invoice())[1]
-    _, body, _ = handle_soap(store, RECEPTION_PATH, _invoice())
+    assert b"RECIBIDA" in handle_soap(store, store, RECEPTION_PATH, _invoice())[1]
+    _, body, _ = handle_soap(store, store, RECEPTION_PATH, _invoice())
     assert b"DEVUELTA" in body and b"<identificador>43</identificador>" in body
 
 
 def test_simulator_rejects_production_environment() -> None:
     store = MemorySimulatorStore()
-    status, body, _ = handle_soap(store, RECEPTION_PATH, _invoice(environment="2"))
+    status, body, _ = handle_soap(store, store, RECEPTION_PATH, _invoice(environment="2"))
     assert status == 500 and b"ENVIRONMENT_REJECTED" in body
     calls = control(store, {"operation": "calls", "accessKey": ACCESS_KEY})
     assert calls == {
@@ -98,20 +105,20 @@ def test_simulator_rejects_production_environment() -> None:
 
 def test_calls_are_counted_per_access_key() -> None:
     store = MemorySimulatorStore()
-    handle_soap(store, RECEPTION_PATH, _invoice())
-    handle_soap(store, RECEPTION_PATH, _invoice())
-    handle_soap(store, RECEPTION_PATH, _invoice(key=OTHER_KEY))
+    handle_soap(store, store, RECEPTION_PATH, _invoice())
+    handle_soap(store, store, RECEPTION_PATH, _invoice())
+    handle_soap(store, store, RECEPTION_PATH, _invoice(key=OTHER_KEY))
     assert control(store, {"operation": "calls", "accessKey": ACCESS_KEY})["count"] == 2
 
 
 def test_reception_returns_configured_fault_and_latency() -> None:
     store = MemorySimulatorStore()
     _register(store, Scenario.RETURNED, code="39", delayMs=250)
-    _, body, delay = handle_soap(store, RECEPTION_PATH, _invoice())
+    _, body, delay = handle_soap(store, store, RECEPTION_PATH, _invoice())
     assert b"<identificador>39</identificador>" in body and delay == 250
     assert (
         b"<numeroComprobantes>0</numeroComprobantes>"
-        in handle_soap(store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
+        in handle_soap(store, store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
     )
 
 
@@ -119,15 +126,47 @@ def test_processing_return_keeps_key_registered() -> None:
     store = MemorySimulatorStore()
     _register(store, Scenario.PROCESSING, delayMs=250)
 
-    _, reception, delay = handle_soap(store, RECEPTION_PATH, _invoice())
+    _, reception, delay = handle_soap(store, store, RECEPTION_PATH, _invoice())
     assert b"<identificador>70</identificador>" in reception and delay == 250
     assert (
         b"<estado>AUTORIZADO</estado>"
-        in handle_soap(store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
+        in handle_soap(store, store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)[1]
     )
-    assert b"<identificador>43</identificador>" in handle_soap(store, RECEPTION_PATH, _invoice())[1]
+    assert (
+        b"<identificador>43</identificador>"
+        in handle_soap(store, store, RECEPTION_PATH, _invoice())[1]
+    )
 
 
 def test_register_returned_rejects_processing_code() -> None:
     with pytest.raises(ValueError, match="Register PROCESSING"):
         _register(MemorySimulatorStore(), Scenario.RETURNED, code="70")
+
+
+@pytest.mark.parametrize("tamper", [None, "versionId", "sha256", "content"])
+def test_simulator_authorization_returns_the_exact_received_comprobante(
+    tamper: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = MemorySimulatorStore()
+    access = AccessKey(ACCESS_KEY)
+    received = (
+        f'<?xml version="1.0"?><factura><infoTributaria><ambiente>1</ambiente>'
+        f"<ruc>{access.issuer}</ruc><claveAcceso>{ACCESS_KEY}</claveAcceso></infoTributaria>"
+        '<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">'
+        "<ds:SignatureValue>c3ludGhldGlj</ds:SignatureValue></ds:Signature>\r\n</factura>"
+    ).encode()
+    assert b"RECIBIDA" in handle_soap(store, store, RECEPTION_PATH, _reception_request(received))[1]
+    receipt = store.read(access.partition, access.receipt_key)
+    assert receipt is not None and set(receipt.attributes) == {"key", "versionId", "sha256"}
+    if tamper == "content":
+        monkeypatch.setattr(store, "get", lambda key, version: received + b" ")
+    elif tamper is not None:
+        store.write(replace(receipt, attributes={**receipt.attributes, tamper: "changed"}))
+
+    _, response, _ = handle_soap(store, store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)
+    comprobante = fromstring(response).find(".//autorizacion/comprobante")
+    if tamper is None:
+        assert comprobante is not None and (comprobante.text or "").encode() == received
+    else:
+        assert b"<numeroComprobantes>0</numeroComprobantes>" in response
+        assert comprobante is None

@@ -6,6 +6,8 @@ from simulators.inputs import number, text
 from simulators.simulator_record import SimulatorRecord
 from simulators.simulator_store import SimulatorStore
 from simulators.sri.access_key import TEST_ENVIRONMENT, AccessKey
+from simulators.sri.receipt_evidence import read_evidence, store_evidence
+from simulators.sri.receipt_objects import ReceiptObjects
 from simulators.sri.reply import Reply
 from simulators.sri.scenario import Scenario
 
@@ -48,7 +50,15 @@ def control(store: SimulatorStore, request: Mapping[str, object]) -> dict[str, o
     raise ValueError("Unknown control operation")
 
 
-def dispatch(store: SimulatorStore, operation: str, key: AccessKey, environment: str) -> Reply:
+def dispatch(
+    store: SimulatorStore,
+    objects: ReceiptObjects,
+    operation: str,
+    key: AccessKey,
+    *,
+    environment: str,
+    signed_xml: bytes | None,
+) -> Reply:
     if environment != TEST_ENVIRONMENT or key.environment != TEST_ENVIRONMENT:
         _record_call(store, operation, key, "ENVIRONMENT_REJECTED")
         return Reply("ENVIRONMENT_REJECTED")
@@ -56,14 +66,23 @@ def dispatch(store: SimulatorStore, operation: str, key: AccessKey, environment:
         receipt = store.read(key.partition, key.receipt_key)
         configured = store.read(key.partition, key.scenario_key)
         delay = int(configured.attributes.get("authorizationDelayMs", "0")) if configured else 0
-        reply = Reply("AUTORIZADO" if receipt else "NO_MATCHES", delay_ms=delay)
+        evidence = read_evidence(objects, key, receipt)
+        reply = Reply(
+            "AUTORIZADO" if evidence is not None else "NO_MATCHES",
+            delay_ms=delay,
+            comprobante=evidence,
+        )
     else:
-        reply = _receive(store, key)
+        if signed_xml is None:
+            raise ValueError("Missing synthetic receipt")
+        reply = _receive(store, objects, key, signed_xml)
     _record_call(store, operation, key, reply.status)
     return reply
 
 
-def _receive(store: SimulatorStore, key: AccessKey) -> Reply:
+def _receive(
+    store: SimulatorStore, objects: ReceiptObjects, key: AccessKey, signed_xml: bytes
+) -> Reply:
     configured = store.read(key.partition, key.scenario_key)
     attributes = configured.attributes if configured else {}
     scenario = Scenario(attributes.get("scenario", Scenario.NORMAL.value))
@@ -74,7 +93,8 @@ def _receive(store: SimulatorStore, key: AccessKey) -> Reply:
         return Reply(scenario.value, delay_ms=max(delay, LOSS_DELAY_MS))
     if scenario is Scenario.RETURNED:
         return Reply("DEVUELTA", attributes["code"], delay)
-    accepted = store.write(SimulatorRecord(key.partition, key.receipt_key, {}), unique=True)
+    evidence = store_evidence(objects, key, signed_xml)
+    accepted = store.write(SimulatorRecord(key.partition, key.receipt_key, evidence), unique=True)
     if not accepted:
         return Reply("DEVUELTA", "43", delay)
     if scenario is Scenario.PROCESSING:

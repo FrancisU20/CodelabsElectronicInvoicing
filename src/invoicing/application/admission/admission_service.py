@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from contextlib import suppress
 from secrets import randbits
 
@@ -47,12 +48,14 @@ class AdmissionService:
         faults: FaultInjector,
         *,
         observer: TransitionObserver,
+        validate_size: Callable[[InvoiceRequest], None] | None = None,
     ) -> None:
         self._journal = AdmissionJournal(objects)
         self._state = AdmissionState(state, observer)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock
         self._faults = faults
+        self._validate_size = validate_size
 
     def admit(self, request: InvoiceRequest) -> AdmissionOutcome:
         try:
@@ -98,6 +101,8 @@ class AdmissionService:
                 if anchor is None:
                     return self._business_replay(request, existing)
         if anchor is None:
+            if self._validate_size is not None:
+                self._validate_size(request)
             identifier = encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
             anchor = self._journal.create_anchor(request, identifier)
             self._faults.hit(AFTER_ANCHOR)
