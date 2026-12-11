@@ -1,10 +1,12 @@
 from datetime import datetime, timedelta
 from hashlib import sha256
 
+from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.dispatch.dispatch_settings import (
     R1_DELAY,
     RATE_TTL_SECONDS,
+    RECEIVE_OPERATION,
     SEND_LEASE,
     DispatchSettings,
 )
@@ -40,30 +42,45 @@ class SoapLimiter:
         clock: Clock,
         settings: DispatchSettings,
         observer: TransitionObserver,
+        *,
+        authorization_settings: DispatchSettings | None = None,
     ) -> None:
         self._store = store
         self._clock = clock
         self._settings = settings
         self._observer = observer
+        self._authorization_settings = authorization_settings or settings
 
     def acquire(
         self, permit: DispatchPermit, *, held: StateCheck | None = None
     ) -> SlotLease | None:
-        instant = self._clock.now()
-        now = epoch_ms(instant)
+        now = epoch_ms(self._clock.now())
         lease = self._select_slots(permit, now)
         rate = self._rate(permit, now // MILLIS_PER_SECOND)
         if lease is None or rate is None:
             return None
-        sending = AttemptPhase.apply(
-            Transition(AttemptPhase.WAITING_SLOT, AttemptPhase.SENDING), self._observer
-        )
         operations = (
             _take_slot(
                 _slot(permit.environment_partition, lease.environment_slot), permit, lease, now
             ),
             _take_slot(_slot(permit.issuer_partition, lease.issuer_slot), permit, lease, now),
             *rate,
+            StateCheck(self._breaker(permit), _free(OPEN_UNTIL, now + 1)),
+            *self._receipt_guards(permit, lease, held),
+        )
+        if self._transact(operations):
+            return lease
+        return None
+
+    def _receipt_guards(
+        self, permit: DispatchPermit, lease: SlotLease, held: StateCheck | None
+    ) -> tuple[StateOperation, ...]:
+        if permit.operation == AUTHORIZE_OPERATION:
+            return ()
+        sending = AttemptPhase.apply(
+            Transition(AttemptPhase.WAITING_SLOT, AttemptPhase.SENDING), self._observer
+        )
+        return (
             StateCheck(
                 permit.header,
                 (
@@ -75,7 +92,6 @@ class SoapLimiter:
                     ),
                 ),
             ),
-            StateCheck(self._breaker(permit), _free(OPEN_UNTIL, now + 1)),
             *((held,) if held is not None else ()),
             StatePatch(
                 permit.attempt,
@@ -85,14 +101,20 @@ class SoapLimiter:
                         "sendLeaseUntil": lease.until,
                         "environmentSlot": lease.environment_slot,
                         "issuerSlot": lease.issuer_slot,
-                    }
+                    },
                 ),
                 (StateCondition(equal={"phase": AttemptPhase.WAITING_SLOT}),),
             ),
         )
-        if self._transact(operations):
-            return lease
-        return None
+
+    def _limits(self, permit: DispatchPermit) -> DispatchSettings:
+        match permit.operation:
+            case operation if operation == RECEIVE_OPERATION:
+                return self._settings
+            case operation if operation == AUTHORIZE_OPERATION:
+                return self._authorization_settings
+            case _:
+                raise ValueError("Unsupported SOAP limiter operation")
 
     def release(self, permit: DispatchPermit, lease: SlotLease) -> None:
         condition = StateCondition(equal={HOLDER: permit.attempt_id})
@@ -130,11 +152,12 @@ class SoapLimiter:
         return StateKey(permit.environment_partition, "BREAKER")
 
     def _select_slots(self, permit: DispatchPermit, now: int) -> SlotLease | None:
-        available = self._settings.environment_slots
+        settings = self._limits(permit)
+        available = settings.environment_slots
         if permit.lane == DispatchLane.BULK:
-            available -= self._settings.reserved_slots
+            available -= settings.reserved_slots
         environment_slot = self._available(permit.environment_partition, available, now)
-        issuer_slot = self._available(permit.issuer_partition, self._settings.issuer_slots, now)
+        issuer_slot = self._available(permit.issuer_partition, settings.issuer_slots, now)
         if environment_slot is None or issuer_slot is None:
             return None
         return SlotLease(
@@ -155,7 +178,7 @@ class SoapLimiter:
         return type(until) is int and until < now
 
     def _rate(self, permit: DispatchPermit, second: int) -> tuple[StatePatch, StatePatch] | None:
-        settings = self._settings
+        settings = self._limits(permit)
         shard = int.from_bytes(sha256(permit.attempt_id.encode()).digest(), "big") % settings.shards
         environment_cap = _shard_cap(settings.environment_rate, shard, settings.shards)
         caps = {CALLS: environment_cap}

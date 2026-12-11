@@ -1,6 +1,8 @@
 from collections.abc import Callable
 from dataclasses import replace
+from math import ceil
 
+from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -25,6 +27,9 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
+MILLIS_PER_SECOND = 1000
+MAX_QUEUE_DELAY_SECONDS = 900
+
 
 class OutboxPublisher:
     def __init__(
@@ -35,9 +40,11 @@ class OutboxPublisher:
         timing: OutboxTiming,
         *,
         observer: TransitionObserver,
+        authorization_queue: Queue | None = None,
     ) -> None:
         self._store = store
         self._queue = queue
+        self._authorization_queue = authorization_queue
         self._clock = clock
         self._timing = timing
         self._observer = observer
@@ -78,9 +85,15 @@ class OutboxPublisher:
         environment: FiscalEnvironment,
         revision: int,
         prepare: Callable[[OutboxIntent], OutboxEffect],
+        *,
+        operation: str | None = None,
     ) -> OutboxEffectOutcome:
         intent = self._read(key, environment)
-        if intent is None or intent.revision != revision:
+        if (
+            intent is None
+            or intent.revision != revision
+            or (operation is not None and intent.operation != operation)
+        ):
             return OutboxEffectOutcome.IGNORED
         if intent.state == IntentStatus.DONE:
             return OutboxEffectOutcome.ALREADY_DONE
@@ -146,6 +159,9 @@ class OutboxPublisher:
         )
 
     def _publish(self, intent: OutboxIntent) -> bool:
+        publication = self._publication(intent)
+        if publication is None:
+            return False
         redrive = intent.state == IntentStatus.PUBLISHED
         lease = (
             intent.state
@@ -167,9 +183,21 @@ class OutboxPublisher:
         )
         if not self._update(intent, claimed):
             return False
-        self._queue.publish(intent.message)
+        publication()
         locked = replace(intent, state=lease, version=intent.next_version, due_at=leased_until)
         return self._finalize_publication(locked, published)
+
+    def _publication(self, intent: OutboxIntent) -> Callable[[], None] | None:
+        if intent.operation != AUTHORIZATION_OPERATION:
+            return lambda: self._queue.publish(intent.message)
+        authorization = self._authorization_queue
+        if authorization is None or intent.due_at is None:
+            return None
+        remaining = intent.due_at - epoch_ms(self._clock.now())
+        delay = max(0, ceil(remaining / MILLIS_PER_SECOND))
+        if delay > MAX_QUEUE_DELAY_SECONDS:
+            return None
+        return lambda: authorization.publish(intent.message, delay_seconds=delay)
 
     def _finalize_publication(self, locked: OutboxIntent, published: IntentStatus) -> bool:
         deadline = epoch_ms(self._clock.now() + self._timing.published_timeout)

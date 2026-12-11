@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.due_index import DUE_TIME
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.messaging.intent_message import IntentMessage
@@ -23,6 +24,7 @@ class OutboxIntent:
     version: int | None
     due_at: int | None
     publishing: bool
+    operation: str = INVOICE_OPERATION
 
     @classmethod
     def read(cls, stored: StateItem, environment: FiscalEnvironment) -> "OutboxIntent | None":
@@ -49,7 +51,8 @@ class OutboxIntent:
                 publishing = stored.attributes.get(PUBLISHING, False)
                 if "version" in stored.attributes and type(version) is not int:
                     return None
-                if not isinstance(publishing, bool):
+                operation = stored.attributes.get("operation", INVOICE_OPERATION)
+                if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
                 return cls(
                     stored.key,
@@ -59,6 +62,7 @@ class OutboxIntent:
                     version if type(version) is int else None,
                     deadline if type(deadline) is int else None,
                     publishing,
+                    operation,
                 )
             case _:
                 return None

@@ -6,6 +6,16 @@ from lxml import etree
 
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.adapters.sri_soap.dev_dispatcher_auth import DevDispatcherAuth
+from invoicing.adapters.sri_soap.soap_protocol import (
+    LIMITS as LIMITS,
+)
+from invoicing.adapters.sri_soap.soap_protocol import (
+    SOAP,
+    SRI_HOSTS,
+    TIMEOUT,
+    one_child,
+    scalar,
+)
 from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.reception_status import ReceptionStatus
@@ -13,15 +23,8 @@ from invoicing.ports.services.sri_message import SriMessage
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.services.transport_failure import TransportFailure
 
-SOAP = "{http://schemas.xmlsoap.org/soap/envelope/}"
 RECEPTION = "{http://ec.gob.sri.ws.recepcion}validarComprobante"
 RECEPTION_PATH = "/comprobantes-electronicos-ws/RecepcionComprobantesOffline"
-SRI_HOSTS = {
-    FiscalEnvironment.CERTIFICATION: "celcer.sri.gob.ec",
-    FiscalEnvironment.PRODUCTION: "cel.sri.gob.ec",
-}
-TIMEOUT = httpx.Timeout(20, connect=3)
-LIMITS = httpx.Limits(max_keepalive_connections=0)
 PRE_SEND_ERRORS = {
     httpx.ConnectError: TransportFailure.CONNECT_ERROR,
     httpx.ConnectTimeout: TransportFailure.CONNECT_TIMEOUT,
@@ -123,12 +126,12 @@ def _soap_result(content: bytes) -> SriReception:
         root = parse_invoice(content)
         if root.tag != f"{SOAP}Envelope":
             raise ValueError("Invalid SOAP envelope")
-        body = _one_child(root, f"{SOAP}Body")
+        body = one_child(root, f"{SOAP}Body")
         if len(body) != 1:
             raise ValueError("Ambiguous SOAP operation response")
-        operation = _one_child(body, f"{RECEPTION}Response")
-        receipt = _one_child(operation, "RespuestaRecepcionComprobante")
-        status = ReceptionStatus(_scalar(receipt, "estado"))
+        operation = one_child(body, f"{RECEPTION}Response")
+        receipt = one_child(operation, "RespuestaRecepcionComprobante")
+        status = ReceptionStatus(scalar(receipt, "estado"))
         if status == ReceptionStatus.RECEIVED:
             if receipt.findall("comprobantes/comprobante/mensajes/mensaje"):
                 raise ValueError("Receipt contains conflicting outcomes")
@@ -152,7 +155,7 @@ def _receipt_messages(receipt: etree._Element) -> tuple[SriMessage, ...]:
         raise ValueError("Missing receipt messages")
     messages = tuple(
         SriMessage(
-            _scalar(message, "identificador"),
+            scalar(message, "identificador"),
             message.findtext("mensaje"),
             message.findtext("tipo"),
         )
@@ -162,17 +165,3 @@ def _receipt_messages(receipt: etree._Element) -> tuple[SriMessage, ...]:
     if not all(message.identifier for message in messages):
         raise ValueError("Missing receipt code")
     return messages
-
-
-def _one_child(parent: etree._Element, tag: str) -> etree._Element:
-    children = parent.findall(tag)
-    if len(children) != 1:
-        raise ValueError("Expected one SOAP response field")
-    return children[0]
-
-
-def _scalar(parent: etree._Element, tag: str) -> str:
-    element = _one_child(parent, tag)
-    if len(element) or element.text is None:
-        raise ValueError("Invalid SOAP scalar")
-    return element.text.strip()

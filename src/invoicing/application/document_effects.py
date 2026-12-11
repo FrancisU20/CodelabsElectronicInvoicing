@@ -50,7 +50,9 @@ def append_feed(
     )
 
 
-def enqueue_turn(document: DocumentProgress, at: datetime) -> StatePut:
+def enqueue_turn(
+    document: DocumentProgress, at: datetime, *, operation: str = INVOICE_OPERATION
+) -> StatePut:
     intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
     record = StateItem(
         StateKey(f"DOC#{document.identifier}", f"INTENT#{intent_id}"),
@@ -60,7 +62,7 @@ def enqueue_turn(document: DocumentProgress, at: datetime) -> StatePut:
             "resourceId": document.identifier,
             "fiscalEnvironment": document.target.environment,
             "revision": document.revision,
-            "operation": INVOICE_OPERATION,
+            "operation": operation,
             "state": IntentStatus.PENDING,
             DUE_PARTITION: due_shard(document.target.environment, intent_id),
             DUE_TIME: epoch_ms(at),

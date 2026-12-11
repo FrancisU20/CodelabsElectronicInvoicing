@@ -10,8 +10,8 @@ class MemoryDeliveryQueue(MemoryQueue):
         self._available: deque[IntentMessage] = deque()
         self._dead_letters: list[IntentMessage] = []
 
-    def publish(self, message: IntentMessage) -> None:
-        super().publish(message)
+    def publish(self, message: IntentMessage, *, delay_seconds: int = 0) -> None:
+        super().publish(message, delay_seconds=delay_seconds)
         self._available.append(message)
 
     def receive(self) -> IntentMessage:

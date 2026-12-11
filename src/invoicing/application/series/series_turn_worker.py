@@ -1,5 +1,6 @@
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.dispatch.dispatch_invoice import DispatchInvoice
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -35,7 +36,11 @@ class SeriesTurnWorker:
         lane: DispatchLane = DispatchLane.INTERACTIVE,
     ) -> OutboxEffectOutcome:
         return self._outbox.apply_effect(
-            key, environment, revision, lambda intent: self._prepare(intent, environment, lane)
+            key,
+            environment,
+            revision,
+            lambda intent: self._prepare(intent, environment, lane),
+            operation=INVOICE_OPERATION,
         )
 
     def _prepare(
