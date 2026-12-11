@@ -6,3 +6,4 @@ class AdmissionAnchor:
     document_id: str
     digest: str
     activation_generation: int
+    client_id: str | None

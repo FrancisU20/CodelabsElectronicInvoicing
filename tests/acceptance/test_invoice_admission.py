@@ -383,3 +383,21 @@ def test_post_refuses_commit_when_reservation_vanishes_before_decision(
     assert journal.get(f"{_journal_root('request-alpha')}/decision.json") is None
     assert _intents(state, _anchor_id(journal)) == 0
     assert not state.query_strong(FEED_EVENTS, limit=10).items
+
+
+@pytest.mark.arch("§7.1")
+def test_admission_persists_the_same_client_in_the_header_and_recovery_anchor() -> None:
+    objects = MemoryObjectStore()
+    store = MemoryStateStore()
+    handler = _client(objects, store, MemoryFaultInjector())
+    answer = handler.post(SCOPE, "request-alpha", BODY)
+    assert answer.status_code == 202
+
+    anchor = objects.get(f"{_journal_root('request-alpha')}/anchor.json")
+    assert anchor is not None
+    document = _anchor_id(objects)
+    header = store.get_strong(StateKey(f"DOC#{document}", "HEADER"))
+    assert header is not None
+    assert (
+        json.loads(anchor.content)["clientId"] == header.attributes["clientId"] == SCOPE.client_id
+    )

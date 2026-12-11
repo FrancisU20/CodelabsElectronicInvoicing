@@ -4,6 +4,11 @@ from hashlib import sha256
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.ride_artifact import (
+    RIDE_DIGEST_TAG,
+    ride_key,
+    valid_ride_digest,
+)
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.signing.signed_revision import SignedRevision
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
@@ -42,7 +47,7 @@ class DeliverySource:
         recipient = delivery_recipient(
             self._admission.payload(progress.target, admission, progress.identifier)
         )
-        if authorized and recipient is None:
+        if authorized and header.attributes.get("fiscalStatus") != FiscalStatus.AUTHORIZED:
             return None
         revision = self._store.get_strong(
             StateKey(header.key.partition_key, f"REV#{progress.revision}")
@@ -80,13 +85,7 @@ class DeliverySource:
             signed.content(self._objects),
             authorization_number=number if authorized and isinstance(number, str) else None,
         )
-        variant = "authorized" if authorized else "signed"
-        target = progress.target
-        key = (
-            f"delivered/{target.environment}/{target.issuer_id}/{progress.identifier}/"
-            f"rev-{progress.revision}.{variant}.ride.pdf"
-        )
-        ride = self._store_ride(key, pdf)
+        ride = self._store_ride(ride_key(progress, authorized=authorized), pdf)
         return DeliveryNotice(
             progress, request_id, intent_id, recipient, (fiscal, ride), authorized
         )
@@ -94,11 +93,11 @@ class DeliverySource:
     def _store_ride(self, key: str, content: bytes) -> ObjectRef:
         try:
             return self._objects.put_if_absent(
-                key, content, tags={"sha256": sha256(content).hexdigest()}
+                key, content, tags={RIDE_DIGEST_TAG: sha256(content).hexdigest()}
             )
         except PreconditionFailed:
             stored = self._objects.get(key)
-            if stored is None or stored.tags.get("sha256") != sha256(stored.content).hexdigest():
+            if stored is None or not valid_ride_digest(stored):
                 raise
             return stored.reference
 

@@ -32,8 +32,12 @@ class AdmissionJournal:
                 "id": str(identifier),
                 "hash": str(digest),
                 "activationGeneration": int(generation),
+                **remaining,
             } if type(generation) is int:
-                return AdmissionAnchor(identifier, digest, generation)
+                client = remaining.get("clientId")
+                return AdmissionAnchor(
+                    identifier, digest, generation, client if isinstance(client, str) else None
+                )
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
@@ -66,6 +70,7 @@ class AdmissionJournal:
             "payload": request.payload,
             "fiscalEnvironment": request.scope.environment,
             "issuerId": request.scope.issuer_id,
+            "clientId": request.scope.client_id,
             "activationGeneration": generation,
         }
         key = f"{_prefix(request.scope.target, request.admission_key)}/anchor.json"
@@ -78,7 +83,7 @@ class AdmissionJournal:
             if existing is None:
                 raise AdmissionError(IN_PROGRESS) from None
             return existing
-        return AdmissionAnchor(identifier, request.digest, generation)
+        return AdmissionAnchor(identifier, request.digest, generation, request.scope.client_id)
 
     def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
         stored = self._objects.get(f"{_prefix(target, key)}/decision.json")

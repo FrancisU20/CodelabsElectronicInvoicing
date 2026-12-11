@@ -35,10 +35,13 @@ from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.application.security.client_access import ClientAccess
+from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.handlers.http_request import HttpRequest
+from invoicing.handlers.m2m_handler import M2mHandler
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -691,7 +694,7 @@ def test_authorized_evidence_digest_mismatch_blocks_delivery(guard_rig: GuardRig
 
 
 @pytest.mark.arch("§10.5")
-def test_authorized_document_uses_authorized_variant_and_skips_without_recipient(
+def test_authorized_document_uses_authorized_variant_with_or_without_recipient(
     guard_rig: GuardRig,
 ) -> None:
     rig = guard_rig
@@ -700,10 +703,11 @@ def test_authorized_document_uses_authorized_variant_and_skips_without_recipient
     assert notice is not None and notice.authorized
     assert notice.attachments[0] == authorized
     assert notice.attachments[1].key.endswith("rev-1.authorized.ride.pdf")
-    assert (
-        _source(rig, recipient=None).load(PROGRESS, NOTICE.request_id, ATTEMPT, authorized=True)
-        is None
+    physical = _source(rig, recipient=None).load(
+        PROGRESS, NOTICE.request_id, ATTEMPT, authorized=True
     )
+    assert physical is not None and physical.recipient is None
+    assert physical.attachments == notice.attachments
 
 
 @pytest.mark.arch("§10.1")
@@ -995,3 +999,63 @@ def test_concurrent_event_cannot_overwrite_a_newer_delivery_status(
         rig.index.apply(replace(_event(), status=DeliveryStatus.DELIVERED))
     stored = rig.state.get_strong(delivery_key(NOTICE))
     assert stored is not None and stored.attributes["status"] == DeliveryStatus.COMPLAINED
+
+
+@pytest.mark.arch("§10.6")
+def test_authorized_ride_archived_without_recipient(guard_rig: GuardRig) -> None:
+    rig = guard_rig
+    initial = replace(NOTICE, recipient=None)
+    rig.state.transact(rig.processor().prepare(initial).operations)
+    _fiscal_artifacts(rig)
+    operation = DeliveryOperation.AUTHORIZED
+    worker = _worker(rig, _source(rig, recipient=None))
+    assert worker._prepare(_intent(PROGRESS, operation), ENVIRONMENT, operation) == OutboxEffect()
+    key = f"delivered/{ENVIRONMENT}/{ISSUER}/{PROGRESS.identifier}/rev-1.authorized.ride.pdf"
+    artifact = rig.objects.get(key)
+    assert artifact is not None
+    rig.sender.send.assert_not_called()
+
+    signer = Mock()
+    signer.sign.return_value = "https://fixture.invalid/ride"
+    downloads = DownloadUrls(rig.state, rig.objects, signer, rig.clock, observer=rig.observer)
+    client = "erp-fixture"
+    partition = f"CLIENT#{client}"
+    rig.state.transact(
+        (
+            StatePut(StateItem(StateKey(partition, "PROFILE"), {})),
+            StatePut(StateItem(StateKey(partition, f"ISSUER#{ISSUER}#{ENVIRONMENT}"), {})),
+        )
+    )
+    handler = M2mHandler(
+        ClientAccess(rig.state, rig.clock),
+        ENVIRONMENT,
+        invoice=Mock(),
+        feed=Mock(),
+        gaps=Mock(),
+        downloads=downloads,
+    )
+    issued = int(START.timestamp())
+    answer = handler.handle(
+        {
+            "version": "2.0",
+            "rawPath": f"/v1/documents/{PROGRESS.identifier}/download-urls",
+            "body": '{"variant":"ride"}',
+            "requestContext": {
+                "http": {"method": "POST"},
+                "authorizer": {
+                    "jwt": {
+                        "claims": {
+                            "client_id": client,
+                            "token_use": "access",
+                            "scope": "invoicing/documents.read",
+                            "iat": str(issued),
+                            "exp": str(issued + 14400),
+                        }
+                    }
+                },
+            },
+        }
+    )
+    assert answer.status_code == 200
+    assert json.loads(answer.body) == {"url": "https://fixture.invalid/ride"}
+    signer.sign.assert_called_once_with(artifact.reference, 300)

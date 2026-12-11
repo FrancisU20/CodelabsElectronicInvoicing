@@ -384,12 +384,12 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 | Entidad | `PK` | `SK` |
 |---|---|---|
-| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`, `ruc`, `businessName`, `headOffice`, `providerRuc`, `accountingRequired`, `rimpeProfile`) |
+| Emisor | `ISSUER#<issuerId>` | `PROFILE#<env>` (certificado activo, huella, estado, `gapPolicy`, `orderHoldMax`, `ruc`, `businessName`, `headOffice`, `providerRuc`, `accountingRequired`, `rimpeProfile`, `activationGeneration`) |
 | Cliente | `CLIENT#<clientId>` | `PROFILE` (`disabledAt`, `tokensValidAfter`, `tokenProfile`) |
 | Permiso | `CLIENT#<clientId>` | `ISSUER#<issuerId>#<env>` |
 | Admisión | `ADMISSION#<admissionKey>` | `STATE` (`PENDING` \| `ACTIVE` \| `ABANDONED` \| `SUPERSEDED`, `resourceId`, operación) |
 | Serie | `SERIES#<env>#<ruc>#<estab>#<point>#<docType>` | `COUNTER` (`owner`, `frozen`, `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `inFlightDocumentId`, `turnVersion`, `lastDispatchedDate`, `openGap`, `gapDocumentId`, `initializedFrom`); `NUMBER#<seq de 9 dígitos>` (`documentId`, sin TTL); `GAPRES#<gapResolutionId>` (`resolution`, `sequential`, `payloadHash`, `clientId`, `at`, sin TTL); `EXCEPTION#<seq>` |
-| Documento | `DOC#<documentId>` | `HEADER` (incluye `seriesKey`, `sequential`, `issueDate` y `accessKey` al adjudicar), `REV#<n>`, `ATTEMPT#<attemptId>` (`phase`, `turnVersion`, `notBefore`, slots y `sendLeaseUntil`), `INTENT#<intentId>` |
+| Documento | `DOC#<documentId>` | `HEADER` (`clientId` al reservar. También incluye `seriesKey`, `sequential`, `issueDate` y `accessKey` al adjudicar), `REV#<n>`, `ATTEMPT#<attemptId>` (`phase`, `turnVersion`, `notBefore`, slots y `sendLeaseUntil`), `INTENT#<intentId>` |
 | Claves de negocio | `ISSUER#<issuerId>#<env>` o `DOC#<documentId>` | `EXT#`, `BATCHREF#`, `CORRREF#`, `DELIVREF#`, `CANCELREF#` (`state`: `RESERVED` \| `ACTIVE`; `ownerAdmissionKey`, `resourceId`, `payloadHash`; sin TTL) |
 | Idempotencia | `IDEM#…` | `REQUEST` (TTL 30 días) |
 | Feed | `FEED#<env>#<issuerId>` | `HEAD` / `SEQ#<20 dígitos>` |
@@ -413,6 +413,8 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 - Un mensaje en DLQ o expirado deja la intención en `PUBLISHED` con `dueAt` vencido. El `reconciler` la republica con el mismo `intentId` y el efecto se deduplica por `intentId`, revisión y evidencia.
 
 **Contadores de lote:** transición de fila condicionada a `rowState` y `ADD` de contadores en la misma transacción (cerrado en la v3.1).
+
+En la reserva se fija `clientId` en `HEADER` con el valor del anchor de admisión. El anchor conserva ese mismo campo para reconstruir el vínculo documento–cliente al restaurar (§7.4). Para las rutas por emisor, el ambiente lo fija la configuración del servidor y el perfil del emisor aporta el RUC y `activationGeneration`.
 
 ### 7.2 Numeración y orden por serie (H-09)
 
@@ -552,7 +554,7 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 | **Solicitud nueva de URL de descarga** (`POST …/download-urls`) | **Sin caché**: lectura fuerte de `CLIENT#/PROFILE` en cada emisión | Denegada desde `T0` + latencia de lectura (segundos) |
 | URL emitida antes de `T0` | Vence a los 5 min del **instante de la verificación de autorización** (`authCheckedAt`). La firma se genera con `expiresIn = 300 s − (ahora − authCheckedAt)`, de modo que el tiempo de generación no alarga el plazo. | ≤ 5 min |
 | Descarga ya iniciada con una URL válida | S3 valida la firma al iniciar la petición; una transferencia en curso puede terminar | Empieza antes de `T0` + 5 min |
-| Firma nueva | El worker verifica el bloqueo antes de iniciar | ≤ 60 s |
+| Firma nueva | El worker verifica el cliente del documento antes de tomar el turno y adjudicar. Un intento que ya inició continúa. | ≤ 60 s |
 
   Con esta regla no puede emitirse una segunda URL a los 29 s del bloqueo, porque la emisión no usa caché. El acceso por URL termina como máximo **5 min después de `T0`**.
 - **Firma:**
@@ -673,12 +675,13 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 
 - **Recuperación:** toda solicitud sin estado terminal se reconstruye y se reprograma, incluidas las de comprobantes `AUTHORIZED`.
 - Un intento sin `result.json` se concilia por el tag `deliveryAttemptId` en `email-events/` y en el proveedor. Si no se resuelve, queda `UNCERTAIN` con la política de duplicados de §10.1.
-- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. `authorized-rev<n>` se procesa solo si el aviso inicial usó evidencia firmada y hay destinatario. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
+- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
 - Un intento incierto puede tener un único sucesor con identidad propia y `possibleDuplicate=true`. Solo se habilita si se configura el plazo medido de conciliación, tras comprobar que ningún evento resolvió el intento original. El comportamiento por defecto conserva `UNCERTAIN`.
 - El feed publica `eventType=DELIVERY_DEFERRED` junto con el estado fiscal vigente. El diferimiento no cambia la proyección fiscal del snapshot. La cola de espera se ordena por fecha del primer diferimiento dentro del emisor, y el saldo de Brevo se reserva condicionalmente por intento.
 
 ### 10.6 Reglas generales
 
+- `authorized-rev<n>` se procesa cuando el aviso inicial usó evidencia firmada. Si el comprobante no tiene destinatario, solo archiva el RIDE autorizado para descarga. El proceso no llama al proveedor ni consume cuota.
 - Eventos y webhooks por ambiente, con rechazo de cualquier evento de otro ambiente (cerrado en la v3.1).
 - Dominio: `From` verificado, `Reply-To` del emisor, DKIM por proveedor, un DMARC y MAIL FROM propio.
 - Alarmas antes de los umbrales de SES (rebotes 5 %/10 %, quejas 0,1 %/0,5 %).

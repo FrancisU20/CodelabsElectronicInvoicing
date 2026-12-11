@@ -22,6 +22,7 @@ class SeriesDocument:
     status: FiscalStatus
     hold_until: int | None
     waiting_for: int | None
+    client_id: str | None = None
 
     @classmethod
     def load(cls, store: StateStore, document: DocumentProgress) -> SeriesDocument | None:
@@ -54,6 +55,7 @@ class SeriesDocument:
                     return None
                 hold = stored.attributes.get("orderHoldUntil")
                 waiting = stored.attributes.get("waitingForSequence")
+                client = stored.attributes.get("clientId")
                 return cls(
                     document,
                     series,
@@ -62,6 +64,7 @@ class SeriesDocument:
                     FiscalStatus(status),
                     hold if type(hold) is int else None,
                     waiting if type(waiting) is int else None,
+                    client if isinstance(client, str) and client else None,
                 )
             case _:
                 return None

@@ -1,0 +1,184 @@
+import json
+import logging
+from collections.abc import Mapping
+
+from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.security.access_error import AccessError
+from invoicing.application.security.access_error_code import AccessErrorCode
+from invoicing.application.security.client_access import ClientAccess
+from invoicing.application.security.download_urls import DownloadUrls
+from invoicing.application.security.download_variant import DownloadVariant
+from invoicing.application.security.token_claims import TokenClaims
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.handlers.feed_handler import FeedHandler
+from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
+from invoicing.handlers.http_json import json_object, json_response
+from invoicing.handlers.http_request import HttpRequest
+from invoicing.handlers.http_response import HttpResponse
+from invoicing.handlers.invoice_handler import InvoiceHandler
+from invoicing.handlers.m2m_route import DOCUMENT, DOWNLOAD, FEED, INVOICE, SERIES, M2mRoute
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+
+NO_STORE = {"Cache-Control": "no-store"}
+STATUS = {
+    AccessErrorCode.INVALID_TOKEN: 401,
+    AccessErrorCode.INSUFFICIENT_SCOPE: 403,
+    AccessErrorCode.CLIENT_DISABLED: 403,
+    AccessErrorCode.ISSUER_NOT_PERMITTED: 403,
+    AccessErrorCode.NOT_FOUND: 404,
+    AccessErrorCode.AUTHORIZATION_UNAVAILABLE: 503,
+    AccessErrorCode.ARTIFACT_NOT_AVAILABLE: 404,
+    AccessErrorCode.INVALID_REQUEST: 400,
+}
+LOGGER = logging.getLogger(__name__)
+
+
+class M2mHandler:
+    def __init__(
+        self,
+        access: ClientAccess,
+        environment: FiscalEnvironment,
+        *,
+        invoice: InvoiceHandler,
+        feed: FeedHandler,
+        gaps: GapResolutionHandler,
+        downloads: DownloadUrls,
+    ) -> None:
+        self._access = access
+        self._environment = environment
+        self._invoice = invoice
+        self._feed = feed
+        self._gaps = gaps
+        self._downloads = downloads
+
+    def handle(self, event: JsonValue) -> HttpResponse:
+        try:
+            request, route = _request(event)
+            token = TokenClaims.read(_claims(event))
+            token.require_scope(route.scope)
+            return self._authorized(token, route, request)
+        except AccessError as error:
+            return json_response(STATUS[error.code], {"code": error.code}, NO_STORE)
+        except ValueError:
+            return json_response(400, {"code": AccessErrorCode.INVALID_REQUEST}, NO_STORE)
+
+    def _authorized(
+        self, token: TokenClaims, route: M2mRoute, request: HttpRequest
+    ) -> HttpResponse:
+        fresh = route.action == DOWNLOAD
+        self._access.authenticate(token, fresh=fresh)
+        header = self._header(route)
+        target = self._target(route, header)
+        if not self._access.permits(token.client_id, target, fresh=fresh):
+            code = (
+                AccessErrorCode.ISSUER_NOT_PERMITTED
+                if route.is_issuer
+                else AccessErrorCode.NOT_FOUND
+            )
+            raise AccessError(code)
+        if fresh and header is not None:
+            checked = self._access.checked_at()
+            variant = _variant(request.body)
+            url = self._downloads.issue(header, variant, checked)
+            LOGGER.info("download_url_issued", extra={"variant": variant.value})
+            return json_response(200, {"url": url}, NO_STORE)
+        return self._dispatch(route, token.client_id, target, request)
+
+    def _header(self, route: M2mRoute) -> StateItem | None:
+        if route.is_issuer:
+            return None
+        if route.action == "batch":
+            raise AccessError(AccessErrorCode.NOT_FOUND)
+        header = self._access.read_strong(document_header_key(route.resource_id))
+        if header is None:
+            raise AccessError(AccessErrorCode.NOT_FOUND)
+        return header
+
+    def _target(self, route: M2mRoute, header: StateItem | None) -> AdmissionTarget:
+        if header is None:
+            return AdmissionTarget(route.resource_id, self._environment)
+        issuer = header.attributes.get("issuerId")
+        environment = header.attributes.get("fiscalEnvironment")
+        if not isinstance(issuer, str) or not issuer or environment != self._environment:
+            raise AccessError(AccessErrorCode.NOT_FOUND)
+        return AdmissionTarget(issuer, self._environment)
+
+    def _dispatch(
+        self, route: M2mRoute, client_id: str, target: AdmissionTarget, request: HttpRequest
+    ) -> HttpResponse:
+        if route.action in {INVOICE, DOCUMENT}:
+            return self._invoice.handle(self._scope(client_id, target), request)
+        if route.scope == FEED:
+            return self._feed.handle(self._scope(client_id, target), request)
+        if route.scope == SERIES:
+            return self._gaps.handle(self._scope(client_id, target), request)
+        raise AccessError(AccessErrorCode.NOT_FOUND)
+
+    def _scope(self, client_id: str, target: AdmissionTarget) -> AdmissionScope:
+        key = StateKey(f"ISSUER#{target.issuer_id}", f"PROFILE#{target.environment}")
+        profile = self._access.read_strong(key)
+        fields = profile.attributes if profile is not None else {}
+        match fields:
+            case {"ruc": str(ruc), "activationGeneration": int(generation)}:
+                try:
+                    return AdmissionScope(
+                        target.issuer_id, client_id, target.environment, generation, ruc
+                    )
+                except ValueError:
+                    pass
+        raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
+
+
+def _claims(event: JsonValue) -> Mapping[str, JsonValue]:
+    match event:
+        case {"requestContext": {"authorizer": {"jwt": {"claims": dict(claims)}}}}:
+            return claims
+        case _:
+            raise AccessError(AccessErrorCode.INVALID_TOKEN)
+
+
+def _request(event: JsonValue) -> tuple[HttpRequest, M2mRoute]:
+    match event:
+        case {
+            "version": "2.0",
+            "rawPath": str(path),
+            "requestContext": {"http": {"method": str(method)}},
+            **fields,
+        }:
+            route = M2mRoute.match(method, path)
+            if route is None:
+                raise AccessError(AccessErrorCode.NOT_FOUND)
+            headers = fields.get("headers")
+            query = fields.get("rawQueryString")
+            body = fields.get("body")
+            if fields.get("isBase64Encoded"):
+                raise AccessError(AccessErrorCode.INVALID_REQUEST)
+            clean = (
+                {name: value for name, value in headers.items() if isinstance(value, str)}
+                if isinstance(headers, dict)
+                else {}
+            )
+            request_path = (
+                f"{path}?{query}"
+                if route.scope == FEED and isinstance(query, str) and query
+                else path
+            )
+            return HttpRequest(
+                method, request_path, clean, body if isinstance(body, str) else ""
+            ), route
+        case _:
+            raise AccessError(AccessErrorCode.INVALID_REQUEST)
+
+
+def _variant(body: str) -> DownloadVariant:
+    try:
+        match json.loads(body, object_pairs_hook=json_object):
+            case {"variant": str(variant)}:
+                return DownloadVariant(variant)
+    except (ValueError, RecursionError):
+        raise AccessError(AccessErrorCode.INVALID_REQUEST) from None
+    raise AccessError(AccessErrorCode.INVALID_REQUEST)

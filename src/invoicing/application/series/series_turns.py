@@ -6,6 +6,8 @@ from invoicing.application.document_effects import ABSENT, append_feed, enqueue_
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
+from invoicing.application.security.access_error import AccessError
+from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.series.series_claims import CLAIMED, VOIDED, SeriesClaims
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
@@ -32,6 +34,9 @@ NORMAL_EMISSION = "1"
 ORDER_HOLD_MAX = timedelta(seconds=60)
 SERIES_NOT_INITIALIZED_METRIC = "SeriesNotInitialized"
 SERIES_GAP_STILL_OPEN_METRIC = "SeriesGapStillOpen"
+CLIENT_BLOCK_RETRY = timedelta(seconds=60)
+CLIENT_BLOCKED_METRIC = "DispatchBlockedByClient"
+MISSING_CLIENT_BINDING_METRIC = "MissingClientBinding"
 TURN_CANDIDATES = frozenset(
     {FiscalStatus.ACCEPTED, FiscalStatus.ORDER_HOLD, FiscalStatus.GAP_DECISION_REQUIRED}
 )
@@ -55,6 +60,7 @@ class SeriesTurns:
         self._clock = clock
         self._observer = observer
         self._hold = hold
+        self._clients = ClientAccess(store, clock)
 
     def load(self, progress: DocumentProgress) -> SeriesDocument | None:
         return SeriesDocument.load(self._store, progress)
@@ -66,6 +72,12 @@ class SeriesTurns:
             return OutboxEffect(retry_at=retry_at)
         if document.status not in TURN_CANDIDATES:
             return OutboxEffect()
+        if not self._can_start(document):
+            self._observer.increment(CLIENT_BLOCKED_METRIC)
+            return OutboxEffect(retry_at=epoch_ms(now + CLIENT_BLOCK_RETRY))
+        return self._prepare_turn(document, now, retry_at)
+
+    def _prepare_turn(self, document: SeriesDocument, now: datetime, retry_at: int) -> OutboxEffect:
         stored = self._store.get_strong(document.series.counter)
         if stored is None:
             self._observer.increment(SERIES_NOT_INITIALIZED_METRIC)
@@ -86,6 +98,22 @@ class SeriesTurns:
         if counter.in_flight is not None:
             return self._current_number_busy(document, now)
         return self._take(document, counter, now)
+
+    def _can_start(self, document: SeriesDocument) -> bool:
+        client = document.client_id
+        if client is None:
+            self._observer.increment(MISSING_CLIENT_BINDING_METRIC)
+            return False
+        try:
+            self._clients.profile(client)
+        except AccessError:
+            claim = self._claims.read(document.series.claim(document.sequential))
+            return (
+                claim is not None
+                and claim.get("outcome") == CLAIMED
+                and claim.get("documentId") == document.progress.identifier
+            )
+        return True
 
     def _current_number_busy(self, document: SeriesDocument, now: datetime) -> OutboxEffect:
         claim = self._claims.read(document.series.claim(document.sequential))
