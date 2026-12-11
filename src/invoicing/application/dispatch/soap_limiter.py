@@ -58,6 +58,7 @@ class SoapLimiter:
         lease = self._select_slots(permit, now)
         rate = self._rate(permit, now // MILLIS_PER_SECOND)
         if lease is None or rate is None:
+            self._observer.increment("SoapLimiterSaturated")
             return None
         operations = (
             _take_slot(

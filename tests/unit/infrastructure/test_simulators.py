@@ -4,7 +4,7 @@ import pytest
 from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Template
 
-from infra.deployment_names import DEV_SIMULATORS
+from infra.deployment_names import DEV_SIMULATOR_FUNCTIONS, DEV_SIMULATORS
 from infra.simulator_bootstrap_policy import simulator_execution_policy
 
 
@@ -37,8 +37,9 @@ def test_simulators_exist_only_in_dev(infrastructure: App) -> None:
         for candidate in stacks["ProdStage"] + stacks["EvidenceStage"]
     )
     assert all(
-        not candidate.find_resources("AWS::Lambda::Function")
+        resource["Properties"].get("FunctionName") not in DEV_SIMULATOR_FUNCTIONS
         for candidate in stacks["ProdStage"] + stacks["EvidenceStage"]
+        for resource in candidate.find_resources("AWS::Lambda::Function").values()
     )
 
 
@@ -61,4 +62,37 @@ def test_simulator_role_requires_only_regional_log_discovery_at_global_scope() -
     assert all(
         "lambda:InvokeFunction" not in cast(list[str], statement["Action"])
         for statement in statements
+    )
+
+
+@pytest.mark.arch("§9")
+def test_simulator_receipt_bucket_is_private_versioned_and_short_lived(infrastructure: App) -> None:
+    stack = infrastructure.node.find_child("DevStage").node.find_child(DEV_SIMULATORS)
+    assert isinstance(stack, Stack)
+    template = Template.from_stack(stack)
+    template.has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "VersioningConfiguration": {"Status": "Enabled"},
+            "BucketEncryption": {
+                "ServerSideEncryptionConfiguration": [
+                    {"ServerSideEncryptionByDefault": {"SSEAlgorithm": "AES256"}}
+                ]
+            },
+            "PublicAccessBlockConfiguration": {
+                "BlockPublicAcls": True,
+                "BlockPublicPolicy": True,
+                "IgnorePublicAcls": True,
+                "RestrictPublicBuckets": True,
+            },
+            "LifecycleConfiguration": {
+                "Rules": [
+                    {
+                        "Status": "Enabled",
+                        "ExpirationInDays": 7,
+                        "NoncurrentVersionExpiration": {"NoncurrentDays": 7},
+                    },
+                ]
+            },
+        },
     )

@@ -1,0 +1,88 @@
+from collections.abc import Mapping
+
+from aws_cdk import Duration
+from aws_cdk import aws_cloudwatch as cloudwatch
+from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_lambda_event_sources as sources
+from aws_cdk import aws_sqs as sqs
+from constructs import Construct
+
+from infra.stage2_functions import BATCH_WINDOW_SECONDS, WORKERS
+
+QUEUE_NAMES = ("issue-interactive", "issue-bulk", "authorization-poller", "delivery-worker")
+DLQ_RETENTION_DAYS = 14
+MAX_RECEIVES = 5
+
+
+def wire_queues(
+    scope: Construct, deployment: str, functions: Mapping[str, lambda_.Function], *, enabled: bool
+) -> dict[str, sqs.Queue]:
+    return {
+        spec.component: _queue(
+            scope,
+            deployment,
+            functions[spec.component],
+            label=spec.component,
+            timeout=spec.timeout,
+            concurrency=spec.reserved,
+            enabled=enabled,
+        )
+        for spec in WORKERS
+        if spec.component in QUEUE_NAMES
+    }
+
+
+def _queue(
+    scope: Construct,
+    deployment: str,
+    function: lambda_.Function,
+    *,
+    label: str,
+    timeout: int,
+    concurrency: int | None,
+    enabled: bool,
+) -> sqs.Queue:
+    name = f"invoicing-{deployment}-{label}"
+    dlq = dead_letter_queue(scope, f"{label}-dlq", f"{name}-dlq")
+    queue = sqs.Queue(
+        scope,
+        f"{label}-queue",
+        queue_name=name,
+        encryption=sqs.QueueEncryption.SQS_MANAGED,
+        enforce_ssl=True,
+        fifo=False,
+        retention_period=Duration.days(4),
+        visibility_timeout=Duration.seconds(6 * timeout + BATCH_WINDOW_SECONDS),
+        dead_letter_queue=sqs.DeadLetterQueue(queue=dlq, max_receive_count=MAX_RECEIVES),
+    )
+    function.add_event_source(
+        sources.SqsEventSource(
+            queue,
+            enabled=enabled,
+            batch_size=1,
+            report_batch_item_failures=True,
+            max_concurrency=concurrency,
+            max_batching_window=Duration.seconds(BATCH_WINDOW_SECONDS),
+        )
+    )
+    return queue
+
+
+def dead_letter_queue(scope: Construct, identifier: str, name: str) -> sqs.Queue:
+    queue = sqs.Queue(
+        scope,
+        identifier,
+        queue_name=name,
+        encryption=sqs.QueueEncryption.SQS_MANAGED,
+        enforce_ssl=True,
+        retention_period=Duration.days(DLQ_RETENTION_DAYS),
+    )
+    queue.metric_approximate_number_of_messages_visible(statistic="Maximum").create_alarm(
+        scope,
+        f"{identifier}-alarm",
+        threshold=1,
+        evaluation_periods=1,
+        comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+    )
+    return queue

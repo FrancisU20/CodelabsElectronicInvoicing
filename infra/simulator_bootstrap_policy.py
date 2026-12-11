@@ -6,6 +6,7 @@ from infra.deployment_names import (
     DEV_SIMULATORS,
     bootstrap_bucket_name,
     bootstrap_version_arn,
+    storage_name,
 )
 from infra.settings import ACCOUNT_ID, AWS_REGION
 
@@ -18,6 +19,7 @@ def simulator_execution_policy(account: str, region: str) -> dict[str, object]:
         "Version": "2012-10-17",
         "Statement": [
             *_simulator_statements(account, region),
+            _receipt_bucket_policy(account, region),
             {
                 "Effect": "Allow",
                 "Action": ["s3:GetObject", "s3:GetObjectVersion"],
@@ -122,6 +124,24 @@ def _simulator_statements(account: str, region: str) -> list[dict[str, object]]:
             "Action": ["dynamodb:*"],
         },
     ]
+
+
+def _receipt_bucket_policy(account: str, region: str) -> dict[str, object]:
+    name = storage_name("dev", "sri-receipts", account, region)
+    return {
+        "Effect": "Allow",
+        "Action": [
+            "s3:CreateBucket",
+            "s3:DeleteBucket",
+            "s3:GetBucket*",
+            "s3:PutBucket*",
+            "s3:GetLifecycleConfiguration",
+            "s3:PutLifecycleConfiguration",
+            "s3:GetEncryptionConfiguration",
+            "s3:PutEncryptionConfiguration",
+        ],
+        "Resource": [f"arn:aws:s3:::{name}"],
+    }
 
 
 def main(arguments: list[str]) -> None:

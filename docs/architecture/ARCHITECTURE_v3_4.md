@@ -374,7 +374,7 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 **Reconstrucción tras PITR** de `CORRREF#`, `DELIVREF#`, `CANCELREF#`, `BATCHREF#` y `EXT#`: las posteriores al punto restaurado salen de las decisiones `COMMITTED` de `admissions/`, porque el anchor contiene la operación y la clave de negocio. Las anteriores están en la tabla restaurada.
 
-**Otros códigos síncronos:** `400` forma, `422` negocio, `429` con `Retry-After`, `503` admisión no disponible. Los conflictos detectados después del `202` son estados con `errorCode`, nunca códigos HTTP tardíos.
+**Otros códigos síncronos:** `400` forma, `413 DOCUMENT_TOO_LARGE` si el XML sin firmar supera 3 MiB, `422` negocio, `429` con `Retry-After`, `503` admisión no disponible. El paso 0 mide el XML con el perfil del emisor, el generador del firmante y una clave de acceso de longitud fija. Si supera el límite, responde antes de escribir el anchor, la reserva o `IDEM#`. Se reservan 64 KiB para cambios de perfil y la firma. Los conflictos detectados después del `202` son estados con `errorCode`, nunca códigos HTTP tardíos.
 
 ---
 
@@ -709,6 +709,7 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
   - control de correo distinto de `OPEN` > 30 min;
   - conflictos del feed.
 - p50/p95/p99 de admisión, despacho, autorización y entrega.
+- En `dev`, la alarma M2M cuenta emisiones exitosas por cliente. EventBridge filtra `Token_POST` de CloudTrail por pool, `client_credentials` y HTTP 200. El log conserva el identificador de cliente durante siete días. La alarma usa un umbral configurable, inicialmente 12 por hora. El conector solicita el token en `/oauth2/token` y lo reutiliza hasta antes de su vencimiento.
 
 ---
 

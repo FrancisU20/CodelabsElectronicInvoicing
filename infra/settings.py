@@ -6,6 +6,8 @@ from typing import Self
 
 from aws_cdk import Environment
 
+from infra.stage2_settings import Stage2Settings
+
 SETTINGS_VARIABLE = "INVOICING_CDK_TARGETS"
 ACCOUNT_ID = re.compile(r"[0-9]{12}")
 AWS_REGION = re.compile(r"[a-z]{2}-(?:[a-z]+-)+[0-9]")
@@ -21,6 +23,7 @@ class Targets:
     evidence_region: str
     certification_key_arn: str
     production_key_arn: str
+    stage2: Stage2Settings = Stage2Settings()
 
     def __post_init__(self) -> None:
         accounts = {self.dev_account, self.prod_account, self.evidence_account}
@@ -55,6 +58,7 @@ class Targets:
                 settings.get("certificationKeyArn"), "certificationKeyArn"
             ),
             production_key_arn=_required_text(settings.get("productionKeyArn"), "productionKeyArn"),
+            stage2=Stage2Settings.read(settings.get("stage2")),
         )
 
     @property

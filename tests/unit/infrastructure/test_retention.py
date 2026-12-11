@@ -82,7 +82,7 @@ def test_every_stack_has_termination_protection(infrastructure: App) -> None:
         for child in stage.node.children
         if isinstance(child, Stack)
     ]
-    assert len(stacks) == 7
+    assert len(stacks) == 10
     assert all(stack.termination_protection for stack in stacks)
 
 

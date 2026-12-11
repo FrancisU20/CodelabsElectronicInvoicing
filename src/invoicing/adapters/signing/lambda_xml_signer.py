@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING
 
 from botocore.exceptions import BotoCoreError, ClientError
 
+from invoicing.application.admission.invoice_size_limits import LAMBDA_SYNC_BYTES
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
@@ -20,10 +21,13 @@ class LambdaXmlSigner:
 
     def sign(self, request: SigningRequest) -> bytes:
         try:
+            payload = canonical_json_bytes(encode_request(request))
+            if len(payload) > LAMBDA_SYNC_BYTES:
+                raise SigningError(SigningErrorCode.INVALID_INVOICE)
             reply = self._client.invoke(
                 FunctionName=self._function_arn,
                 InvocationType="RequestResponse",
-                Payload=canonical_json_bytes(encode_request(request)),
+                Payload=payload,
             )
             with reply["Payload"] as stream:
                 if reply.get("FunctionError") or reply["StatusCode"] != 200:
