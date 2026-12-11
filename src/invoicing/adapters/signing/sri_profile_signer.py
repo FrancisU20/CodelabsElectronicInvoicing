@@ -1,4 +1,5 @@
 from base64 import b64encode
+from datetime import datetime
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -15,7 +16,8 @@ SRI_ALGORITHMS = (SignatureMethod.RSA_SHA1, DigestAlgorithm.SHA1)
 
 
 class SriProfileSigner(XAdESSigner):
-    def __init__(self) -> None:
+    def __init__(self, signed_at: datetime) -> None:
+        self._signed_at = signed_at
         super().__init__(
             signature_algorithm=SRI_ALGORITHMS[0],
             digest_algorithm=SRI_ALGORITHMS[1],
@@ -25,6 +27,16 @@ class SriProfileSigner(XAdESSigner):
     def check_deprecated_methods(self) -> None:
         if (self.sign_alg, self.digest_alg) != SRI_ALGORITHMS:
             raise InvalidInput("The SRI profile only allows RSA-SHA1 with SHA-1 digests")
+
+    def add_signing_time(
+        self,
+        signed_signature_properties: etree._Element,
+        sig_root: etree._Element,
+        signing_settings: SigningSettings,
+    ) -> None:
+        etree.SubElement(
+            signed_signature_properties, f"{XADES}SigningTime"
+        ).text = self._signed_at.isoformat(timespec="seconds")
 
     def add_signing_certificate(
         self,

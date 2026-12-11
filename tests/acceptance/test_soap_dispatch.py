@@ -1,0 +1,350 @@
+import json
+from datetime import timedelta
+from unittest.mock import Mock
+
+import pytest
+
+from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.dispatch.dispatch_invoice import AFTER_RECEIPT, AFTER_WAITING_SLOT
+from invoicing.application.dispatch.dispatch_settings import R1_DELAY, SEND_LEASE
+from invoicing.application.due_index import epoch_ms
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.series.turn_receipt import TurnReceipt
+from invoicing.domain.dispatch.attempt_phase import AttemptPhase
+from invoicing.domain.dispatch.return_code import ReturnCode
+from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
+from invoicing.ports.services.reception_status import ReceptionStatus
+from invoicing.ports.services.signing_request import SigningRequest
+from invoicing.ports.services.sri_reception import SriReception
+from invoicing.ports.services.transport_failure import TransportFailure
+from invoicing.ports.state.state_key import StateKey
+from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_series_turn import SERIES
+from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.fakes.memory_fault_injector import MemoryFaultInjector
+
+
+@pytest.fixture
+def rig() -> SigningTestRig:
+    return SigningTestRig(_generate_identity())
+
+
+def _receiver(
+    rig: SigningTestRig, *outcomes: SriReception, faults: MemoryFaultInjector | None = None
+) -> Mock:
+    receiver = Mock()
+    receiver.receive.side_effect = list(outcomes)
+    rig.series.dispatch = rig.series.make_dispatch(receiver, faults)
+    rig.use_worker(MemoryFaultInjector())
+    return receiver
+
+
+def _signed(rig: SigningTestRig) -> tuple[str, StateKey]:
+    document, signing = rig.adjudicate()
+    assert rig.series.outbox.publish_pending(signing, SCOPE.environment)
+    assert rig.series.process(signing) == OutboxEffectOutcome.APPLIED
+    (dispatch,) = tuple(
+        key
+        for key in rig.series.intents(document)
+        if rig.series.attributes(key)["state"] == IntentStatus.PENDING
+    )
+    assert rig.series.outbox.publish_pending(dispatch, SCOPE.environment)
+    return document, dispatch
+
+
+def _attempt(rig: SigningTestRig, document: str) -> str:
+    current = rig.series.attributes(document_header_key(document))["currentAttemptId"]
+    assert isinstance(current, str)
+    return current
+
+
+def _evidence(rig: SigningTestRig, document: str, attempt: str, suffix: str) -> dict[str, object]:
+    prefix = f"attempts/{SCOPE.environment}/{SCOPE.issuer_id}/{rig.access_key(document)}"
+    stored = rig.series.objects.get(f"{prefix}/{attempt}.{suffix}.json")
+    assert stored is not None
+    parsed: dict[str, object] = json.loads(stored.content)
+    return parsed
+
+
+@pytest.mark.arch("§4")
+def test_signed_document_enqueues_dispatch_in_the_signing_transaction(rig: SigningTestRig) -> None:
+    document, signing = rig.adjudicate()
+    assert rig.series.outbox.publish_pending(signing, SCOPE.environment)
+    before = rig.series.intents(document)
+
+    def sign_and_conflict(request: SigningRequest) -> bytes:
+        signed = rig.signer.sign(request)
+        rig.series.state.arm_write_conflicts(1)
+        return signed
+
+    rig.signer_spy.sign.side_effect = sign_and_conflict
+    assert rig.series.process(signing) == OutboxEffectOutcome.RETRY
+    assert rig.series.intents(document) == before
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.NUMBER_CLAIMED
+    )
+
+    assert rig.series.process(signing) == OutboxEffectOutcome.APPLIED
+    (dispatch,) = tuple(key for key in rig.series.intents(document) if key not in before)
+    assert rig.series.attributes(dispatch)["state"] == IntentStatus.PENDING
+    assert rig.series.attributes(signing)["state"] == IntentStatus.DONE
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"] == FiscalStatus.SIGNED
+    )
+
+
+@pytest.mark.arch("§7.2")
+def test_received_result_releases_the_turn_and_wakes_the_next_number_atomically(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(rig)
+    document, dispatch = _signed(rig)
+    following = rig.series.admit(1043)
+    original_intents = rig.series.intents(following)
+    counter = rig.series.attributes(SERIES.counter)
+
+    def receive_and_conflict(environment: FiscalEnvironment, content: bytes) -> SriReception:
+        assert environment == SCOPE.environment and content
+        rig.series.state.arm_write_conflicts(1)
+        return SriReception(ReceptionStatus.RECEIVED, response=b"fixture-ack")
+
+    receiver.receive.side_effect = receive_and_conflict
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    assert (
+        _evidence(rig, document, _attempt(rig, document), "result")["outcome"]
+        == ReceptionStatus.RECEIVED
+    )
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SUBMITTING
+    )
+    assert rig.series.attributes(SERIES.counter) == counter
+    assert rig.series.intents(following) == original_intents
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SRI_RECEIVED
+    )
+    assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
+    assert len(rig.series.intents(following)) == 2
+    assert rig.series.attributes(dispatch)["state"] == IntentStatus.DONE
+    assert receiver.receive.call_count == 1
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize("code", [ReturnCode.INVALID_DOCUMENT, ReturnCode.INVALID_DATE])
+def test_classified_return_advances_the_series_once(rig: SigningTestRig, code: ReturnCode) -> None:
+    receiver = _receiver(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
+    document, dispatch = _signed(rig)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.ALREADY_DONE
+
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.RETURNED
+    )
+    assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
+    assert receiver.receive.call_count == 1
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize("code", ["999", ReturnCode.ACCESS_KEY_REGISTERED])
+def test_return_with_an_unknown_or_registered_key_code_keeps_the_turn_in_reconciling(
+    rig: SigningTestRig, code: str
+) -> None:
+    _receiver(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
+    document, dispatch = _signed(rig)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.RECONCILING
+    )
+    assert rig.series.attributes(SERIES.counter)["inFlightSeq"] == 1042
+    assert ("UnclassifiedReturn" in rig.series.observer.metrics) == (code == "999")
+
+
+@pytest.mark.arch("§7.3")
+def test_crash_while_waiting_for_a_slot_resumes_the_same_attempt(rig: SigningTestRig) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(ReceptionStatus.RECEIVED),
+        faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})),
+    )
+    document, dispatch = _signed(rig)
+
+    with pytest.raises(InjectedFault):
+        rig.series.process(dispatch)
+    first = _attempt(rig, document)
+    request = _evidence(rig, document, first, "request")
+    receiver.receive.assert_not_called()
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    assert _attempt(rig, document) == first
+    assert _evidence(rig, document, first, "request") == request
+    assert _evidence(rig, document, first, "result")["outcome"] == ReceptionStatus.RECEIVED
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("P-04")
+def test_crash_after_sending_records_uncertain_and_never_resends(rig: SigningTestRig) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(ReceptionStatus.RECEIVED),
+        faults=MemoryFaultInjector(frozenset({AFTER_RECEIPT})),
+    )
+    document, dispatch = _signed(rig)
+
+    with pytest.raises(InjectedFault):
+        rig.series.process(dispatch)
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    rig.series.clock.advance(SEND_LEASE)
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+    rig.series.clock.advance(timedelta(hours=2))
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.ALREADY_DONE
+
+    header = rig.series.attributes(document_header_key(document))
+    assert header["fiscalStatus"] == FiscalStatus.RECONCILING
+    assert header["reconcileAlertAt"] == epoch_ms(
+        rig.series.clock.now() - SEND_LEASE - timedelta(hours=1)
+    )
+    assert rig.series.attributes(SERIES.counter)["inFlightSeq"] == 1042
+    assert (
+        _evidence(rig, document, _attempt(rig, document), "result")["outcome"]
+        == ReceptionStatus.UNCERTAIN
+    )
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("P-14")
+def test_p14_waiting_for_a_slot_keeps_the_following_number_out(rig: SigningTestRig) -> None:
+    receiver = _receiver(rig, faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})))
+    document, dispatch = _signed(rig)
+    following = rig.series.admit(1043)
+
+    with pytest.raises(InjectedFault):
+        rig.series.process(dispatch)
+    attempt = StateKey(f"DOC#{document}", f"ATTEMPT#{_attempt(rig, document)}")
+    assert rig.series.attributes(attempt)["phase"] == AttemptPhase.WAITING_SLOT
+    assert rig.series.start(following) == OutboxEffectOutcome.RETRY
+
+    assert (
+        rig.series.attributes(document_header_key(following))["fiscalStatus"]
+        == FiscalStatus.ORDER_HOLD
+    )
+    receiver.receive.assert_not_called()
+
+
+@pytest.mark.arch("P-14")
+def test_p14_uncertain_reception_keeps_turn_and_blocks_following_number(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(
+            ReceptionStatus.UNCERTAIN,
+            transport_failure=TransportFailure.READ_TIMEOUT,
+        ),
+    )
+    document, dispatch = _signed(rig)
+    following = rig.series.admit(1043)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+    assert rig.series.start(following) == OutboxEffectOutcome.RETRY
+    rig.series.clock.advance(timedelta(hours=2))
+
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.RECONCILING
+    )
+    assert rig.series.attributes(SERIES.counter)["inFlightSeq"] == 1042
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("P-14")
+def test_p14_pre_send_failure_then_received_advances_the_series_once(rig: SigningTestRig) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(
+            ReceptionStatus.PRE_SEND_FAILURE,
+            transport_failure=TransportFailure.CONNECT_ERROR,
+        ),
+        SriReception(ReceptionStatus.RECEIVED),
+    )
+    document, dispatch = _signed(rig)
+    original = rig.series.attributes(SERIES.counter)
+    first = original["inFlightAttemptId"]
+    assert isinstance(first, str)
+    following = rig.series.admit(1043)
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    second = _attempt(rig, document)
+    assert second != first
+    assert rig.series.start(following) == OutboxEffectOutcome.RETRY
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    assert receiver.receive.call_count == 1
+    assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1042
+    rig.series.clock.advance(R1_DELAY)
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    left = _evidence(rig, document, first, "request")
+    right = _evidence(rig, document, second, "request")
+    assert left["signedSha256"] == right["signedSha256"]
+    assert left["accessKey"] == right["accessKey"]
+    assert _evidence(rig, document, first, "result")["outcome"] == ReceptionStatus.PRE_SEND_FAILURE
+    assert _evidence(rig, document, second, "result")["outcome"] == ReceptionStatus.RECEIVED
+    assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
+    assert receiver.receive.call_count == 2
+    assert receiver.receive.call_args_list[0] == receiver.receive.call_args_list[1]
+
+
+@pytest.mark.arch("§7.2")
+def test_closed_attempt_result_cannot_move_the_series(rig: SigningTestRig) -> None:
+    _receiver(rig, SriReception(ReceptionStatus.PRE_SEND_FAILURE))
+    _document, dispatch = _signed(rig)
+    counter = rig.series.attributes(SERIES.counter)
+    attempt, version = counter["inFlightAttemptId"], counter["turnVersion"]
+    assert isinstance(attempt, str) and type(version) is int
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    current = rig.series.attributes(SERIES.counter)
+
+    assert not rig.series.release.execute(
+        TurnReceipt(SERIES, attempt, version, ReceptionStatus.RECEIVED)
+    )
+    assert rig.series.attributes(SERIES.counter) == current
+
+
+@pytest.mark.arch("§8")
+def test_replaying_a_pre_send_failure_opens_the_circuit_without_sending_again(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(rig)
+    document, dispatch = _signed(rig)
+    breaker = StateKey(f"SOAP_LIMIT#{SCOPE.environment}#validarComprobante", "BREAKER")
+
+    def fail_and_conflict(_environment: FiscalEnvironment, _content: bytes) -> SriReception:
+        rig.series.state.arm_write_conflicts(1)
+        return SriReception(
+            ReceptionStatus.PRE_SEND_FAILURE,
+            transport_failure=TransportFailure.CONNECT_ERROR,
+        )
+
+    receiver.receive.side_effect = fail_and_conflict
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    first = _attempt(rig, document)
+    assert rig.series.state.get_strong(breaker) is None
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+
+    assert _attempt(rig, document) != first
+    assert rig.series.attributes(breaker)["openUntil"] == int(
+        (rig.series.clock.now() + R1_DELAY).timestamp() * 1000
+    )
+    receiver.receive.assert_called_once()

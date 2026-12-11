@@ -126,7 +126,9 @@ class SigningTestRig:
             observer=self.series.observer,
             faults=faults,
         )
-        self.series.worker = SeriesTurnWorker(self.series.turns, self.series.outbox, signing)
+        self.series.worker = SeriesTurnWorker(
+            self.series.turns, self.series.outbox, signing, self.series.dispatch
+        )
 
     def admit(self) -> tuple[str, StateKey]:
         answer = self.series.invoice.post(SCOPE, "invoice-signing", json.dumps(PAYLOAD))

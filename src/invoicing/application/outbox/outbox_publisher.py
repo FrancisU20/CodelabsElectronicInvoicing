@@ -97,7 +97,7 @@ class OutboxPublisher:
             assign={"state": done, "version": intent.next_version},
             remove=DUE_ATTRIBUTES | {PUBLISHING},
         )
-        if self._transact((StatePatch(key, completed, (intent.condition(),)), *effect.operations)):
+        if self._apply_operations(StatePatch(key, completed, (intent.condition(),)), effect):
             return OutboxEffectOutcome.APPLIED
         return OutboxEffectOutcome.RETRY
 
@@ -106,10 +106,15 @@ class OutboxPublisher:
             assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
             remove=frozenset({PUBLISHING}),
         )
-        self._transact(
-            (StatePatch(intent.key, deferred, (intent.condition(),)), *effect.operations)
-        )
+        self._apply_operations(StatePatch(intent.key, deferred, (intent.condition(),)), effect)
         return OutboxEffectOutcome.RETRY
+
+    def _apply_operations(self, intent: StatePatch, effect: OutboxEffect) -> bool:
+        if not self._transact((intent, *effect.operations)):
+            return False
+        if effect.after_commit is not None:
+            effect.after_commit()
+        return True
 
     def _publish_lease_is_open(self, intent: OutboxIntent) -> bool:
         return intent.publishing and (

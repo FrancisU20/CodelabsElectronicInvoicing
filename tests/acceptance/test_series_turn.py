@@ -7,6 +7,11 @@ import pytest
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import INITIAL_REVISION, document_header_key
+from invoicing.application.dispatch.attempt_journal import AttemptJournal
+from invoicing.application.dispatch.dispatch_completion import DispatchCompletion
+from invoicing.application.dispatch.dispatch_invoice import DispatchInvoice
+from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS, DispatchSettings
+from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
@@ -36,6 +41,7 @@ from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.ports.services.reception_status import ReceptionStatus
+from invoicing.ports.services.sri_receiver import SriReceiver
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_value import StateValue
@@ -44,6 +50,7 @@ from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.memory_sri_client import MemorySriClient
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.memory_xml_signer import MemoryXmlSigner
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -84,10 +91,38 @@ class SeriesTestRig:
             observer=self.observer,
             faults=MemoryFaultInjector(),
         )
-        self.worker = SeriesTurnWorker(self.turns, self.outbox, signing)
+        self.dispatch = self.make_dispatch(MemorySriClient(SCOPE.environment))
+        self.worker = SeriesTurnWorker(self.turns, self.outbox, signing, self.dispatch)
         self.invoice = _client(self.objects, self.state, MemoryFaultInjector(), self.clock)
         self.gaps = GapResolutionHandler(
             ResolveSeriesGap(self.state, self.claims, self.clock, self.observer)
+        )
+
+    def make_dispatch(
+        self,
+        receiver: SriReceiver,
+        faults: MemoryFaultInjector | None = None,
+        limits: DispatchSettings = CERTIFICATION_LIMITS,
+    ) -> DispatchInvoice:
+        journal = AttemptJournal(self.objects)
+        limiter = SoapLimiter(self.state, self.clock, limits, self.observer)
+        completion = DispatchCompletion(
+            self.state,
+            journal,
+            limiter,
+            self.release,
+            clock=self.clock,
+            observer=self.observer,
+        )
+        return DispatchInvoice(
+            self.state,
+            journal,
+            limiter,
+            receiver,
+            completion=completion,
+            clock=self.clock,
+            observer=self.observer,
+            faults=faults or MemoryFaultInjector(),
         )
 
     def admit(

@@ -57,7 +57,7 @@ class ScopedXmlSigner:
             raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
         self._remember_identity(selected, key, cert)
         try:
-            signed = SriProfileSigner().sign(
+            signed = SriProfileSigner(self._clock.now()).sign(
                 root,
                 key=key,
                 cert=[cert],
