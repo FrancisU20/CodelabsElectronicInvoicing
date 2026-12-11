@@ -11,6 +11,8 @@ from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
+from invoicing.application.delivery.defer_reason import DeferReason
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
 from invoicing.application.delivery.delivery_journal import DeliveryJournal, delivery_key
@@ -25,7 +27,7 @@ from invoicing.application.delivery.email_ingress import (
     EmailIngress,
 )
 from invoicing.application.delivery.email_provider import EmailProvider
-from invoicing.application.delivery.guarded_email_sender import BREVO_CREDITS, GuardedEmailSender
+from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
@@ -663,7 +665,7 @@ def test_issuer_reputation_hold_prevents_switching_to_brevo() -> None:
         environment=ENVIRONMENT,
         clock=MemoryClock(START),
     )
-    assert guard.select(ISSUER, RECIPIENT) == DeliveryStatus.DEFERRED_QUOTA
+    assert guard.select(ISSUER, RECIPIENT) == DeferReason.ISSUER_SUSPENDED
     assert all(factory.call_count == 0 for factory in factories.values())
 
 

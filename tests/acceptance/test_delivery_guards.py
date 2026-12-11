@@ -13,6 +13,7 @@ from invoicing.adapters.email.email_event_handler import EmailEventHandler
 from invoicing.adapters.email.ses_email_sender import SesEmailSender
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
 from invoicing.application.delivery.delivery_journal import DeliveryJournal, delivery_key
@@ -22,7 +23,7 @@ from invoicing.application.delivery.delivery_source import DeliverySource
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
-from invoicing.application.delivery.guarded_email_sender import BREVO_CREDITS, GuardedEmailSender
+from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )

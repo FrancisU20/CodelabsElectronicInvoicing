@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime
 from json import loads
 
@@ -7,6 +8,7 @@ from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.domain.states.delivery_status import DeliveryStatus
+from invoicing.domain.ulid import derive_ulid
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -93,6 +95,21 @@ class DeliveryJournal:
             raise ValueError("Invalid immutable email outcome")
         return DeliveryStatus(status)
 
+    def recorded_after_deferrals(self, notice: DeliveryNotice) -> DeliveryStatus | None:
+        status = self.recorded(notice)
+        if status is not None or not self.blocked(notice):
+            return status
+        started = self.started_at(notice)
+        if started is None:
+            raise ValueError("Blocked delivery is missing its immutable attempt")
+        return self.recorded_after_deferrals(self.resume_blocked(notice, started))
+
+    def resume_blocked(self, notice: DeliveryNotice, started: datetime) -> DeliveryNotice:
+        return replace(
+            notice,
+            resumed_attempt_id=derive_ulid(started, f"{notice.attempt_id}/issuer-suspension"),
+        )
+
     def result(
         self,
         notice: DeliveryNotice,
@@ -120,6 +137,21 @@ class DeliveryJournal:
         if type(deadline) is not int or deadline < 0:
             raise ValueError("Invalid rejected delivery deadline")
         return deadline
+
+    def mark_blocked(self, notice: DeliveryNotice) -> None:
+        self._put(
+            f"{notice.prefix}/{notice.attempt_id}.blocked.json",
+            {"deliveryAttemptId": notice.attempt_id},
+            ignore=set(),
+        )
+
+    def blocked(self, notice: DeliveryNotice) -> bool:
+        row = self._read(f"{notice.prefix}/{notice.attempt_id}.blocked.json")
+        if row is None:
+            return False
+        if row.get("deliveryAttemptId") != notice.attempt_id:
+            raise ValueError("Invalid blocked delivery evidence")
+        return True
 
     def started_at(self, notice: DeliveryNotice) -> datetime | None:
         row = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")
@@ -156,7 +188,8 @@ class DeliveryJournal:
 
 def delivery_key(notice: DeliveryNotice) -> StateKey:
     return StateKey(
-        f"DOC#{notice.progress.identifier}", f"DELIVERY#{notice.request_id}#{notice.attempt_id}"
+        f"DOC#{notice.progress.identifier}",
+        f"DELIVERY#{notice.request_id}#{notice.queued_attempt_id}",
     )
 
 

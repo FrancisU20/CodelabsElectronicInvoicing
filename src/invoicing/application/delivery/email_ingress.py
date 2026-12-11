@@ -4,6 +4,7 @@ from datetime import UTC
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
 from invoicing.application.delivery.email_event import EmailEvent
 from invoicing.application.delivery.email_provider import EmailProvider
+from invoicing.application.delivery.mail_reputation import MailReputation
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.domain.hashing.canonical_json import canonical_json_bytes
@@ -31,6 +32,7 @@ class EmailIngress:
         *,
         attempts: DeliveryAttemptIndex | None = None,
         clock: Clock,
+        reputation: MailReputation | None = None,
     ) -> None:
         self._environment = environment
         self._control = control
@@ -39,6 +41,7 @@ class EmailIngress:
         self._faults = faults
         self._attempts = attempts
         self._clock = clock
+        self._reputation = reputation
 
     def receive(self, event: EmailEvent) -> None:
         if event.environment != self._environment:
@@ -64,6 +67,15 @@ class EmailIngress:
                 event = replace(event, issuer_id=issuer)
                 bound = attempts
         self._persist_event(event, control, bound)
+        if bound is not None and self._reputation is not None:
+            started = bound.started_at(event.environment, event.attempt_id)
+            self._reputation.record(
+                event.issuer_id,
+                event.attempt_id,
+                started or event.occurred_at,
+                event.status,
+                legacy=started is None,
+            )
 
     def _persist_event(
         self, event: EmailEvent, control: EmailControl, attempts: DeliveryAttemptIndex | None

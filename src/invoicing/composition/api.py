@@ -4,6 +4,7 @@ from invoicing.adapters.s3.s3_download_url_signer import S3DownloadUrlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
+from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
@@ -41,6 +42,13 @@ def _api() -> tuple[Runtime, M2mHandler]:
             ResolveSeriesGap(runtime.store, SeriesClaims(objects), runtime.clock, runtime.observer)
         ),
         downloads=_downloads(runtime),
+        capacity=DeliveryCapacity(
+            runtime.store,
+            runtime.clock,
+            int(runtime.settings["BREVO_CREDIT_CAPACITY"]),
+            recipients=int(runtime.settings["DELIVERY_RECIPIENTS_PER_DOCUMENT"]),
+            notices=int(runtime.settings["DELIVERY_NOTICES_PER_DOCUMENT"]),
+        ),
     )
 
 

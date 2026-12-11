@@ -66,7 +66,9 @@ class DeliveryWorker:
         followup = operation == DeliveryOperation.AUTHORIZED
         if followup and initial is not None and initial.authorized:
             return OutboxEffect()
-        if followup and (initial is None or self._journal.recorded(initial) is None):
+        if followup and (
+            initial is None or self._journal.recorded_after_deferrals(initial) is None
+        ):
             return OutboxEffect(retry_at=epoch_ms(self._clock.now() + INITIAL_WAIT))
         request_id = f"authorized-rev{intent.revision}" if followup else initial_id
         restored = self._journal.restore(progress, request_id) if followup else initial

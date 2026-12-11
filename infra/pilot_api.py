@@ -9,12 +9,13 @@ from constructs import Construct
 
 from infra.m2m_events import monitor_m2m
 from infra.stage2_settings import MANAGED_DEV_CLIENT, Stage2Settings
-from invoicing.handlers.m2m_route import FEED, READ, SERIES, WRITE
+from invoicing.handlers.m2m_route import DELIVERY_CAPACITY, FEED, READ, SERIES, WRITE
 
 API_ROUTES = {
     "POST /v1/issuers/{issuerId}/invoices": WRITE,
     "GET /v1/documents/{documentId}": READ,
     "POST /v1/documents/{documentId}/download-urls": READ,
+    f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}": READ,
     "GET /v1/issuers/{issuerId}/changes": FEED,
     "GET /v1/issuers/{issuerId}/snapshot": FEED,
     "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": SERIES,

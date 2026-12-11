@@ -10,7 +10,7 @@ from invoicing.application.admission.admission_records import admission_key_from
 from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT, AdmissionState
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.pending_admission import PendingAdmission
-from invoicing.application.delivery.guarded_email_sender import BREVO_CREDITS
+from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )

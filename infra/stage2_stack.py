@@ -20,7 +20,7 @@ from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
 from infra.stage2_functions import create_functions
-from infra.stage2_mail import wire_mail
+from infra.stage2_mail import wire_brevo_reconciliation, wire_mail
 from infra.stage2_permissions import permit_data
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
@@ -56,6 +56,7 @@ class Stage2Stack(Stack):
         self._wire_reconciler(functions, target, alarm_topic)
         self._wire_simulators(functions, target)
         wire_mail(self, target.name, target.foundation, functions)
+        wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
         create_pilot_api(
             self,
             functions["api"],
@@ -64,7 +65,13 @@ class Stage2Stack(Stack):
             settings=target.settings,
             alarm_topic=alarm_topic,
         )
-        create_alarms(self, target.name, functions, alarm_topic)
+        create_alarms(
+            self,
+            target.name,
+            functions,
+            alarm_topic,
+            brevo_capacity=target.settings.brevo_credit_capacity,
+        )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
             self, "AdmissionActivatorName", value=functions["admission-activator"].function_name
@@ -222,4 +229,6 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         "JOURNAL_BUCKET": foundation.buckets[StorageKind.JOURNAL].bucket_name,
         "FISCAL_BUCKET": foundation.buckets[StorageKind.FISCAL].bucket_name,
         "BREVO_CREDIT_CAPACITY": str(target.settings.brevo_credit_capacity),
+        "DELIVERY_RECIPIENTS_PER_DOCUMENT": str(target.settings.delivery_recipients_per_document),
+        "DELIVERY_NOTICES_PER_DOCUMENT": str(target.settings.delivery_notices_per_document),
     }

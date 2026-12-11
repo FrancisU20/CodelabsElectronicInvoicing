@@ -7,6 +7,7 @@ from infra.certificate_access_target import CertificateAccessTarget
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.storage_kind import StorageKind
+from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 GET_OBJECT = (
@@ -64,6 +65,12 @@ def _invoke_signer(worker: lambda_.Function, signer: lambda_.Function) -> None:
 
 def _table(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
     table = foundation.table.table_arn
+    if name == "brevo-reconciler":
+        _brevo_ledger(function, table)
+        return
+    if name == "reactivate-issuer-mail":
+        _reputation_reactivation(function, table)
+        return
     if name == "signer":
         _allow(function, ("dynamodb:GetItem",), [table])
         return
@@ -73,6 +80,42 @@ def _table(function: lambda_.Function, foundation: FoundationStack, name: str) -
     _allow(function, (*READ_DYNAMO, *WRITE_DYNAMO), [table])
     if name == "reconciler":
         _allow(function, ("dynamodb:Query",), [f"{table}/index/GSI_DUE"])
+
+
+def _brevo_ledger(function: lambda_.Function, table: str) -> None:
+    tuple(
+        map(
+            lambda grant: function.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=list(grant[0]),
+                    resources=[table],
+                    conditions={"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [grant[1]]}},
+                )
+            ),
+            (
+                (("dynamodb:GetItem", "dynamodb:UpdateItem"), BREVO_CREDITS.partition_key),
+                (("dynamodb:Query",), RESERVATION_PARTITION),
+            ),
+        )
+    )
+
+
+def _reputation_reactivation(function: lambda_.Function, table: str) -> None:
+    tuple(
+        map(
+            lambda grant: function.add_to_role_policy(
+                iam.PolicyStatement(
+                    actions=list(grant[0]),
+                    resources=[table],
+                    conditions={"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [grant[1]]}},
+                )
+            ),
+            (
+                (("dynamodb:GetItem", "dynamodb:DeleteItem"), "EMAIL_SUSPENSION#*"),
+                (("dynamodb:PutItem",), "REPUTATION#*"),
+            ),
+        )
+    )
 
 
 def _evidence(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
