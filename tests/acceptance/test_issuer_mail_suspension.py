@@ -20,7 +20,8 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
-from tests.acceptance.test_delivery_guards import NOTICE, SES_BREAKER, GuardRig
+from invoicing.ports.state.state_range import StateRange
+from tests.acceptance.test_delivery_guards import NOTICE, SES_BREAKER, WAITING, GuardRig
 from tests.acceptance.test_delivery_safety import ENVIRONMENT, ISSUER, RECIPIENT, START, _control
 from tests.acceptance.test_invoice_admission import BODY, SCOPE, _client
 from tests.acceptance.test_mail_reputation import SUSPENSION, _reputation
@@ -95,6 +96,15 @@ def test_suspension_written_before_send_blocks_send() -> None:
     provider.send.assert_called_once()
     assert provider.send.call_args.args[0].delivery_attempt_id != NOTICE.attempt_id
     assert rig.journal.recorded_after_deferrals(NOTICE) == DeliveryStatus.SENT
+    original = delivery_key(NOTICE)
+    prefix = f"DELIVERY#{NOTICE.request_id}#"
+    rows = rig.state.query_strong(
+        StateRange(original.partition_key, prefix, f"{prefix}~"), limit=2
+    ).items
+    assert len(rows) == 1
+    assert rows[0].key == original
+    assert rows[0].attributes["status"] == DeliveryStatus.SENT
+    assert not rig.state.query_strong(WAITING, limit=1).items
 
 
 def test_deferred_notices_resume_in_order_after_reactivation() -> None:

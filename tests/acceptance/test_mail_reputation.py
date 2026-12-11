@@ -10,15 +10,21 @@ from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
-from invoicing.application.delivery.mail_reputation import AFTER_REPUTATION_COUNT, MailReputation
+from invoicing.application.delivery.mail_reputation import (
+    AFTER_REPUTATION_COUNT,
+    BEFORE_REPUTATION_COUNT,
+    MailReputation,
+)
 from invoicing.application.due_index import epoch_ms
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
+from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.write_conflict import WriteConflict
 from tests.acceptance.test_delivery_guards import NOTICE, GuardRig
 from tests.acceptance.test_delivery_safety import ENVIRONMENT, ISSUER, START, _event
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
@@ -188,3 +194,78 @@ def test_simulator_acceptance_counts_as_one_send() -> None:
     processor.prepare(NOTICE)
     simulator.send.assert_called_once()
     assert _counts(rig) == {"sends": 1}
+
+
+def test_concurrent_duplicate_event_counts_once() -> None:
+    rig = GuardRig()
+    duplicate = _reputation(rig)
+    event = (ISSUER, NOTICE.attempt_id, START, DeliveryStatus.COMPLAINED)
+
+    def count_duplicate(point: FaultPoint) -> None:
+        if point == BEFORE_REPUTATION_COUNT:
+            duplicate.record(*event)
+
+    faults = Mock()
+    faults.hit.side_effect = count_duplicate
+    reputation = MailReputation(rig.state, ENVIRONMENT, rig.clock, Mock(), faults)
+
+    try:
+        reputation.record(*event)
+    except WriteConflict:
+        reputation.record(*event)
+
+    assert _counts(rig) == {"sends": 1, "complaints": 1}
+
+
+def test_reactivated_issuer_is_not_resuspended_by_previous_counts() -> None:
+    rig = GuardRig()
+    reputation = _reputation(rig)
+    previous = {"sends": 200, "bounces": 5}
+    marker = StateKey(f"REPUTATION_ATTEMPT#{ENVIRONMENT}#{NOTICE.attempt_id}", "STATE")
+    rig.state.transact(
+        (
+            StatePut(StateItem(StateKey(PARTITION, COHORT), {**previous})),
+            StatePut(
+                StateItem(
+                    marker,
+                    {
+                        "epoch": 0,
+                        "cohort": START.date().isoformat(),
+                        "accepted": True,
+                        "bounced": True,
+                    },
+                )
+            ),
+        )
+    )
+    reputation.record(ISSUER, NOTICE.attempt_id, START, DeliveryStatus.BOUNCED)
+    assert rig.state.get_strong(SUSPENSION) is not None
+    assert reputation.reactivate(ISSUER, "Reputation reviewed")
+    rig.clock.advance(timedelta(hours=1))
+    started = rig.clock.now()
+
+    reputation.record(ISSUER, "new-attempt", started, DeliveryStatus.SENT)
+    reputation.record(ISSUER, "new-attempt", started, DeliveryStatus.BOUNCED)
+
+    assert rig.state.get_strong(SUSPENSION) is None
+    assert _counts(rig, f"E#1#DAY#{started.date()}") == {"sends": 1, "bounces": 1}
+    assert _counts(rig) == previous
+
+
+@pytest.mark.parametrize(("days_ago", "suspended"), [(29, True), (30, False)])
+def test_reputation_window_includes_day_29_and_excludes_day_30(
+    days_ago: int, suspended: bool
+) -> None:
+    rig = GuardRig()
+    cohort = (START - timedelta(days=days_ago)).date()
+    rig.state.transact(
+        (
+            StatePut(
+                StateItem(StateKey(PARTITION, f"E#0#DAY#{cohort}"), {"sends": 200, "bounces": 5})
+            ),
+        )
+    )
+
+    _reputation(rig).record(ISSUER, NOTICE.attempt_id, START, DeliveryStatus.BOUNCED)
+
+    assert (rig.state.get_strong(SUSPENSION) is not None) is suspended

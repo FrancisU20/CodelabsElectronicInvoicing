@@ -27,6 +27,7 @@ from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
+BEFORE_REPUTATION_COUNT = FaultPoint("mail.before_reputation_count")
 AFTER_REPUTATION_COUNT = FaultPoint("mail.after_reputation_count")
 ISSUER_EMAIL_SUSPENDED = "IssuerEmailSuspended"
 WINDOW_DAYS = 30
@@ -85,6 +86,7 @@ class MailReputation:
         if not missing or attributes.get("epoch", epoch.number) != epoch.number:
             return
         counter = StateKey(reset.partition_key, f"E#{epoch.number}#DAY#{cohort}")
+        self._faults.hit(BEFORE_REPUTATION_COUNT)
         try:
             self._store.transact(
                 (

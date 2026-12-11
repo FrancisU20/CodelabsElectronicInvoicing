@@ -553,3 +553,14 @@ def test_brevo_reconciliation_alarm_requires_capacity(
             "AlarmActions": [{"Ref": topic}],
         },
     )
+
+
+@pytest.mark.arch("§9 §10.2")
+def test_delivery_capacity_route_requires_documents_read_scope(stage2: Template) -> None:
+    stage2.has_resource_properties(
+        "AWS::ApiGatewayV2::Route",
+        {
+            "RouteKey": "GET /v1/issuers/{issuerId}/delivery-capacity",
+            "AuthorizationScopes": ["invoicing/documents.read"],
+        },
+    )

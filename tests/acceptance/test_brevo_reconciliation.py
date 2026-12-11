@@ -95,3 +95,17 @@ def test_reconciliation_without_key_leaves_balance() -> None:
     reconciliation.run()
     assert _balance(rig).attributes == {"remaining": 4}
     metric.assert_called_once_with("BrevoReconcileSkipped")
+
+
+def test_reconciliation_subtracts_a_reservation_made_by_the_sender() -> None:
+    rig = GuardRig()
+    rig.credits(4)
+    rig.control.read_email_control.return_value = _control(
+        brevo=True
+    ).read_email_control.return_value
+    rig.guard.submit(ISSUER, EmailProvider.BREVO, REQUEST)
+    rig.clock.advance(timedelta(minutes=5))
+
+    _reconcile(rig, 10)[0].run()
+
+    assert _balance(rig).attributes["remaining"] == 9

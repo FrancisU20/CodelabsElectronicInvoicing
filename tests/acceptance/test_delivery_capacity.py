@@ -39,6 +39,7 @@ def _handler(rig: SecurityRig, capacity: int = 100) -> M2mHandler:
         (100, 20, timedelta(hours=26, milliseconds=1), "UNKNOWN"),
         (0, 20, timedelta(), "UNKNOWN"),
         (100, 1, timedelta(), "EXHAUSTED"),
+        (100, 2, timedelta(), "LOW"),
         (100, 19, timedelta(), "LOW"),
         (100, 20, timedelta(), "SUFFICIENT"),
     ],
