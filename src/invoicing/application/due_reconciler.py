@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from logging import getLogger
 
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
@@ -21,11 +22,14 @@ class DueReconciler:
         admissions: AdmissionReconciler,
         outbox: OutboxPublisher,
         clock: Clock,
+        *,
+        suppressions: Callable[[StateKey], bool] | None = None,
     ) -> None:
         self._store = store
         self._admissions = admissions
         self._outbox = outbox
         self._clock = clock
+        self._suppressions = suppressions
 
     def reconcile_shard(
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
@@ -39,5 +43,7 @@ class DueReconciler:
             return self._admissions.reconcile(key, environment)
         if key.sort_key.startswith(INTENT_PREFIX):
             return self._outbox.reconcile(key, environment)
+        if key.partition_key.startswith("SUPPRESSION#") and self._suppressions is not None:
+            return self._suppressions(key)
         LOGGER.warning("unknown_due_record")
         return False

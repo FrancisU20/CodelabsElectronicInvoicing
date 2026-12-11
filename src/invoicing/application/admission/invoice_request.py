@@ -6,6 +6,7 @@ from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
 from invoicing.domain.hashing.payload_hash import payload_hash
+from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.invoice.invoice_payload import canonicalize_invoice
 
@@ -36,6 +37,7 @@ class InvoiceRequest:
         if not isinstance(external_id, str) or not external_id:
             raise ValueError("External ID is required")
         InvoiceBody.read(normalized)
+        delivery_recipient(normalized)
         number = InvoiceNumber.read(scope, normalized, INVOICE_DOCUMENT_TYPE)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()

@@ -10,6 +10,7 @@ from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationCl
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.authorization.authorization_poller import AuthorizationPoller
 from invoicing.application.authorization.authorization_settings import AuthorizationSettings
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.due_index import epoch_ms
@@ -465,6 +466,10 @@ def test_no_authorization_for_held_revision_advances_without_retransmitting(
         == FiscalStatus.NOT_AUTHORIZED
     )
     assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
+    assert all(
+        rig.series.attributes(key)["operation"] != DeliveryOperation.AUTHORIZED
+        for key in rig.series.intents(document)
+    )
     receiver.receive.assert_called_once()
 
 

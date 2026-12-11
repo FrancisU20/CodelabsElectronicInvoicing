@@ -3,6 +3,7 @@ from dataclasses import replace
 from math import ceil
 
 from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -41,10 +42,12 @@ class OutboxPublisher:
         *,
         observer: TransitionObserver,
         authorization_queue: Queue | None = None,
+        delivery_queue: Queue | None = None,
     ) -> None:
         self._store = store
         self._queue = queue
         self._authorization_queue = authorization_queue
+        self._delivery_queue = delivery_queue
         self._clock = clock
         self._timing = timing
         self._observer = observer
@@ -188,6 +191,9 @@ class OutboxPublisher:
         return self._finalize_publication(locked, published)
 
     def _publication(self, intent: OutboxIntent) -> Callable[[], None] | None:
+        if intent.operation in DeliveryOperation:
+            delivery = self._delivery_queue
+            return (lambda: delivery.publish(intent.message)) if delivery is not None else None
         if intent.operation != AUTHORIZATION_OPERATION:
             return lambda: self._queue.publish(intent.message)
         authorization = self._authorization_queue

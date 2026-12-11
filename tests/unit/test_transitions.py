@@ -87,6 +87,7 @@ EXPECTED_FISCAL_QUALIFIED = {
 EXPECTED_DELIVERY_PAIRS = {
     (DeliveryStatus.PENDING, DeliveryStatus.SENT),
     (DeliveryStatus.PENDING, DeliveryStatus.UNCERTAIN),
+    (DeliveryStatus.PENDING, DeliveryStatus.REJECTED),
     (DeliveryStatus.PENDING, DeliveryStatus.DEFERRED_QUOTA),
     (DeliveryStatus.PENDING, DeliveryStatus.SUPPRESSED),
     (DeliveryStatus.PENDING, DeliveryStatus.PHYSICAL_DELIVERY),

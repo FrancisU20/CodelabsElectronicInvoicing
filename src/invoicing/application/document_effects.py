@@ -4,6 +4,7 @@ from secrets import randbits
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
+from invoicing.application.feed.feed_event_type import FeedEventType
 from invoicing.application.feed.feed_keys import (
     FEED_RETENTION,
     INITIAL_FEED_GENERATION,
@@ -35,6 +36,7 @@ def append_feed(
     *,
     missing_sequential: int | None = None,
     following: tuple[DocumentProgress, FiscalStatus] | None = None,
+    event_type: FeedEventType | None = None,
 ) -> tuple[StateOperation, ...]:
     head = feed_head(document.target)
     current = store.get_strong(head)
@@ -42,7 +44,13 @@ def append_feed(
     if type(previous) is not int:
         raise AdmissionError(UNAVAILABLE)
     sequence = previous + 1
-    first = _feed_records(document, status, at, sequence, missing_sequential)
+    event, projection = _feed_records(document, status, at, sequence, missing_sequential)
+    if event_type is not None:
+        typed_event = StateItem(event.key, {**event.state_item.attributes, "eventType": event_type})
+        return _advance_feed_head(head, current, previous, sequence), StatePut(
+            typed_event, (ABSENT,)
+        )
+    first = event, projection
     if following is None:
         return _advance_feed_head(head, current, previous, sequence), *first
     successor, successor_status = following

@@ -1,0 +1,115 @@
+from hmac import compare_digest
+
+from invoicing.application.delivery.delivery_journal import delivery_key
+from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.email_event import EmailEvent
+from invoicing.application.delivery.email_provider import EmailProvider
+from invoicing.application.delivery.recipient_cipher import RecipientCipher
+from invoicing.application.delivery.simulated_recipient import simulated_recipient
+from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
+from invoicing.application.document_effects import ABSENT
+from invoicing.domain.states.delivery_status import ORDINARY_TRANSITIONS, DeliveryStatus
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_observer import TransitionObserver
+from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_condition import StateCondition
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.write_conflict import WriteConflict
+
+
+class DeliveryAttemptIndex:
+    def __init__(
+        self, store: StateStore, cipher: RecipientCipher, observer: TransitionObserver
+    ) -> None:
+        self._store = store
+        self._cipher = cipher
+        self._observer = observer
+
+    def register(self, notice: DeliveryNotice, provider: EmailProvider) -> None:
+        if notice.recipient is None:
+            raise ValueError("An email attempt requires a recipient")
+        key = _attempt(notice.progress.target.environment, notice.attempt_id)
+        ledger = delivery_key(notice)
+        recipient = (
+            simulated_recipient(notice.recipient, notice.attempt_id)
+            if provider == EmailProvider.SIMULATOR
+            else notice.recipient
+        )
+        item = StateItem(
+            key,
+            {
+                "issuerId": notice.progress.target.issuer_id,
+                "recipientHmac": self._cipher.fingerprint(recipient),
+                "provider": provider,
+                "deliveryPartition": ledger.partition_key,
+                "deliverySort": ledger.sort_key,
+            },
+        )
+        try:
+            self._store.transact((StatePut(item, (ABSENT,)),))
+        except PreconditionFailed:
+            if self._store.get_strong(key) != item:
+                raise
+
+    def issuer(
+        self,
+        environment: FiscalEnvironment,
+        attempt_id: str,
+        provider: EmailProvider,
+        recipient: str,
+    ) -> str:
+        row = self._read(environment, attempt_id)
+        fingerprint = row.attributes.get("recipientHmac")
+        issuer = row.attributes.get("issuerId")
+        if (
+            not isinstance(issuer, str)
+            or row.attributes.get("provider") not in (provider, EmailProvider.SIMULATOR)
+            or not isinstance(fingerprint, str)
+            or not compare_digest(fingerprint, self._cipher.fingerprint(recipient))
+        ):
+            raise ValueError("Event is outside its email attempt scope")
+        return issuer
+
+    def apply(self, event: EmailEvent) -> None:
+        row = self._read(event.environment, event.attempt_id)
+        partition, sort_key = (
+            row.attributes.get("deliveryPartition"),
+            row.attributes.get("deliverySort"),
+        )
+        if not isinstance(partition, str) or not isinstance(sort_key, str):
+            raise ValueError("Invalid delivery attempt index")
+        key = StateKey(partition, sort_key)
+        current = self._store.get_strong(key)
+        if current is None:
+            raise WriteConflict("Delivery attempt outcome is not committed yet")
+        raw = current.attributes.get("status")
+        if not isinstance(raw, str) or raw not in DeliveryStatus:
+            raise ValueError("Invalid delivery status")
+        status = DeliveryStatus(raw)
+        if status == DeliveryStatus.DEFERRED_QUOTA:
+            raise WriteConflict("Delivery attempt outcome is not committed yet")
+        if event.status not in ORDINARY_TRANSITIONS.get(status, ()):
+            return
+        updated = DeliveryStatus.apply(Transition(status, event.status), self._observer)
+        patch = StatePatch(
+            key,
+            StateChanges(assign={"status": updated, "eventId": event.event_id}),
+            (StateCondition(equal={"status": status}),),
+        )
+        self._store.transact((patch,))
+
+    def _read(self, environment: FiscalEnvironment, attempt_id: str) -> StateItem:
+        row = self._store.get_strong(_attempt(environment, attempt_id))
+        if row is None:
+            raise UnknownDeliveryAttempt("Unknown delivery attempt")
+        return row
+
+
+def _attempt(environment: FiscalEnvironment, attempt: str) -> StateKey:
+    return StateKey(f"EMAIL_ATTEMPT#{environment}#{attempt}", "STATE")
