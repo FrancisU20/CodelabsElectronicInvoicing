@@ -12,6 +12,7 @@ class DispatchPermit:
     document: DocumentProgress
     attempt_id: str
     lane: DispatchLane
+    operation: str = RECEIVE_OPERATION
 
     @property
     def header(self) -> StateKey:
@@ -23,7 +24,7 @@ class DispatchPermit:
 
     @property
     def environment_partition(self) -> str:
-        return f"SOAP_LIMIT#{self.document.target.environment}#{RECEIVE_OPERATION}"
+        return f"SOAP_LIMIT#{self.document.target.environment}#{self.operation}"
 
     @property
     def issuer_partition(self) -> str:

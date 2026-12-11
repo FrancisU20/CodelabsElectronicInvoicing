@@ -1,10 +1,9 @@
 import json
 from datetime import datetime
-from gzip import decompress
-from hashlib import sha256
 
 from invoicing.application.dispatch.attempt_result import AttemptResult, result_record
 from invoicing.application.dispatch.dispatch_attempt import DispatchAttempt
+from invoicing.application.signing.signed_revision import SignedRevision
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -59,13 +58,8 @@ class AttemptJournal:
         return _result(attempt, record)
 
     def signed_bytes(self, attempt: DispatchAttempt) -> bytes:
-        stored = self._objects.get(attempt.signed_key, version_id=attempt.signed_version)
-        if stored is None:
-            raise ValueError("Signed artifact is missing")
-        content = decompress(stored.content)
-        if sha256(content).hexdigest() != attempt.signed_hash:
-            raise ValueError("Signed artifact digest mismatch")
-        return content
+        revision = SignedRevision(attempt.signed_key, attempt.signed_version, attempt.signed_hash)
+        return revision.content(self._objects)
 
     def _record(self, key: str, record: dict[str, JsonValue]) -> dict[str, JsonValue]:
         try:

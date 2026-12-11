@@ -2,6 +2,15 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from secrets import randbits
 
+from invoicing.application.authorization.authorization_settings import (
+    ALERT_AT,
+    AUTHORIZATION_OPERATION,
+    BASE,
+    ESCALATE_AT,
+    HELD,
+    NEXT_POLL,
+    AuthorizationSettings,
+)
 from invoicing.application.dispatch.attempt_journal import AttemptJournal
 from invoicing.application.dispatch.attempt_result import AttemptResult
 from invoicing.application.dispatch.dispatch_context import DispatchContext
@@ -9,7 +18,7 @@ from invoicing.application.dispatch.dispatch_settings import R1_DELAY
 from invoicing.application.dispatch.dispatch_state import attempt_header, held_turn, wait_attempt
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
-from invoicing.application.document_effects import append_feed
+from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
@@ -23,10 +32,9 @@ from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_patch import StatePatch
-from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.state.state_store import StateOperation, StateStore
 
 UNCLASSIFIED_RETURN_METRIC = "UnclassifiedReturn"
-RECONCILE_ALERT_AFTER = timedelta(minutes=60)
 RECEIPT_RETRY = timedelta(seconds=1)
 
 
@@ -40,6 +48,7 @@ class DispatchCompletion:
         *,
         clock: Clock,
         observer: TransitionObserver,
+        authorization: AuthorizationSettings | None = None,
     ) -> None:
         self._store = store
         self._journal = journal
@@ -47,6 +56,7 @@ class DispatchCompletion:
         self._release = release
         self._clock = clock
         self._observer = observer
+        self._authorization = authorization or AuthorizationSettings()
 
     def prepare(
         self, context: DispatchContext, result: AttemptResult, lease: SlotLease | None
@@ -119,7 +129,7 @@ class DispatchCompletion:
             result.outcome,
             classified_return=result.returned,
         )
-        changes: dict[str, int] = {}
+        changes: dict[str, int | bool] = {}
         if receipt.advances_series:
             advance = self._release.prepare(receipt)
             if advance is None:
@@ -127,13 +137,27 @@ class DispatchCompletion:
         else:
             if result.unclassified:
                 self._observer.increment(UNCLASSIFIED_RETURN_METRIC)
-            changes["reconcileAlertAt"] = epoch_ms(
-                self._journal.verify_request(attempt) + RECONCILE_ALERT_AFTER
-            )
             advance = (held_turn(context),)
+        authorization: tuple[StateOperation, ...] = ()
+        if status in {FiscalStatus.RECONCILING, FiscalStatus.SRI_RECEIVED}:
+            held = status == FiscalStatus.RECONCILING
+            base = self._journal.verify_request(attempt) if held else result.recorded_at
+            due = result.recorded_at + self._authorization.first
+            changes = {BASE: epoch_ms(base), HELD: held, NEXT_POLL: epoch_ms(due)}
+            if held:
+                changes.update(
+                    {
+                        ALERT_AT: epoch_ms(base + self._authorization.alert_after),
+                        ESCALATE_AT: epoch_ms(base + self._authorization.escalate_after),
+                    }
+                )
+            authorization = (
+                enqueue_turn(attempt.document.progress, due, operation=AUTHORIZATION_OPERATION),
+            )
         return OutboxEffect(
             (
                 attempt_header(attempt, status, **changes),
+                *authorization,
                 *advance,
                 *append_feed(self._store, attempt.document.progress, status, now),
             )
