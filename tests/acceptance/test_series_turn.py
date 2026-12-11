@@ -42,7 +42,10 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_receiver import SriReceiver
+from invoicing.ports.state.state_delete import StateDelete
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import BODY, SCOPE, _client
@@ -65,6 +68,9 @@ START = datetime(2026, 12, 10, tzinfo=UTC)
 class SeriesTestRig:
     def __init__(self) -> None:
         self.state = MemoryStateStore()
+        self.state.transact(
+            (StatePut(StateItem(StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE"), {})),)
+        )
         self.objects = MemoryObjectStore()
         self.clock = MemoryClock(START)
         self.observer = RecordingTransitionObserver()
@@ -608,3 +614,101 @@ def test_conflicted_predecessor_opens_gap_for_erp_decision(rig: SeriesTestRig) -
         rig.attributes(document_header_key(waiting))["fiscalStatus"] == FiscalStatus.NUMBER_CLAIMED
     )
     assert rig.attributes(SERIES.counter)["inFlightSeq"] == 1043
+
+
+@pytest.mark.arch("§9 P-10")
+def test_blocked_client_is_retried_before_taking_the_turn(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    rig.state.transact((StatePut(StateItem(profile, {"disabledAt": int(START.timestamp())})),))
+    before = rig.attributes(document_header_key(document))
+    counter = rig.attributes(SERIES.counter)
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert rig.attributes(document_header_key(document)) == before
+    assert rig.attributes(SERIES.counter) == counter
+    assert rig.claims.read(SERIES.claim(1042)) is None
+    assert "DispatchBlockedByClient" in rig.observer.metrics
+    (intent,) = rig.intents(document)
+    assert rig.attributes(intent)["dueAt"] == int(
+        (START + timedelta(seconds=60)).timestamp() * 1000
+    )
+    rig.state.transact((StatePut(StateItem(profile, {})),))
+    rig.clock.advance(timedelta(seconds=60))
+    assert rig.outbox.reconcile(intent, SCOPE.environment)
+    assert rig.process(intent) == OutboxEffectOutcome.APPLIED
+
+
+@pytest.mark.arch("§9 P-10")
+def test_missing_client_binding_blocks_without_claiming(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    key = document_header_key(document)
+    fields = rig.attributes(key)
+    del fields["clientId"]
+    rig.state.transact((StatePut(StateItem(key, fields)),))
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert "MissingClientBinding" in rig.observer.metrics
+    assert rig.claims.read(SERIES.claim(1042)) is None
+
+
+@pytest.mark.arch("§7.2")
+def test_revocation_does_not_strand_an_already_written_claim(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    (intent,) = rig.intents(document)
+    assert rig.outbox.publish_pending(intent, SCOPE.environment)
+    rig.state.arm_write_conflicts(1)
+    assert rig.process(intent) == OutboxEffectOutcome.RETRY
+    claim = rig.objects.get(SERIES.claim(1042))
+    assert claim is not None
+
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    rig.state.transact((StatePut(StateItem(profile, {"disabledAt": int(START.timestamp())})),))
+    rig.clock.advance(timedelta(seconds=31))
+
+    assert rig.process(intent) == OutboxEffectOutcome.APPLIED
+    assert rig.objects.get(SERIES.claim(1042)) == claim
+    assert (
+        rig.attributes(document_header_key(document))["fiscalStatus"] == FiscalStatus.NUMBER_CLAIMED
+    )
+
+
+@pytest.mark.arch("§9 P-10")
+def test_client_without_profile_blocks_without_claiming(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    rig.state.transact((StateDelete(profile),))
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert rig.claims.read(SERIES.claim(1042)) is None
+
+
+@pytest.mark.arch("§9 P-10")
+def test_client_check_failure_retries_with_its_own_metric(
+    rig: SeriesTestRig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    read = rig.state.get_strong
+
+    def unavailable(key: StateKey) -> StateItem | None:
+        if key == profile:
+            raise OSError("fixture")
+        return read(key)
+
+    monkeypatch.setattr(rig.state, "get_strong", unavailable)
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert rig.claims.read(SERIES.claim(1042)) is None
+    assert "ClientCheckUnavailable" in rig.observer.metrics
+    assert "DispatchBlockedByClient" not in rig.observer.metrics
+    (intent,) = rig.intents(document)
+    assert rig.attributes(intent)["dueAt"] == int(
+        (START + timedelta(seconds=60)).timestamp() * 1000
+    )

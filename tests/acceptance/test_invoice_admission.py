@@ -118,6 +118,7 @@ def test_post_recovers_same_document_after_interruption(point: FaultPoint) -> No
     assert len(state.query_strong(FEED_EVENTS, limit=10).items) == 1
     header = state.get_strong(StateKey(f"DOC#{identifier}", "HEADER"))
     assert header is not None and header.attributes["activationGeneration"] == 7
+    assert header.attributes["clientId"] == SCOPE.client_id
     confirmed_anchor = objects.get(anchor.reference.key, version_id=anchor.reference.version_id)
     assert confirmed_anchor is not None and confirmed_anchor.tags["confirmed"] == "true"
     assert confirmed_anchor.content == anchor.content
@@ -383,3 +384,21 @@ def test_post_refuses_commit_when_reservation_vanishes_before_decision(
     assert journal.get(f"{_journal_root('request-alpha')}/decision.json") is None
     assert _intents(state, _anchor_id(journal)) == 0
     assert not state.query_strong(FEED_EVENTS, limit=10).items
+
+
+@pytest.mark.arch("§7.1")
+def test_admission_persists_the_same_client_in_the_header_and_recovery_anchor() -> None:
+    objects = MemoryObjectStore()
+    store = MemoryStateStore()
+    handler = _client(objects, store, MemoryFaultInjector())
+    answer = handler.post(SCOPE, "request-alpha", BODY)
+    assert answer.status_code == 202
+
+    anchor = objects.get(f"{_journal_root('request-alpha')}/anchor.json")
+    assert anchor is not None
+    document = _anchor_id(objects)
+    header = store.get_strong(StateKey(f"DOC#{document}", "HEADER"))
+    assert header is not None
+    assert (
+        json.loads(anchor.content)["clientId"] == header.attributes["clientId"] == SCOPE.client_id
+    )

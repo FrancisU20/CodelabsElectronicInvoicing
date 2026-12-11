@@ -296,6 +296,7 @@ def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePu
             "admissionKey": request.admission_key,
             "externalId": request.external_id,
             "activationGeneration": anchor.activation_generation,
+            **({"clientId": anchor.client_id} if anchor.client_id is not None else {}),
             "revision": INITIAL_REVISION,
             "seriesKey": request.number.series.partition,
             "sequential": request.number.sequential,

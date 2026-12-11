@@ -64,7 +64,7 @@ class DeliveryWorker:
         initial_id = f"initial-rev{intent.revision}"
         initial = self._journal.restore(progress, initial_id)
         followup = operation == DeliveryOperation.AUTHORIZED
-        if followup and initial is not None and (initial.authorized or initial.recipient is None):
+        if followup and initial is not None and initial.authorized:
             return OutboxEffect()
         if followup and (initial is None or self._journal.recorded(initial) is None):
             return OutboxEffect(retry_at=epoch_ms(self._clock.now() + INITIAL_WAIT))
@@ -78,5 +78,7 @@ class DeliveryWorker:
             )
         )
         if notice is None or notice.intent_id != intent.message.intent_id:
+            return OutboxEffect()
+        if followup and initial is not None and initial.recipient is None:
             return OutboxEffect()
         return self._delivery.prepare(notice)
