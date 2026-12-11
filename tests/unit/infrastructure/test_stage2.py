@@ -5,7 +5,7 @@ from aws_cdk import App, Stack
 from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
-from infra.m2m_events import CLOUDTRAIL_STATE, ISSUED, monitor_m2m, token_event_pattern
+from infra.m2m_events import ISSUED, monitor_m2m, token_event_pattern
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
 from invoicing.application.dispatch.dispatch_settings import SEND_LEASE
@@ -113,7 +113,7 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
     stage2.has_resource_properties(
         "AWS::Events::Rule",
         {
-            "State": CLOUDTRAIL_STATE,
+            "State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS",
             "EventPattern": {
                 "source": ["aws.cognito-idp"],
                 "detail": Match.object_like({"eventName": ["Token_POST"]}),
@@ -148,7 +148,9 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail()
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::CloudTrail::Trail", 0)
     template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
-    template.has_resource_properties("AWS::Events::Rule", {"State": CLOUDTRAIL_STATE})
+    template.has_resource_properties(
+        "AWS::Events::Rule", {"State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"}
+    )
     template.resource_count_is("AWS::CloudWatch::Alarm", 2)
     alarms = [
         entry["Properties"] for entry in template.find_resources("AWS::CloudWatch::Alarm").values()
@@ -342,6 +344,54 @@ def test_every_alarm_notifies_the_operations_topic(stage2: Template) -> None:
         {
             "Protocol": "email",
             "TopicArn": {"Ref": topic},
+        },
+    )
+
+
+@pytest.mark.arch("§11")
+def test_operations_topic_allows_cloudwatch_to_publish_encrypted(
+    stage2: Template,
+    dev_foundation: Template,
+) -> None:
+    (data_key,) = [
+        resource
+        for identifier, resource in dev_foundation.find_resources("AWS::KMS::Key").items()
+        if identifier.startswith("DataKey")
+    ]
+    statements = data_key["Properties"]["KeyPolicy"]["Statement"]
+    assert any(
+        statement["Effect"] == "Allow"
+        and "cloudwatch.amazonaws.com" in statement.get("Principal", {}).get("Service", [])
+        and {"kms:Decrypt", "kms:GenerateDataKey*"} <= set(_actions(statement))
+        and statement["Condition"]["StringEquals"]["kms:EncryptionContext:aws:sns:topicArn"][
+            "Fn::Join"
+        ][1][-1].endswith(":invoicing-dev-alarms")
+        for statement in statements
+    )
+
+    topic = stage2.get_resource_id(
+        "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-dev-alarms"}}
+    )
+    stage2.has_resource_properties(
+        "AWS::SNS::TopicPolicy",
+        {
+            "Topics": [{"Ref": topic}],
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        Match.object_like(
+                            {
+                                "Effect": "Allow",
+                                "Principal": {"Service": "cloudwatch.amazonaws.com"},
+                                "Action": "sns:Publish",
+                                "Condition": {
+                                    "StringEquals": {"aws:SourceAccount": Match.any_value()}
+                                },
+                            }
+                        )
+                    ]
+                )
+            },
         },
     )
 
