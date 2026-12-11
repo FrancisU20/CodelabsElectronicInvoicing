@@ -57,14 +57,15 @@ class M2mHandler:
 
     def handle(self, event: JsonValue) -> HttpResponse:
         try:
-            request, route = _request(event)
+            try:
+                request, route = _request(event)
+            except ValueError:
+                raise AccessError(AccessErrorCode.INVALID_REQUEST) from None
             token = TokenClaims.read(_claims(event))
             token.require_scope(route.scope)
             return self._authorized(token, route, request)
         except AccessError as error:
             return json_response(STATUS[error.code], {"code": error.code}, NO_STORE)
-        except ValueError:
-            return json_response(400, {"code": AccessErrorCode.INVALID_REQUEST}, NO_STORE)
 
     def _authorized(
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest

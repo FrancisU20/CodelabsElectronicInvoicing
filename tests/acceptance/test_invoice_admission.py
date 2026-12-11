@@ -118,6 +118,7 @@ def test_post_recovers_same_document_after_interruption(point: FaultPoint) -> No
     assert len(state.query_strong(FEED_EVENTS, limit=10).items) == 1
     header = state.get_strong(StateKey(f"DOC#{identifier}", "HEADER"))
     assert header is not None and header.attributes["activationGeneration"] == 7
+    assert header.attributes["clientId"] == SCOPE.client_id
     confirmed_anchor = objects.get(anchor.reference.key, version_id=anchor.reference.version_id)
     assert confirmed_anchor is not None and confirmed_anchor.tags["confirmed"] == "true"
     assert confirmed_anchor.content == anchor.content

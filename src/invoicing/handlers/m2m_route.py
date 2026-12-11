@@ -63,6 +63,6 @@ class M2mRoute:
 
 def _identifier(segment: str) -> str:
     identifier = unquote(segment, errors="strict")
-    if not identifier or any(character in identifier for character in "/#?"):
+    if not identifier.strip() or any(character in identifier for character in "/#?"):
         raise ValueError("Invalid path identifier")
     return identifier

@@ -13,6 +13,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.handlers.m2m_handler import M2mHandler
 from invoicing.ports.objects.object_ref import ObjectRef
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -174,7 +175,7 @@ def test_blocking_denies_new_download_despite_warm_api_cache(
     assert old.status_code == 200 and old.headers["Cache-Control"] == "no-store"
     assert rig.signer.calls == [(rig.reference, 297)]
     assert any(record.message == "download_url_issued" for record in caplog.records)
-    assert "sensitive-signed-url" not in caplog.text
+    assert all("sensitive-signed-url" not in str(record.__dict__) for record in caplog.records)
 
     rig.clock.advance(timedelta(seconds=7))
     assert rig.handler.handle(rig.event("GET", FEED)).status_code == 200
@@ -213,6 +214,28 @@ def test_document_routes_hide_cross_issuer_existence(method: str, suffix: str) -
 
 
 @pytest.mark.arch("§9 P-07")
+@pytest.mark.parametrize(
+    ("method", "suffix"),
+    [
+        ("GET", ""),
+        ("POST", "/download-urls"),
+        ("POST", "/corrections"),
+        ("POST", "/deliveries"),
+        ("POST", "/cancellation-requests"),
+    ],
+)
+def test_document_routes_hide_cross_environment_existence(method: str, suffix: str) -> None:
+    rig = SecurityRig()
+    rig.header(SCOPE.issuer_id, fiscalEnvironment=FiscalEnvironment.PRODUCTION)
+    cross = rig.handler.handle(rig.event(method, DOC + suffix))
+    absent = rig.handler.handle(rig.event(method, "/v1/documents/missing" + suffix))
+    assert cross == absent
+    assert cross.status_code == 404
+    assert rig.signer.calls == []
+    rig.invoice.handle.assert_not_called()
+
+
+@pytest.mark.arch("§9 P-07")
 @pytest.mark.parametrize("route", ["changes", "snapshot"])
 def test_feed_routes_deny_other_issuer(route: str) -> None:
     rig = SecurityRig()
@@ -229,6 +252,13 @@ def test_feed_routes_deny_other_issuer(route: str) -> None:
         ({"client_id": ""}, {}, 401, "INVALID_TOKEN"),
         ({"scope": READ_SCOPE}, {}, 403, "INSUFFICIENT_SCOPE"),
         ({}, {"disabledAt": 0}, 403, "CLIENT_DISABLED"),
+        ({}, None, 403, "CLIENT_DISABLED"),
+        (
+            {"iat": str(int(START.timestamp()) - 14400), "exp": str(int(START.timestamp()))},
+            {},
+            401,
+            "INVALID_TOKEN",
+        ),
         ({}, {"tokensValidAfter": int(START.timestamp()) + 1}, 401, "INVALID_TOKEN"),
         ({"exp": str(int(START.timestamp()) + 14401)}, {}, 401, "INVALID_TOKEN"),
         (
@@ -240,10 +270,14 @@ def test_feed_routes_deny_other_issuer(route: str) -> None:
     ],
 )
 def test_token_validation_contract(
-    claims: dict[str, JsonValue], profile: dict[str, StateValue], status: int, code: str | None
+    claims: dict[str, JsonValue],
+    profile: dict[str, StateValue] | None,
+    status: int,
+    code: str | None,
 ) -> None:
     rig = SecurityRig()
-    rig.store.transact((StatePut(StateItem(PROFILE, profile)),))
+    operation = StateDelete(PROFILE) if profile is None else StatePut(StateItem(PROFILE, profile))
+    rig.store.transact((operation,))
     answer = rig.handler.handle(rig.event("GET", FEED, **claims))
     assert answer.status_code == status
     if code is not None:
@@ -404,3 +438,44 @@ def test_gateway_claims_are_required_even_when_headers_supply_a_client() -> None
     request["headers"] = {"client_id": SCOPE.client_id, "scope": FEED_SCOPE, "token_use": "access"}
     assert rig.handler.handle(request).status_code == 401
     rig.feed.handle.assert_not_called()
+
+
+@pytest.mark.arch("§9")
+def test_internal_value_error_is_not_reported_as_bad_request() -> None:
+    rig = SecurityRig()
+    rig.feed.handle.side_effect = ValueError("fixture")
+
+    with pytest.raises(ValueError, match="fixture"):
+        rig.handler.handle(rig.event("GET", FEED))
+
+
+@pytest.mark.arch("§9")
+def test_encoded_blank_issuer_is_reported_as_bad_request() -> None:
+    rig = SecurityRig()
+    answer = rig.handler.handle(rig.event("GET", "/v1/issuers/%20/changes"))
+    assert (answer.status_code, json.loads(answer.body)) == (400, {"code": "INVALID_REQUEST"})
+
+
+@pytest.mark.arch("§9")
+def test_download_signer_failure_emits_metric_and_safe_structured_log(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig = SecurityRig()
+
+    def fail_sign(reference: ObjectRef, expires_in: int) -> str:
+        raise OSError("fixture-private-key-or-url")
+
+    monkeypatch.setattr(rig.signer, "sign", fail_sign)
+    answer = rig.handler.handle(rig.event("POST", DOWNLOAD))
+    assert (answer.status_code, json.loads(answer.body)) == (
+        503,
+        {"code": "AUTHORIZATION_UNAVAILABLE"},
+    )
+    assert rig.observer.metrics == ["DownloadUrlUnavailable"]
+    (record,) = [
+        record for record in caplog.records if record.message == "download_url_unavailable"
+    ]
+    assert record.__dict__["error_type"] == "OSError"
+    assert "fixture-private-key-or-url" not in str(record.__dict__)
+    assert rig.reference.key not in str(record.__dict__)

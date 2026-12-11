@@ -42,6 +42,7 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_receiver import SriReceiver
+from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
@@ -672,4 +673,42 @@ def test_revocation_does_not_strand_an_already_written_claim(rig: SeriesTestRig)
     assert rig.objects.get(SERIES.claim(1042)) == claim
     assert (
         rig.attributes(document_header_key(document))["fiscalStatus"] == FiscalStatus.NUMBER_CLAIMED
+    )
+
+
+@pytest.mark.arch("§9 P-10")
+def test_client_without_profile_blocks_without_claiming(rig: SeriesTestRig) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    rig.state.transact((StateDelete(profile),))
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert rig.claims.read(SERIES.claim(1042)) is None
+
+
+@pytest.mark.arch("§9 P-10")
+def test_client_check_failure_retries_with_its_own_metric(
+    rig: SeriesTestRig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rig.initializer.execute(SERIES, CUT)
+    document = rig.admit(1042)
+    profile = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
+    read = rig.state.get_strong
+
+    def unavailable(key: StateKey) -> StateItem | None:
+        if key == profile:
+            raise OSError("fixture")
+        return read(key)
+
+    monkeypatch.setattr(rig.state, "get_strong", unavailable)
+
+    assert rig.start(document) == OutboxEffectOutcome.RETRY
+    assert rig.claims.read(SERIES.claim(1042)) is None
+    assert "ClientCheckUnavailable" in rig.observer.metrics
+    assert "DispatchBlockedByClient" not in rig.observer.metrics
+    (intent,) = rig.intents(document)
+    assert rig.attributes(intent)["dueAt"] == int(
+        (START + timedelta(seconds=60)).timestamp() * 1000
     )

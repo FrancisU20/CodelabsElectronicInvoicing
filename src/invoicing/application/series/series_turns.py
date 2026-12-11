@@ -7,6 +7,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.security.access_error import AccessError
+from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.series.series_claims import CLAIMED, VOIDED, SeriesClaims
 from invoicing.application.series.series_counter import SeriesCounter
@@ -36,6 +37,7 @@ SERIES_NOT_INITIALIZED_METRIC = "SeriesNotInitialized"
 SERIES_GAP_STILL_OPEN_METRIC = "SeriesGapStillOpen"
 CLIENT_BLOCK_RETRY = timedelta(seconds=60)
 CLIENT_BLOCKED_METRIC = "DispatchBlockedByClient"
+CLIENT_CHECK_UNAVAILABLE_METRIC = "ClientCheckUnavailable"
 MISSING_CLIENT_BINDING_METRIC = "MissingClientBinding"
 TURN_CANDIDATES = frozenset(
     {FiscalStatus.ACCEPTED, FiscalStatus.ORDER_HOLD, FiscalStatus.GAP_DECISION_REQUIRED}
@@ -73,7 +75,6 @@ class SeriesTurns:
         if document.status not in TURN_CANDIDATES:
             return OutboxEffect()
         if not self._can_start(document):
-            self._observer.increment(CLIENT_BLOCKED_METRIC)
             return OutboxEffect(retry_at=epoch_ms(now + CLIENT_BLOCK_RETRY))
         return self._prepare_turn(document, now, retry_at)
 
@@ -103,16 +104,22 @@ class SeriesTurns:
         client = document.client_id
         if client is None:
             self._observer.increment(MISSING_CLIENT_BINDING_METRIC)
+            self._observer.increment(CLIENT_BLOCKED_METRIC)
             return False
         try:
             self._clients.profile(client)
-        except AccessError:
+        except AccessError as error:
             claim = self._claims.read(document.series.claim(document.sequential))
-            return (
+            can_resume = (
                 claim is not None
                 and claim.get("outcome") == CLAIMED
                 and claim.get("documentId") == document.progress.identifier
             )
+            if error.code is AccessErrorCode.AUTHORIZATION_UNAVAILABLE:
+                self._observer.increment(CLIENT_CHECK_UNAVAILABLE_METRIC)
+            elif not can_resume:
+                self._observer.increment(CLIENT_BLOCKED_METRIC)
+            return can_resume
         return True
 
     def _current_number_busy(self, document: SeriesDocument, now: datetime) -> OutboxEffect:

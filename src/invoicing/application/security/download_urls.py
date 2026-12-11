@@ -1,3 +1,4 @@
+import logging
 from datetime import datetime
 from math import floor
 
@@ -18,7 +19,9 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
 
+LOGGER = logging.getLogger(__name__)
 DOWNLOAD_SECONDS = 300
+DOWNLOAD_UNAVAILABLE_METRIC = "DownloadUrlUnavailable"
 RIDE_DIGEST_MISMATCH_METRIC = "RideDownloadDigestMismatch"
 SIGNED_RIDE_STATES = frozenset(
     {
@@ -57,7 +60,9 @@ class DownloadUrls:
             return self._signer.sign(reference, expires)
         except AccessError:
             raise
-        except Exception:
+        except Exception as error:
+            self._observer.increment(DOWNLOAD_UNAVAILABLE_METRIC)
+            LOGGER.warning("download_url_unavailable", extra={"error_type": type(error).__name__})
             raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE) from None
 
     def _reference(self, header: StateItem, variant: DownloadVariant) -> ObjectRef:
