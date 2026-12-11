@@ -119,3 +119,40 @@ def test_ambiguous_soap_receipt_is_uncertain(states: str, sibling: str) -> None:
     )
 
     assert receiver.receive(ENVIRONMENT, b"<factura/>").status == ReceptionStatus.UNCERTAIN
+
+
+@pytest.mark.arch("§5.1")
+def test_receiver_opens_an_isolated_connection_per_call() -> None:
+    seen: dict[str, object] = {}
+
+    def create(**options: object) -> httpx.Client:
+        seen.update(options)
+        return httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+
+    SoapReceiver(ENVIRONMENT, ENDPOINT, client=create).receive(ENVIRONMENT, b"<factura/>")
+
+    limits = seen["limits"]
+    assert isinstance(limits, httpx.Limits) and limits.max_keepalive_connections == 0
+    assert seen["trust_env"] is False
+
+
+@pytest.mark.arch("§7.3")
+def test_received_receipt_with_messages_is_uncertain() -> None:
+    content = b"""
+        <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+                      xmlns:rec="http://ec.gob.sri.ws.recepcion">
+          <soap:Body><rec:validarComprobanteResponse><RespuestaRecepcionComprobante>
+            <estado>RECIBIDA</estado><comprobantes><comprobante><mensajes><mensaje>
+              <identificador>43</identificador></mensaje></mensajes></comprobante></comprobantes>
+          </RespuestaRecepcionComprobante></rec:validarComprobanteResponse></soap:Body>
+        </soap:Envelope>
+    """
+    receiver = SoapReceiver(
+        ENVIRONMENT,
+        ENDPOINT,
+        client=lambda **options: httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, content=content))
+        ),
+    )
+
+    assert receiver.receive(ENVIRONMENT, b"<factura/>").status == ReceptionStatus.UNCERTAIN
