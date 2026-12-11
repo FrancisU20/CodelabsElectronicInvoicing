@@ -43,6 +43,8 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 | **T2.8** Entrega y correo | RIDE PDF, `delivered/`, diario `deliveries/`, `GuardedEmailSender`, SES, circuit breaker, `email-events-ingress` con barrera, generaciones de ingreso | P-12 (a)(c)(d); P-13 | §10 |
 | **T2.9** Seguridad M2M | Cognito, bloqueo de cliente (`T0`), URLs de descarga sin caché, matriz de aislamiento | P-10; P-07 completa | §9 |
 | **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK. El timeout de la función de despacho debe ser menor que `SEND_LEASE` (90 s). Una aserción CDK compara el timeout sintetizado con la constante de `dispatch_settings.py`. Integración en `dev` (Francisco) | §3, §5.1, §8, §11 |
+| **T2.11** Capacidad y reputación de correo | Conciliación diaria del saldo del plan gratuito de Brevo con las reservas abiertas, capacidad en bandas por emisor, suspensión por reputación sin conmutación y alarmas operativas | P-13 (saldo); §10.1 (suspensión por emisor); aserciones CDK de programación, alarmas e IAM | §6.2, §9, §10.1, §10.2, §11, §13 |
+| **T2.12** Cierre de la etapa 2 | Pruebas de aceptación ejecutables con `pytest -m integration` contra `dev`, con evidencia sanitizada | P-01, P-02 (a)(b)(c), P-03, P-04, P-10, P-11 y P-12 (a)(c)(d) | §16, §17 |
 
 ### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
 

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
@@ -18,7 +19,15 @@ from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
-from invoicing.handlers.m2m_route import DOCUMENT, DOWNLOAD, FEED, INVOICE, SERIES, M2mRoute
+from invoicing.handlers.m2m_route import (
+    DELIVERY_CAPACITY,
+    DOCUMENT,
+    DOWNLOAD,
+    FEED,
+    INVOICE,
+    SERIES,
+    M2mRoute,
+)
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -47,6 +56,7 @@ class M2mHandler:
         feed: FeedHandler,
         gaps: GapResolutionHandler,
         downloads: DownloadUrls,
+        capacity: DeliveryCapacity | None = None,
     ) -> None:
         self._access = access
         self._environment = environment
@@ -54,6 +64,7 @@ class M2mHandler:
         self._feed = feed
         self._gaps = gaps
         self._downloads = downloads
+        self._capacity = capacity
 
     def handle(self, event: JsonValue) -> HttpResponse:
         try:
@@ -77,7 +88,7 @@ class M2mHandler:
         if not self._access.permits(token.client_id, target, fresh=fresh):
             code = (
                 AccessErrorCode.ISSUER_NOT_PERMITTED
-                if route.is_issuer
+                if route.is_issuer and route.action != DELIVERY_CAPACITY
                 else AccessErrorCode.NOT_FOUND
             )
             raise AccessError(code)
@@ -111,6 +122,8 @@ class M2mHandler:
     def _dispatch(
         self, route: M2mRoute, client_id: str, target: AdmissionTarget, request: HttpRequest
     ) -> HttpResponse:
+        if route.action == DELIVERY_CAPACITY:
+            return self._delivery_capacity(target)
         if route.action in {INVOICE, DOCUMENT}:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
@@ -118,6 +131,12 @@ class M2mHandler:
         if route.scope == SERIES:
             return self._gaps.handle(self._scope(client_id, target), request)
         raise AccessError(AccessErrorCode.NOT_FOUND)
+
+    def _delivery_capacity(self, target: AdmissionTarget) -> HttpResponse:
+        key = StateKey(f"ISSUER#{target.issuer_id}", f"PROFILE#{target.environment}")
+        if self._capacity is None or self._access.read_strong(key) is None:
+            raise AccessError(AccessErrorCode.NOT_FOUND)
+        return json_response(200, self._capacity.read(target.issuer_id), NO_STORE)
 
     def _scope(self, client_id: str, target: AdmissionTarget) -> AdmissionScope:
         key = StateKey(f"ISSUER#{target.issuer_id}", f"PROFILE#{target.environment}")

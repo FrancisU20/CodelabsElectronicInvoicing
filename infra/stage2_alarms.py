@@ -7,7 +7,10 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
 from constructs import Construct
 
+from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
+from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.composition.metrics import METRIC_NAMESPACE
+from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
 STATE_ALARMS = (
     "AdmissionPendingOverdue",
@@ -22,6 +25,8 @@ STATE_ALARMS = (
     "UNCERTAIN",
     "DEFERRED_QUOTA",
     "FeedWriteConflict",
+    ISSUER_EMAIL_SUSPENDED,
+    BrevoBalanceUnavailable.INVALID,
 )
 
 
@@ -30,6 +35,8 @@ def create_alarms(
     deployment: str,
     functions: Mapping[str, lambda_.Function],
     alarm_topic: sns.ITopic,
+    *,
+    brevo_capacity: int,
 ) -> None:
     alarms = (
         *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
@@ -38,6 +45,7 @@ def create_alarms(
             scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
         ),
         *_function_alarms(scope, functions),
+        *((_brevo_freshness(scope, deployment),) if brevo_capacity > 0 else ()),
         *(_ses_reputation(scope) if deployment != "certification" else ()),
     )
     action = actions.SnsAction(alarm_topic)
@@ -137,4 +145,17 @@ def _ses_reputation(scope: Construct) -> tuple[cw.Alarm, ...]:
             ("Complaint", "Warning", 0.0008),
             ("Complaint", "Critical", 0.004),
         )
+    )
+
+
+def _brevo_freshness(scope: Construct, deployment: str) -> cw.Alarm:
+    return cw.Alarm(
+        scope,
+        "BrevoReconciliationOverdue",
+        metric=_metric(deployment, BREVO_RECONCILE_SUCCEEDED).with_(period=Duration.hours(1)),
+        threshold=1,
+        evaluation_periods=3,
+        datapoints_to_alarm=3,
+        comparison_operator=cw.ComparisonOperator.LESS_THAN_THRESHOLD,
+        treat_missing_data=cw.TreatMissingData.BREACHING,
     )

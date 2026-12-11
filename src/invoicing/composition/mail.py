@@ -17,6 +17,7 @@ from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
+from invoicing.application.delivery.mail_reputation import MailReputation
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -62,11 +63,18 @@ def _delivery() -> tuple[Runtime, DeliveryWorker]:
         allowlist={},
         environment=runtime.environment,
         clock=runtime.clock,
+        faults=runtime.faults,
     )
     journal = DeliveryJournal(objects, cipher)
     attempts = DeliveryAttemptIndex(runtime.store, cipher, runtime.observer)
     deliver = DeliverNotice(
-        journal, guard, runtime.clock, runtime.observer, store=runtime.store, attempts=attempts
+        journal,
+        guard,
+        runtime.clock,
+        runtime.observer,
+        store=runtime.store,
+        attempts=attempts,
+        reputation=_reputation(runtime),
     )
     source = DeliverySource(runtime.store, objects, AdmissionJournal(objects), InvoiceRide())
     return runtime, DeliveryWorker(outbox(runtime), source, journal, deliver, runtime.clock)
@@ -98,6 +106,7 @@ def _events() -> EmailEventHandler:
         SuppressionStore(runtime.store, cipher),
         runtime.faults,
         clock=runtime.clock,
+        reputation=_reputation(runtime),
     )
     return EmailEventHandler(
         ingress,
@@ -106,6 +115,16 @@ def _events() -> EmailEventHandler:
         ses_topic=runtime.settings["SES_TOPIC_ARN"],
         brevo_secret=runtime.secret("BREVO_WEBHOOK_KEY"),
         dev=runtime.dev,
+    )
+
+
+def _reputation(runtime: Runtime) -> MailReputation:
+    return MailReputation(
+        runtime.store,
+        runtime.environment,
+        runtime.clock,
+        runtime.observer.increment,
+        runtime.faults,
     )
 
 

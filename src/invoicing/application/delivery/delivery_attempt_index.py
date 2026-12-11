@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from hmac import compare_digest
 
 from invoicing.application.delivery.delivery_journal import delivery_key
@@ -8,6 +9,7 @@ from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.delivery.simulated_recipient import simulated_recipient
 from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.application.document_effects import ABSENT
+from invoicing.application.due_index import epoch_ms
 from invoicing.domain.states.delivery_status import ORDINARY_TRANSITIONS, DeliveryStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -31,7 +33,9 @@ class DeliveryAttemptIndex:
         self._cipher = cipher
         self._observer = observer
 
-    def register(self, notice: DeliveryNotice, provider: EmailProvider) -> None:
+    def register(
+        self, notice: DeliveryNotice, provider: EmailProvider, *, started: datetime | None = None
+    ) -> None:
         if notice.recipient is None:
             raise ValueError("An email attempt requires a recipient")
         key = _attempt(notice.progress.target.environment, notice.attempt_id)
@@ -49,6 +53,7 @@ class DeliveryAttemptIndex:
                 "provider": provider,
                 "deliveryPartition": ledger.partition_key,
                 "deliverySort": ledger.sort_key,
+                **({"startedAt": epoch_ms(started)} if started is not None else {}),
             },
         )
         try:
@@ -75,6 +80,11 @@ class DeliveryAttemptIndex:
         ):
             raise ValueError("Event is outside its email attempt scope")
         return issuer
+
+    def started_at(self, environment: FiscalEnvironment, attempt_id: str) -> datetime | None:
+        row = self._read(environment, attempt_id)
+        started = row.attributes.get("startedAt")
+        return datetime.fromtimestamp(started / 1_000, UTC) if type(started) is int else None
 
     def apply(self, event: EmailEvent) -> None:
         row = self._read(event.environment, event.attempt_id)

@@ -584,8 +584,14 @@ Interfaz `EmailSender` con `SesEmailSender`, `BrevoEmailSender` y `SimulatedEmai
 2. **Proveedor de los envíos nuevos:** circuit breaker por causa. Desvía a Brevo solo los envíos nuevos y sanos ante fallo técnico, cuota de SES agotada o `FORCE_BREVO`.
 3. **Ámbitos de suspensión** (cerrado en la v3.1):
    - **dirección:** rebote permanente o queja;
-   - **emisor:** tasa en ventana ≥ 200 envíos, rebotes > 2 % o quejas > 0,05 % `[MED]`; sin conmutación;
+   - **emisor:** al menos 200 envíos aceptados en 30 días UTC, con rebotes permanentes > 2 % o quejas > 0,05 % `[MED]`. La suspensión se limita al ambiente y bloquea todos los proveedores, incluido el simulador, sin conmutación;
    - **cuenta:** reputación (sin conmutación de los emisores implicados) o fallo técnico (con conmutación).
+
+La ventana agrupa los intentos por el día UTC de su `startedAt`. Para filas antiguas sin ese atributo se fija el día del primer evento contado. `REPUTATION_ATTEMPT#<env>#<attemptId>/STATE` conserva la cohorte, la época y los indicadores de aceptación, rebote permanente y queja. Una transacción condicionada por los indicadores incrementa `REPUTATION#<env>#<issuerId>/E#<epoch>#DAY#<cohort>`. `SENT` y los eventos vinculados `DELIVERED`, `DEFERRED`, `BOUNCED` y `COMPLAINED` prueban aceptación. Solo `BOUNCED` cuenta como rebote. Cada indicador se cuenta una vez por intento y los eventos tardíos quedan en su cohorte original. Se verifica el vínculo con el proveedor y el HMAC del destinatario antes de atribuir el evento. El conteo del ingress ocurre después de la persistencia en S3 y la aplicación al intento. El replay del modo `S3_ONLY` queda para el orquestador de restauración de la etapa 5.
+
+Tras un rebote permanente o una queja se evalúa la ventana de la época vigente. Al superar el umbral se crea condicionalmente `EMAIL_SUSPENSION#<issuerId>/STATE` y se emite `IssuerEmailSuspended` por ambiente. La entrega queda en `DEFERRED_QUOTA` con `deferReason=ISSUER_SUSPENDED` solo en la fila de entrega. El feed conserva `DELIVERY_DEFERRED`. El bloqueo se lee con consistencia fuerte al seleccionar proveedor y justo antes de enviar. Si se detecta después de registrar un intento local, se deja evidencia inmutable de que el proveedor no fue llamado. La entrega puede abrir un intento nuevo sin duplicar la posición en la cola. Cada entrega suspendida reintenta en una hora y recupera su turno original al reactivarse.
+
+Operaciones reactiva el emisor mediante una invocación directa de Lambda con `issuerId` y un motivo operativo sin datos personales. Una transacción borra la suspensión de la época leída, guarda `RESET` con la época siguiente y `since`, y escribe la auditoría. Los intentos previos a `since` quedan fuera de los contadores de la época nueva. La suspensión y la reactivación no cambian la admisión fiscal.
 
 ### 10.2 Dimensionamiento de Brevo y cuota (H-12)
 
@@ -599,12 +605,14 @@ Interfaz `EmailSender` con `SesEmailSender`, `BrevoEmailSender` y `SimulatedEmai
 
 **Cuando se agota el saldo:**
 - **La admisión fiscal nunca se limita por la cuota de correo.** La transmisión al SRI no depende del correo.
-- Saldo `CREDITS#BREVO` actualizado con cada envío y conciliado a diario con el proveedor. Alarmas al 50 %, 20 % y 5 %.
+- Saldo `CREDITS#BREVO/BALANCE` actualizado con cada reserva y conciliado cada hora. Alarmas al 50 %, 20 % y 5 %.
 - Con saldo cero, o sin proveedor disponible:
   - las entregas pasan a `DEFERRED_QUOTA`;
   - el feed emite `DELIVERY_DEFERRED`, para que el ERP imprima o entregue el RIDE si el receptor lo necesita;
   - al recargar, se envían en orden de antigüedad.
-- **Volumen de correo que admite el plan activo:** `saldo ÷ (destinatarios × avisos)` documentos. La API lo expone en `GET /v1/issuers/{issuerId}/delivery-capacity` para que el emisor planifique los cierres.
+- **Conciliación:** el plan gratuito de Brevo de cada ambiente se usa exclusivamente para este servicio. Solo el conciliador lee la clave en SSM SecureString. Su regla horaria se habilita solo en `dev`. La reserva incrementa `version` en la misma transacción que decrementa `remaining` y escribe el marcador idempotente y el índice temporal `CREDIT_RESERVATIONS#BREVO/AT#<reservedAt>#<attemptId>`. Ambos ítems expiran a los dos días. El TTL solo limpia ítems.
+- El conciliador lee la versión y consulta `GET /v3/account`. De `plan[]` obtiene la parte entera inferior de la suma de créditos de correo `sendLimit` con tipo `free`, `subscription` o `payAsYouGo`. La previsión operativa usa el plan gratuito. Con lectura fuerte del índice resta las reservas de los últimos 15 min `[MED]` a ese saldo y aplica un mínimo de cero. Guarda `remaining`, `providerCredits`, `reconciledAt` y la siguiente versión con condición sobre la versión leída. Un conflicto se descarta y la próxima ejecución programada vuelve a consultar. Una clave ausente o respuesta no válida deja el libro intacto y emite su métrica.
+- **Capacidad en banda:** `GET /v1/issuers/{issuerId}/delivery-capacity` exige `invoicing/documents.read` y el permiso del emisor. Un emisor sin permiso recibe el mismo 404 que uno inexistente. La respuesta contiene exactamente `capacity`, `basis=BREVO_CREDITS` y `reconciledAt` (ISO-8601 UTC o `null`). La precedencia es `SUSPENDED` si hay suspensión, `UNKNOWN` si la capacidad configurada es cero, falta una conciliación exitosa o tiene más de 26 h, `EXHAUSTED` si el saldo dividido entre destinatarios y avisos no alcanza un documento, `LOW` por debajo del 20 % de `brevoCreditCapacity`, y `SUFFICIENT` en los demás casos. Los factores configurables empiezan en un destinatario y dos avisos. El saldo compartido y el porcentaje no se exponen. La banda informativa no cambia la elegibilidad de envío, que sigue usando `remaining`.
 
 ### 10.3 Matriz única de entrega por caso (H-10)
 
@@ -705,7 +713,8 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
   - certificados no coincidentes;
   - `UNCERTAIN`;
   - `DEFERRED_QUOTA`;
-  - saldo de Brevo;
+  - saldo de Brevo, `BrevoReconcileInvalid` ≥ 1 e `IssuerEmailSuspended` ≥ 1, con acción al tema de operaciones y sin dimensión por emisor;
+  - antigüedad de la conciliación si `brevoCreditCapacity > 0`. El tema de operaciones recibe la alarma cuando `BrevoReconcileSucceeded` suma menos de 1 durante tres periodos de una hora, con datos faltantes en incumplimiento. Las 26 h aplican a la banda de la API;
   - control de correo distinto de `OPEN` > 30 min;
   - conflictos del feed.
 - p50/p95/p99 de admisión, despacho, autorización y entrega.

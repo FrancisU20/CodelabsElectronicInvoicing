@@ -28,6 +28,8 @@ WORKERS = (
     WorkerSpec("authorization-poller", "soap.authorization_handler", 45, 4),
     WorkerSpec("delivery-worker", "mail.delivery_handler", 45, 2),
     WorkerSpec("email-events-ingress", "mail.events_handler", 28),
+    WorkerSpec("brevo-reconciler", "brevo_reconcile.handler", 10),
+    WorkerSpec("reactivate-issuer-mail", "reactivate_issuer_mail.handler", 10),
     WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, 4),
     WorkerSpec("admission-activator", "admission.handler", 25),
 )

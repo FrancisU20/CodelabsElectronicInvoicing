@@ -1,13 +1,18 @@
+from dataclasses import replace
 from json import dumps
+from pathlib import Path
 
 import pytest
 from aws_cdk import App, Stack
 from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
+from infra.app import create_app
 from infra.m2m_events import ISSUED, monitor_m2m, token_event_pattern
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
+from infra.settings import Targets
+from infra.stage2_settings import Stage2Settings
 from invoicing.application.dispatch.dispatch_settings import SEND_LEASE
 from invoicing.domain.hashing.canonical_json import JsonValue
 
@@ -316,6 +321,13 @@ def test_certification_and_production_workloads_are_disabled(
         if identifier.startswith("ReconcileDue")
     ]
     assert reconcile_due["State"] == ("ENABLED" if enabled else "DISABLED")
+    template.has_resource_properties(
+        "AWS::Events::Rule",
+        {
+            "ScheduleExpression": "rate(1 hour)",
+            "State": "ENABLED" if enabled else "DISABLED",
+        },
+    )
 
 
 @pytest.mark.arch("§11")
@@ -461,3 +473,83 @@ def _actions(statement: dict[str, JsonValue]) -> tuple[str, ...]:
         return (action,)
     assert isinstance(action, list)
     return tuple(entry for entry in action if isinstance(entry, str))
+
+
+@pytest.mark.arch("§9 §10.2")
+def test_only_brevo_reconciler_can_read_brevo_api_key(stage2: Template) -> None:
+    role = stage2.get_resource_id(
+        "AWS::IAM::Role",
+        {
+            "Properties": {"RoleName": "invoicing-dev-brevo-reconciler"},
+        },
+    )
+    policies = stage2.find_resources("AWS::IAM::Policy")
+    matching = [
+        record["Properties"]
+        for record in policies.values()
+        if "/email/brevo-api-key" in dumps(record)
+    ]
+    assert len(matching) == 1 and matching[0]["Roles"] == [{"Ref": role}]
+    statements = matching[0]["PolicyDocument"]["Statement"]
+    actions = {
+        action
+        for statement in statements
+        for action in (
+            [statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"]
+        )
+    }
+    assert actions >= {"ssm:GetParameter", "kms:Decrypt", "dynamodb:UpdateItem"}
+    dynamo = [statement for statement in statements if "dynamodb:" in dumps(statement["Action"])]
+    assert {
+        tuple(
+            statement["Condition"]["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
+        ): frozenset(
+            [statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"]
+        )
+        for statement in dynamo
+    } == {
+        ("CREDITS#BREVO",): frozenset({"dynamodb:GetItem", "dynamodb:UpdateItem"}),
+        ("CREDIT_RESERVATIONS#BREVO",): frozenset({"dynamodb:Query"}),
+    }
+    decrypt = next(statement for statement in statements if statement["Action"] == "kms:Decrypt")
+    assert "ssm.us-east-1." in dumps(decrypt["Condition"]["StringEquals"]["kms:ViaService"])
+    stage2.has_resource_properties(
+        "AWS::Lambda::EventInvokeConfig",
+        {
+            "FunctionName": _function_ref(stage2, "brevo-reconciler"),
+            "MaximumRetryAttempts": 0,
+        },
+    )
+
+
+@pytest.mark.arch("§11")
+def test_brevo_reconciliation_alarm_requires_capacity(
+    stage2: Template, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    predicate = {"Properties": {"MetricName": "BrevoReconcileSucceeded"}}
+    assert not stage2.find_resources("AWS::CloudWatch::Alarm", predicate)
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    configured = replace(
+        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
+    )
+    template = _template(create_app(configured), "DevStage", "dev")
+    topic = template.get_resource_id(
+        "AWS::SNS::Topic",
+        {
+            "Properties": {"TopicName": "invoicing-dev-alarms"},
+        },
+    )
+    template.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "BrevoReconcileSucceeded",
+            "Threshold": 1,
+            "Period": 3600,
+            "Statistic": "Sum",
+            "EvaluationPeriods": 3,
+            "DatapointsToAlarm": 3,
+            "TreatMissingData": "breaching",
+            "ComparisonOperator": "LessThanThreshold",
+            "AlarmActions": [{"Ref": topic}],
+        },
+    )

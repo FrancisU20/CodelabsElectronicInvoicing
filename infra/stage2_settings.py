@@ -17,6 +17,8 @@ class Stage2Settings:
     token_alarm_threshold: int = 12
     brevo_credit_capacity: int = 0
     alarm_email: str | None = None
+    delivery_recipients_per_document: int = 1
+    delivery_notices_per_document: int = 2
 
     @classmethod
     def read(cls, value: object) -> Self:
@@ -51,6 +53,14 @@ class Stage2Settings:
             threshold,
             credits,
             email,
+            _positive(
+                value.get(
+                    "deliveryRecipientsPerDocument", defaults.delivery_recipients_per_document
+                )
+            ),
+            _positive(
+                value.get("deliveryNoticesPerDocument", defaults.delivery_notices_per_document)
+            ),
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:
@@ -76,3 +86,9 @@ def _audiences(value: object, default: tuple[str, ...]) -> tuple[str, ...]:
     if len(unique) != len(value):
         raise ValueError("Duplicate Cognito audiences")
     return unique
+
+
+def _positive(value: object) -> int:
+    if type(value) is not int or value < 1:
+        raise ValueError("Delivery factors must be positive integers")
+    return value

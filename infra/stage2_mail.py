@@ -1,6 +1,8 @@
 from collections.abc import Mapping
 
 from aws_cdk import Duration, Stack
+from aws_cdk import aws_events as events
+from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
@@ -9,6 +11,8 @@ from constructs import Construct
 
 from infra.foundation_stack import FoundationStack
 from infra.stage2_permissions import parameter
+from infra.stage2_target import Stage2Target
+from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 
 
 def wire_mail(
@@ -59,4 +63,26 @@ def _mail_role(function: lambda_.Function, foundation: FoundationStack, prefix: 
             resources=[foundation.storage_key.key_arn],
             conditions={"Null": {"kms:EncryptionContext:deliveryRequest": "false"}},
         )
+    )
+
+
+def wire_brevo_reconciliation(
+    scope: Construct, function: lambda_.Function, target: Stage2Target
+) -> None:
+    parameter(
+        function,
+        target.foundation,
+        API_KEY_SETTING,
+        f"/invoicing/{target.name}/email/brevo-api-key",
+        secret=True,
+    )
+    function.configure_async_invoke(retry_attempts=0, max_event_age=Duration.minutes(15))
+    events.Rule(
+        scope,
+        "ReconcileBrevoCredits",
+        enabled=target.name == "dev",
+        schedule=events.Schedule.rate(Duration.hours(1)),
+        targets=[
+            targets.LambdaFunction(function, retry_attempts=0, max_event_age=Duration.minutes(15))
+        ],
     )

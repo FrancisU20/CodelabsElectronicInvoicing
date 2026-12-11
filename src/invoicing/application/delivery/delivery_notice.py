@@ -14,6 +14,7 @@ class DeliveryNotice:
     authorized: bool
     retry_attempt_id: str | None = None
     confirmed_rejection: bool = False
+    resumed_attempt_id: str | None = None
 
     @property
     def possible_duplicate(self) -> bool:
@@ -21,6 +22,10 @@ class DeliveryNotice:
 
     @property
     def attempt_id(self) -> str:
+        return self.resumed_attempt_id or self.queued_attempt_id
+
+    @property
+    def queued_attempt_id(self) -> str:
         return self.retry_attempt_id or self.intent_id
 
     @property

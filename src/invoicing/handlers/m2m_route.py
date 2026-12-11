@@ -11,6 +11,7 @@ SERIES = "invoicing/series.manage"
 DOWNLOAD = "download-urls"
 INVOICE = "invoices"
 DOCUMENT = ""
+DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
 DOCUMENT_PATH = re.compile(r"/v1/documents/([^/]+)(?:/([^/]+))?")
 BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/items)?")
@@ -25,6 +26,7 @@ ISSUER_ROUTES = {
     ("POST", "batches"): WRITE,
     ("POST", "batch-uploads"): WRITE,
     ("GET", "changes"): FEED,
+    ("GET", DELIVERY_CAPACITY): READ,
     ("GET", "snapshot"): FEED,
 }
 DOCUMENT_ROUTES = {

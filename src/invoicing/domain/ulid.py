@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from hashlib import sha256
 
 ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 ULID_ENTROPY_BITS = 80
@@ -18,3 +19,9 @@ def encode_ulid(instant: datetime, entropy: int) -> str:
         raise ValueError("ULID time or entropy is outside its bit range")
     encoded = (milliseconds << ULID_ENTROPY_BITS) | entropy
     return "".join(ULID_ALPHABET[(encoded >> shift) & 31] for shift in range(125, -1, -5))
+
+
+def derive_ulid(instant: datetime, namespace: str) -> str:
+    digest = sha256(namespace.encode()).digest()
+    entropy = int.from_bytes(digest[: ULID_ENTROPY_BITS // 8])
+    return encode_ulid(instant, entropy)
