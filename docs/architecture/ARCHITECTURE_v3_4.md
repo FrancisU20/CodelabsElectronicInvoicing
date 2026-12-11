@@ -350,6 +350,10 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 - Los eventos solo se crean en la **activación** y en transiciones posteriores, nunca en `ADMISSION_PENDING`.
 - **Lectura:** `Query` con `ConsistentRead=true` y `SK BETWEEN SEQ#pad(cursor+1) AND SEQ#99999999999999999999`, paginando con `LastEvaluatedKey`. Nunca se salta un hueco.
 - **Cursor:** opaco y firmado con HMAC (ambiente, emisor, generación del feed y última secuencia **entregada**). Retención de 30 días; fuera de cobertura → `410 Gone` y resync. Tras un PITR, nueva generación del feed.
+- `HEAD` conserva `feedGeneration` y `oldestAvailableSeq` cuando cambia `lastSeq`. Los eventos nuevos fijan `expiresAt` a 30 días. La lectura comprueba el vencimiento aunque DynamoDB todavía no haya borrado el evento. Si un evento anterior carece de TTL, calcula su edad a partir del ULID de `eventId`. Si encuentra un hueco o un cursor de otra generación, responde `410 FEED_RESYNC_REQUIRED`.
+- Las transiciones de entrada o retorno a `ORDER_HOLD` se publican en el feed. Si adjudicar al predecesor devuelve otro documento a `ORDER_HOLD`, ambos cambios reciben secuencias consecutivas en una sola transacción.
+- **Snapshot:** en la misma transacción del evento se actualiza `FEED#<env>#<issuerId>/DOC#<documentId>` con la última secuencia, revisión y estado fiscal. Esta proyección se pagina con lectura fuerte y no expira con los eventos. La primera página captura el corte de `HEAD` antes de leer; todas las páginas conservan ese corte y devuelven su `feedCursor`. El ERP termina el snapshot y reanuda cambios desde ese cursor. Debe aplicar únicamente secuencias posteriores a la que ya tiene para cada documento, porque una página puede incluir un estado posterior al corte. Un `HEAD` histórico sin proyección completa devuelve `503 FEED_SNAPSHOT_NOT_READY`.
+- `changes` devuelve `events`, `cursor` y `hasMore`. `snapshot` devuelve `documents`, `feedCursor` y `nextPage`. Ambos aceptan `limit` de 1 a 100 y `cursor` en la consulta. `seq` se serializa como cadena decimal para conservar los 20 dígitos posibles.
 
 ### 6.2 Idempotencia, precedencia y códigos (H-05)
 
@@ -742,6 +746,8 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 Las cantidades `[MED]` son supuestos de uso que se sustituyen por consumo medido; las tarifas `[PUB]` son públicas de us-east-1. El turno de serie y las generaciones de ingreso de la v3.3 reutilizan escrituras ya contadas (actualizaciones de `COUNTER` dentro de transacciones existentes y el mismo PUT de supresión), así que su incremento es despreciable frente a estas partidas `[MED]`.
 
 T2.3 agrega un ítem `NUMBER#` por documento en la transacción de activación. Eso agrega lecturas fuertes de `HEADER` y `NUMBER#` en la activación, y una escritura transaccional por documento con número nuevo. Para un ítem de hasta 1 KB, son 2 WRU adicionales, aproximadamente USD 0,0125 por 10.000 documentos a la tarifa de la tabla. Cada resolución agrega un `GAPRES#`. Cada salto agrega también una escritura condicional de preparación y un PUT retentivo `claim/` en origen, con su réplica.
+
+T2.7 agrega la proyección `FEED#…/DOC#<documentId>` en la transacción de cada evento del feed: una escritura transaccional de hasta 1 KB (2 WRU) por evento. Con 6 a 7 eventos por documento en el camino feliz son 12 a 14 WRU, aproximadamente USD 0,075 a 0,09 por 10.000 documentos `[MED]`. La proyección no expira: unos 0,25 KB por documento, despreciable frente al almacenamiento de la tabla.
 
 **Variable `prod` v3.2:** 3,34332 + 1,8738 = **USD 5,21712 por cada 10.000** (2 avisos). Con 1 aviso: −1,12 (SES) − 0,30 (3 PUT menos en origen y réplica) = **USD 3,79712**.
 

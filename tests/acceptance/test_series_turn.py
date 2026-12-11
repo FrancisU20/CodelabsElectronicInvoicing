@@ -474,7 +474,15 @@ def test_successive_gaps_publish_distinct_missing_numbers(rig: SeriesTestRig) ->
     assert rig.process(wake) == OutboxEffectOutcome.RETRY
 
     events = rig.state.query_strong(FEED_EVENTS, limit=10).items
-    assert tuple(event.attributes["missingSequential"] for event in events[1:]) == (1042, 1043)
+    assert tuple(
+        (event.attributes["fiscalStatus"], event.attributes.get("missingSequential"))
+        for event in events
+    ) == (
+        (FiscalStatus.ACCEPTED, None),
+        (FiscalStatus.ORDER_HOLD, None),
+        (FiscalStatus.GAP_DECISION_REQUIRED, 1042),
+        (FiscalStatus.GAP_DECISION_REQUIRED, 1043),
+    )
     assert rig.attributes(SERIES.counter)["openGap"] == 1043
 
 

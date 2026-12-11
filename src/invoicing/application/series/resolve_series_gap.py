@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
-from invoicing.application.document_effects import enqueue_turn
+from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.series.gap_resolution import GapResolution
@@ -21,6 +21,7 @@ from invoicing.application.series.series_turns import GAP_FIELDS, ORDER_HOLD_MAX
 from invoicing.application.series.series_updates import hold_document
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.hashing.payload_hash import payload_hash
+from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
@@ -124,6 +125,13 @@ class ResolveSeriesGap:
                 epoch_ms(context.at + self._hold),
                 self._observer,
                 cause=TransitionCause.WAIT,
+            ),
+            *(
+                append_feed(
+                    self._store, context.waiting.progress, FiscalStatus.ORDER_HOLD, context.at
+                )
+                if context.waiting.status != FiscalStatus.ORDER_HOLD
+                else ()
             ),
         )
 
