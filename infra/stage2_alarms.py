@@ -2,7 +2,9 @@ from collections.abc import Mapping
 
 from aws_cdk import Duration
 from aws_cdk import aws_cloudwatch as cw
+from aws_cdk import aws_cloudwatch_actions as actions
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from invoicing.composition.metrics import METRIC_NAMESPACE
@@ -24,17 +26,54 @@ STATE_ALARMS = (
 
 
 def create_alarms(
-    scope: Construct, deployment: str, functions: Mapping[str, lambda_.Function]
+    scope: Construct,
+    deployment: str,
+    functions: Mapping[str, lambda_.Function],
+    alarm_topic: sns.ITopic,
 ) -> None:
-    tuple(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS)
-    tuple(
-        _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
-        for name, function in functions.items()
+    alarms = (
+        *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
+        *(_credits(scope, deployment, level) for level in (50, 20, 5)),
+        _alarm(
+            scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
+        ),
+        *_function_alarms(scope, functions),
+        *(_ses_reputation(scope) if deployment != "certification" else ()),
     )
-    _alarm(scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30)
-    tuple(map(lambda level: _credits(scope, deployment, level), (50, 20, 5)))
-    if deployment != "certification":
-        _ses_reputation(scope)
+    action = actions.SnsAction(alarm_topic)
+    tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))
+
+
+def _function_alarms(
+    scope: Construct, functions: Mapping[str, lambda_.Function]
+) -> tuple[cw.Alarm, ...]:
+    return (
+        *(
+            _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
+            for name, function in functions.items()
+            if name != "reconciler"
+        ),
+        _alarm(
+            scope,
+            "ReconcilerAsyncEventAge",
+            functions["reconciler"].metric(
+                "AsyncEventAge",
+                statistic="Maximum",
+                period=Duration.minutes(1),
+            ),
+            Duration.seconds(300).to_milliseconds(),
+            comparison=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        ),
+        *(
+            _alarm(
+                scope,
+                f"{name}Errors",
+                functions[name].metric_errors(statistic="Sum", period=Duration.minutes(5)),
+                1,
+            )
+            for name in ("api", "email-events-ingress")
+        ),
+    )
 
 
 def _metric(deployment: str, metric: str, *, statistic: str = "Sum") -> cw.Metric:
@@ -54,6 +93,7 @@ def _alarm(
     threshold: float,
     *,
     periods: int = 1,
+    comparison: cw.ComparisonOperator = cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
 ) -> cw.Alarm:
     return cw.Alarm(
         scope,
@@ -61,7 +101,7 @@ def _alarm(
         metric=metric,
         threshold=threshold,
         evaluation_periods=periods,
-        comparison_operator=cw.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        comparison_operator=comparison,
         treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
     )
 
@@ -78,8 +118,8 @@ def _credits(scope: Construct, deployment: str, level: int) -> cw.Alarm:
     )
 
 
-def _ses_reputation(scope: Construct) -> None:
-    tuple(
+def _ses_reputation(scope: Construct) -> tuple[cw.Alarm, ...]:
+    return tuple(
         _alarm(
             scope,
             f"Ses{label}{suffix}",

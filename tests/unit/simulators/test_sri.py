@@ -143,8 +143,10 @@ def test_register_returned_rejects_processing_code() -> None:
         _register(MemorySimulatorStore(), Scenario.RETURNED, code="70")
 
 
-@pytest.mark.parametrize("tamper", [None, "versionId", "sha256"])
-def test_simulator_authorization_returns_the_exact_received_comprobante(tamper: str | None) -> None:
+@pytest.mark.parametrize("tamper", [None, "versionId", "sha256", "content"])
+def test_simulator_authorization_returns_the_exact_received_comprobante(
+    tamper: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     store = MemorySimulatorStore()
     access = AccessKey(ACCESS_KEY)
     received = (
@@ -156,7 +158,9 @@ def test_simulator_authorization_returns_the_exact_received_comprobante(tamper: 
     assert b"RECIBIDA" in handle_soap(store, store, RECEPTION_PATH, _reception_request(received))[1]
     receipt = store.read(access.partition, access.receipt_key)
     assert receipt is not None and set(receipt.attributes) == {"key", "versionId", "sha256"}
-    if tamper is not None:
+    if tamper == "content":
+        monkeypatch.setattr(store, "get", lambda key, version: received + b" ")
+    elif tamper is not None:
         store.write(replace(receipt, attributes={**receipt.attributes, tamper: "changed"}))
 
     _, response, _ = handle_soap(store, store, AUTHORIZATION_PATH, AUTHORIZATION_BODY)
@@ -164,4 +168,5 @@ def test_simulator_authorization_returns_the_exact_received_comprobante(tamper: 
     if tamper is None:
         assert comprobante is not None and (comprobante.text or "").encode() == received
     else:
-        assert b"AUTORIZADO" not in response
+        assert b"<numeroComprobantes>0</numeroComprobantes>" in response
+        assert comprobante is None

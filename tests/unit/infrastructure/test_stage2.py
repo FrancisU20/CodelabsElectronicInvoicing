@@ -2,6 +2,7 @@ from json import dumps
 
 import pytest
 from aws_cdk import App, Stack
+from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
 from infra.m2m_events import CLOUDTRAIL_STATE, ISSUED, monitor_m2m, token_event_pattern
@@ -50,6 +51,7 @@ def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template,
         {
             "EventSourceArn": {"Fn::GetAtt": [queue, "Arn"]},
             "FunctionResponseTypes": ["ReportBatchItemFailures"],
+            "BatchSize": 1,
         },
     )
     assert transport.get("FifoQueue", False) is False
@@ -136,11 +138,17 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
 def test_existing_management_trail_has_per_client_alarms_without_another_trail() -> None:
     stack = Stack(App(), "Existing")
     monitor_m2m(
-        stack, "fixture-pool", ("fixture-a", "fixture-b"), ManagementTrail.EXISTING, threshold=12
+        stack,
+        "fixture-pool",
+        ("fixture-a", "fixture-b"),
+        ManagementTrail.EXISTING,
+        threshold=12,
+        alarm_topic=sns.Topic(stack, "FixtureTopic"),
     )
     template = Template.from_stack(stack)
     template.resource_count_is("AWS::CloudTrail::Trail", 0)
     template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
+    template.has_resource_properties("AWS::Events::Rule", {"State": CLOUDTRAIL_STATE})
     template.resource_count_is("AWS::CloudWatch::Alarm", 2)
     alarms = [
         entry["Properties"] for entry in template.find_resources("AWS::CloudWatch::Alarm").values()
@@ -228,3 +236,178 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     assert {
         alarm["Threshold"] for alarm in alarms if alarm["MetricName"] == "BrevoCreditPercent"
     } == {50, 20, 5}
+    reconciler = _function_ref(stage2, "reconciler")
+    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
+    assert not stage2.find_resources(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Properties": {
+                "MetricName": "Throttles",
+                "Dimensions": reconciler_dimensions,
+            }
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "AsyncEventAge",
+            "Dimensions": reconciler_dimensions,
+            "Statistic": "Maximum",
+            "Threshold": 300_000,
+            "ComparisonOperator": "GreaterThanThreshold",
+        },
+    )
+    error_alarms = stage2.find_resources(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Properties": {
+                "MetricName": "Errors",
+                "Statistic": "Sum",
+                "Period": 300,
+                "Threshold": 1,
+                "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            }
+        },
+    )
+    assert {
+        alarm["Properties"]["Dimensions"][0]["Value"]["Ref"] for alarm in error_alarms.values()
+    } == {_function_ref(stage2, "api")["Ref"], _function_ref(stage2, "email-events-ingress")["Ref"]}
+    stage2.has_resource_properties(
+        "AWS::Lambda::EventInvokeConfig",
+        {
+            "FunctionName": _function_ref(stage2, "email-events-ingress"),
+            "MaximumRetryAttempts": 2,
+            "MaximumEventAgeInSeconds": 21_600,
+            "DestinationConfig": Match.absent(),
+        },
+    )
+
+
+def _function_ref(template: Template, worker: str) -> dict[str, str]:
+    return {
+        "Ref": template.get_resource_id(
+            "AWS::Lambda::Function", {"Properties": {"FunctionName": f"invoicing-dev-{worker}"}}
+        )
+    }
+
+
+@pytest.mark.arch("§3 §9")
+@pytest.mark.parametrize(
+    ("stage", "name", "enabled"),
+    [
+        ("ProdStage", "certification", False),
+        ("ProdStage", "production", False),
+        ("DevStage", "dev", True),
+    ],
+)
+def test_certification_and_production_workloads_are_disabled(
+    infrastructure: App, stage: str, name: str, enabled: bool
+) -> None:
+    template = _template(infrastructure, stage, name)
+    mappings = template.find_resources("AWS::Lambda::EventSourceMapping")
+    assert mappings and all(
+        mapping["Properties"]["Enabled"] is enabled for mapping in mappings.values()
+    )
+    (reconcile_due,) = [
+        rule["Properties"]
+        for identifier, rule in template.find_resources("AWS::Events::Rule").items()
+        if identifier.startswith("ReconcileDue")
+    ]
+    assert reconcile_due["State"] == ("ENABLED" if enabled else "DISABLED")
+
+
+@pytest.mark.arch("§11")
+def test_every_alarm_notifies_the_operations_topic(stage2: Template) -> None:
+    topic = stage2.get_resource_id(
+        "AWS::SNS::Topic",
+        {
+            "Properties": {
+                "TopicName": "invoicing-dev-alarms",
+            }
+        },
+    )
+    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
+    assert alarms and all(
+        alarm["Properties"]["AlarmActions"] == [{"Ref": topic}] for alarm in alarms.values()
+    )
+    stage2.has_resource_properties(
+        "AWS::SNS::Topic",
+        {
+            "TopicName": "invoicing-dev-alarms",
+            "KmsMasterKeyId": Match.any_value(),
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::SNS::Subscription",
+        {
+            "Protocol": "email",
+            "TopicArn": {"Ref": topic},
+        },
+    )
+
+
+@pytest.mark.arch("§9")
+def test_stage2_roles_follow_least_privilege(stage2: Template) -> None:
+    signer = _role_policies(stage2, "signer")
+    assert signer
+    dynamo = {
+        action
+        for statement in signer
+        for action in _actions(statement)
+        if action.startswith("dynamodb:")
+    }
+    assert dynamo == {"dynamodb:GetItem"}
+    assert any(
+        "Invoicing" in dumps(statement["Resource"])
+        for statement in signer
+        if "dynamodb:GetItem" in _actions(statement)
+    )
+    assert "attempts/*" not in dumps(_role_policies(stage2, "api"))
+
+    statements = [
+        statement
+        for policy in stage2.find_resources("AWS::IAM::Policy").values()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+    ]
+    s3_keys = [
+        statement
+        for statement in statements
+        if "kms:Decrypt" in _actions(statement)
+        and "s3."
+        in dumps(statement.get("Condition", {}).get("StringEquals", {}).get("kms:ViaService"))
+    ]
+    assert s3_keys and all(
+        "kms:EncryptionContext:aws:s3:arn" in statement["Condition"]["StringEquals"]
+        for statement in s3_keys
+    )
+    listings = [statement for statement in statements if "s3:ListBucket" in _actions(statement)]
+    assert listings and all(
+        statement.get("Condition", {}).get("StringLikeIfExists", {}).get("s3:prefix")
+        for statement in listings
+    )
+
+
+def _role_policies(template: Template, component: str) -> list[dict[str, JsonValue]]:
+    role = template.get_resource_id(
+        "AWS::IAM::Role",
+        {
+            "Properties": {
+                "RoleName": f"invoicing-dev-{component}",
+            }
+        },
+    )
+    return [
+        statement
+        for policy in template.find_resources(
+            "AWS::IAM::Policy", {"Properties": {"Roles": [{"Ref": role}]}}
+        ).values()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+    ]
+
+
+def _actions(statement: dict[str, JsonValue]) -> tuple[str, ...]:
+    action = statement["Action"]
+    if isinstance(action, str):
+        return (action,)
+    assert isinstance(action, list)
+    return tuple(entry for entry in action if isinstance(entry, str))

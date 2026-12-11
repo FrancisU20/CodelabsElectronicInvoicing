@@ -12,9 +12,11 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_lambda_destinations as destinations
 from aws_cdk import aws_lambda_event_sources as sources
+from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
+from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
 from infra.stage2_functions import create_functions
@@ -44,9 +46,14 @@ class Stage2Stack(Stack):
         )
         functions = create_functions(self, target.name, code, _variables(target))
         permit_data(self, functions, target.foundation, target.fiscal)
-        queues = wire_queues(self, target.name, functions, enabled=target.active)
-        self._wire_publishers(functions, queues, target)
-        self._wire_reconciler(functions, target)
+        alarm_topic = create_operations_topic(
+            self, target.name, target.foundation.storage_key, target.settings.alarm_email
+        )
+        queues = wire_queues(
+            self, target.name, functions, alarm_topic=alarm_topic, enabled=target.active
+        )
+        self._wire_publishers(functions, queues, target, alarm_topic)
+        self._wire_reconciler(functions, target, alarm_topic)
         self._wire_simulators(functions, target)
         wire_mail(self, target.name, target.foundation, functions)
         create_pilot_api(
@@ -55,8 +62,9 @@ class Stage2Stack(Stack):
             functions["email-events-ingress"],
             environment=target.name,
             settings=target.settings,
+            alarm_topic=alarm_topic,
         )
-        create_alarms(self, target.name, functions)
+        create_alarms(self, target.name, functions, alarm_topic)
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
             self, "AdmissionActivatorName", value=functions["admission-activator"].function_name
@@ -68,9 +76,12 @@ class Stage2Stack(Stack):
         functions: dict[str, lambda_.Function],
         queues: dict[str, sqs.Queue],
         target: Stage2Target,
+        alarm_topic: sns.ITopic,
     ) -> None:
         publisher = functions["outbox-publisher"]
-        failed = dead_letter_queue(self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq")
+        failed = dead_letter_queue(
+            self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq", alarm_topic
+        )
         publisher.add_event_source(
             sources.DynamoEventSource(
                 target.foundation.table,
@@ -100,7 +111,7 @@ class Stage2Stack(Stack):
         )
 
     def _wire_reconciler(
-        self, functions: dict[str, lambda_.Function], target: Stage2Target
+        self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
     ) -> None:
         reconciler = functions["reconciler"]
         activator = functions["admission-activator"]
@@ -120,7 +131,7 @@ class Stage2Stack(Stack):
         )
         reconciler.add_environment("ADMISSION_ACTIVATOR_ARN", activator.function_arn)
         failed = dead_letter_queue(
-            self, "ReconcilerFailures", f"invoicing-{target.name}-reconciler-dlq"
+            self, "ReconcilerFailures", f"invoicing-{target.name}-reconciler-dlq", alarm_topic
         )
         reconciler.configure_async_invoke(
             retry_attempts=2,

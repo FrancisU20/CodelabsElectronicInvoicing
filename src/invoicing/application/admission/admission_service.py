@@ -59,8 +59,6 @@ class AdmissionService:
 
     def admit(self, request: InvoiceRequest) -> AdmissionOutcome:
         try:
-            if self._validate_size is not None:
-                self._validate_size(request)
             return self._admit(request)
         except WriteConflict:
             raise AdmissionError(IN_PROGRESS) from None
@@ -103,6 +101,8 @@ class AdmissionService:
                 if anchor is None:
                     return self._business_replay(request, existing)
         if anchor is None:
+            if self._validate_size is not None:
+                self._validate_size(request)
             identifier = encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
             anchor = self._journal.create_anchor(request, identifier)
             self._faults.hit(AFTER_ANCHOR)

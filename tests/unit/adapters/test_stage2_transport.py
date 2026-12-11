@@ -3,18 +3,22 @@ from json import loads
 from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError
 
 from invoicing.adapters.dynamodb.dynamo_state_store import DynamoStateStore
+from invoicing.adapters.dynamodb.state_expression import StateExpression
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.adapters.sqs.fair_queue import FairQueue
 from invoicing.ports.messaging.intent_message import IntentMessage
+from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_range import StateRange
+from invoicing.ports.write_conflict import WriteConflict
 
 
 @pytest.mark.arch("§8 §9")
@@ -105,3 +109,118 @@ def test_dynamo_preserves_disjoint_query_consistency_and_due_cursor() -> None:
     assert feed["ConsistentRead"] is True and "ExclusiveStartKey" not in feed
     assert first["IndexName"] == "GSI_DUE" and "ConsistentRead" not in first
     assert "ExclusiveStartKey" not in first and following["ExclusiveStartKey"] == resume
+
+
+@pytest.mark.arch("§6.1 §7.1")
+def test_dynamo_get_strong_requests_consistent_read() -> None:
+    client = Mock()
+    client.get_item.return_value = {}
+    assert DynamoStateStore(client, "fixture").get_strong(StateKey("DOC#fixture", "HEADER")) is None
+    client.get_item.assert_called_once_with(
+        TableName="fixture",
+        Key={"PK": {"S": "DOC#fixture"}, "SK": {"S": "HEADER"}},
+        ConsistentRead=True,
+    )
+
+
+@pytest.mark.arch("§4.1 §7.1")
+@pytest.mark.parametrize(
+    ("causes", "expected"),
+    [
+        (["TransactionConflict"], WriteConflict),
+        (["ConditionalCheckFailed", "TransactionConflict"], WriteConflict),
+        (["None", "ConditionalCheckFailed"], PreconditionFailed),
+        (["ValidationError"], ClientError),
+    ],
+)
+def test_dynamo_translates_transaction_cancellation(
+    causes: list[str], expected: type[Exception]
+) -> None:
+    client = Mock()
+    client.exceptions.TransactionCanceledException = ClientError
+    client.exceptions.TransactionConflictException = WriteConflict
+    original = ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException"},
+            "CancellationReasons": [{"Code": cause} for cause in causes],
+        },
+        "TransactWriteItems",
+    )
+    client.transact_write_items.side_effect = original
+    patch = StatePatch(StateKey("DOC#fixture", "HEADER"), StateChanges(assign={"revision": 2}))
+
+    with pytest.raises(expected) as observed:
+        DynamoStateStore(client, "fixture").transact((patch,))
+    if expected is ClientError:
+        assert observed.value is original
+
+
+@pytest.mark.arch("§7.1")
+def test_dynamo_less_than_condition_is_strict() -> None:
+    expression = StateExpression()
+    assert expression.conditions((StateCondition(less_than={"expiresAt": 42}),)) == "(#n0 < :v0)"
+
+
+@pytest.mark.arch("§4.1 §7.3")
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("PreconditionFailed", PreconditionFailed),
+        ("ConditionalRequestConflict", WriteConflict),
+    ],
+)
+def test_object_store_translates_conditional_put_errors(
+    code: str, expected: type[Exception]
+) -> None:
+    client = Mock()
+    client.put_object.side_effect = ClientError({"Error": {"Code": code}}, "PutObject")
+    objects = S3ObjectStore(client, EvidenceBuckets("journal", "fiscal"))
+
+    with pytest.raises(expected):
+        objects.put_if_absent("admissions/fixture", b"fixture")
+
+
+@pytest.mark.arch("§4.1 §7.3")
+@pytest.mark.parametrize("code", ["NoSuchKey", "NoSuchVersion", "AccessDenied"])
+def test_object_store_distinguishes_missing_objects_from_access_denial(code: str) -> None:
+    client = Mock()
+    original = ClientError({"Error": {"Code": code}}, "GetObject")
+    client.get_object.side_effect = original
+    objects = S3ObjectStore(client, EvidenceBuckets("journal", "fiscal"))
+
+    if code == "AccessDenied":
+        with pytest.raises(ClientError) as observed:
+            objects.get("signed/fixture", version_id="fixture-version")
+        assert observed.value is original
+    else:
+        assert objects.get("signed/fixture", version_id="fixture-version") is None
+
+
+@pytest.mark.arch("§7.3")
+@pytest.mark.parametrize(
+    ("prefix", "expected"),
+    [
+        ("admissions/", "journal"),
+        ("email-events/", "journal"),
+        ("suppressions/", "journal"),
+        ("claim/", "fiscal"),
+        ("signed/", "fiscal"),
+        ("attempts/", "fiscal"),
+        ("authorized/", "fiscal"),
+        ("delivered/", "fiscal"),
+        ("deliveries/", "fiscal"),
+        ("other/", None),
+    ],
+)
+def test_object_store_routes_evidence_by_prefix(prefix: str, expected: str | None) -> None:
+    client = Mock()
+    client.put_object.return_value = {"VersionId": "fixture-version"}
+    objects = S3ObjectStore(client, EvidenceBuckets("journal", "fiscal"))
+
+    if expected is None:
+        with pytest.raises(ValueError):
+            objects.put_if_absent(f"{prefix}fixture", b"fixture")
+        client.put_object.assert_not_called()
+    else:
+        objects.put_if_absent(f"{prefix}fixture", b"fixture")
+        assert client.put_object.call_args.kwargs["Bucket"] == expected

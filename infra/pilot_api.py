@@ -4,6 +4,7 @@ from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.m2m_events import monitor_m2m
@@ -29,8 +30,9 @@ def create_pilot_api(
     *,
     environment: str,
     settings: Stage2Settings,
+    alarm_topic: sns.ITopic,
 ) -> None:
-    pool, audiences = _identity(scope, environment, settings)
+    pool, audiences = _identity(scope, environment, settings, alarm_topic)
     api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{environment}")
     authorizer = gateway.CfnAuthorizer(
         scope,
@@ -73,7 +75,7 @@ def create_pilot_api(
 
 
 def _identity(
-    scope: Construct, environment: str, settings: Stage2Settings
+    scope: Construct, environment: str, settings: Stage2Settings, alarm_topic: sns.ITopic
 ) -> tuple[cognito.UserPool, tuple[str, ...]]:
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
     scopes = [
@@ -118,6 +120,7 @@ def _identity(
         audiences,
         settings.management_trail,
         threshold=settings.token_alarm_threshold,
+        alarm_topic=alarm_topic,
     )
     return pool, audiences
 

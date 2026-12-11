@@ -2,8 +2,10 @@ from collections.abc import Mapping
 
 from aws_cdk import Duration
 from aws_cdk import aws_cloudwatch as cloudwatch
+from aws_cdk import aws_cloudwatch_actions as actions
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_lambda_event_sources as sources
+from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
@@ -15,7 +17,12 @@ MAX_RECEIVES = 5
 
 
 def wire_queues(
-    scope: Construct, deployment: str, functions: Mapping[str, lambda_.Function], *, enabled: bool
+    scope: Construct,
+    deployment: str,
+    functions: Mapping[str, lambda_.Function],
+    *,
+    alarm_topic: sns.ITopic,
+    enabled: bool,
 ) -> dict[str, sqs.Queue]:
     return {
         spec.component: _queue(
@@ -26,6 +33,7 @@ def wire_queues(
             timeout=spec.timeout,
             concurrency=spec.reserved,
             enabled=enabled,
+            alarm_topic=alarm_topic,
         )
         for spec in WORKERS
         if spec.component in QUEUE_NAMES
@@ -41,9 +49,10 @@ def _queue(
     timeout: int,
     concurrency: int | None,
     enabled: bool,
+    alarm_topic: sns.ITopic,
 ) -> sqs.Queue:
     name = f"invoicing-{deployment}-{label}"
-    dlq = dead_letter_queue(scope, f"{label}-dlq", f"{name}-dlq")
+    dlq = dead_letter_queue(scope, f"{label}-dlq", f"{name}-dlq", alarm_topic)
     queue = sqs.Queue(
         scope,
         f"{label}-queue",
@@ -68,7 +77,9 @@ def _queue(
     return queue
 
 
-def dead_letter_queue(scope: Construct, identifier: str, name: str) -> sqs.Queue:
+def dead_letter_queue(
+    scope: Construct, identifier: str, name: str, alarm_topic: sns.ITopic
+) -> sqs.Queue:
     queue = sqs.Queue(
         scope,
         identifier,
@@ -77,7 +88,7 @@ def dead_letter_queue(scope: Construct, identifier: str, name: str) -> sqs.Queue
         enforce_ssl=True,
         retention_period=Duration.days(DLQ_RETENTION_DAYS),
     )
-    queue.metric_approximate_number_of_messages_visible(statistic="Maximum").create_alarm(
+    alarm = queue.metric_approximate_number_of_messages_visible(statistic="Maximum").create_alarm(
         scope,
         f"{identifier}-alarm",
         threshold=1,
@@ -85,4 +96,5 @@ def dead_letter_queue(scope: Construct, identifier: str, name: str) -> sqs.Queue
         comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
     )
+    alarm.add_alarm_action(actions.SnsAction(alarm_topic))
     return queue

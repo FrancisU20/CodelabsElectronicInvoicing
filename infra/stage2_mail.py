@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 
-from aws_cdk import Stack
+from aws_cdk import Duration, Stack
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
@@ -31,6 +31,7 @@ def wire_mail(
         )
     )
     topic.add_subscription(subscriptions.LambdaSubscription(events))
+    events.configure_async_invoke(retry_attempts=2, max_event_age=Duration.hours(6))
     events.add_environment("SES_TOPIC_ARN", topic.topic_arn)
     prefix = f"/invoicing/{deployment}"
     parameter(events, foundation, "BREVO_WEBHOOK_KEY", f"{prefix}/email/brevo-webhook", secret=True)

@@ -374,7 +374,7 @@ Fuera de R1–R3, el documento permanece en `RECONCILING`. Si pudo haber transmi
 
 **Reconstrucción tras PITR** de `CORRREF#`, `DELIVREF#`, `CANCELREF#`, `BATCHREF#` y `EXT#`: las posteriores al punto restaurado salen de las decisiones `COMMITTED` de `admissions/`, porque el anchor contiene la operación y la clave de negocio. Las anteriores están en la tabla restaurada.
 
-**Otros códigos síncronos:** `400` forma, `413 DOCUMENT_TOO_LARGE` si el XML sin firmar supera 3 MiB, `422` negocio, `429` con `Retry-After`, `503` admisión no disponible. El paso 0 mide el XML con el perfil del emisor, el generador del firmante y una clave de acceso de longitud fija. Si supera el límite, responde antes de escribir el anchor, la reserva o `IDEM#`. Se reservan 64 KiB para cambios de perfil y la firma. Los conflictos detectados después del `202` son estados con `errorCode`, nunca códigos HTTP tardíos.
+**Otros códigos síncronos:** `400` forma, `413 DOCUMENT_TOO_LARGE` si el XML sin firmar supera 3 MiB, `422` negocio, `422` con `INVALID_INVOICE` o `RIMPE_PROFILE_NOT_ENABLED` si el XML no puede generarse en el paso 0, `429` con `Retry-After`, `503` admisión no disponible. El paso 0 mide el XML con el perfil del emisor, el generador del firmante y una clave de acceso de longitud fija. Si supera el límite, responde antes de escribir el anchor, la reserva o `IDEM#`. Se reservan 64 KiB para cambios de perfil y la firma. Los conflictos detectados después del `202` son estados con `errorCode`, nunca códigos HTTP tardíos.
 
 ---
 

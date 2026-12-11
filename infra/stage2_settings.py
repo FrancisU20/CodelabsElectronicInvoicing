@@ -5,6 +5,7 @@ from typing import Self
 from infra.management_trail import ManagementTrail
 
 MANAGED_DEV_CLIENT = "managed-dev-client"
+ALARM_EMAIL_PATTERN = r"[^\s@]+@[^\s@]+\.[^\s@]+"
 
 
 @dataclass(frozen=True, slots=True)
@@ -15,6 +16,7 @@ class Stage2Settings:
     production_audiences: tuple[str, ...] = ("production-disabled",)
     token_alarm_threshold: int = 12
     brevo_credit_capacity: int = 0
+    alarm_email: str | None = None
 
     @classmethod
     def read(cls, value: object) -> Self:
@@ -35,6 +37,11 @@ class Stage2Settings:
             or credits < 0
         ):
             raise ValueError("Invalid trail, alarm threshold or credit capacity")
+        email = value.get("alarmEmail")
+        if email is not None and (
+            not isinstance(email, str) or not fullmatch(ALARM_EMAIL_PATTERN, email)
+        ):
+            raise ValueError("Invalid stage2.alarmEmail")
         defaults = cls()
         return cls(
             ManagementTrail(mode),
@@ -43,6 +50,7 @@ class Stage2Settings:
             _audiences(value.get("productionAudiences"), defaults.production_audiences),
             threshold,
             credits,
+            email,
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:
