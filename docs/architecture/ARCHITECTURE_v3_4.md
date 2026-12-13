@@ -522,11 +522,15 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 | `claim/` | Adjudicación de secuenciales | Sin expiración (Object Lock de 7 años y denegación de borrado, §7.2) | Sí |
 | `signed/`, `attempts/`, `authorized/`, `delivered/` | Evidencia fiscal | 7 años | Sí |
 | `deliveries/` | Solicitudes e intentos de entrega | 7 años | Sí |
+| `templates/` | Artefactos versionados de correo y RIDE, incluidos candidatos que no se publican | Bloqueo `GOVERNANCE` de 7 años. Sin expiración configurada para el prefijo | Sí |
+| `delivered/…/*.template.json` | Pin por revisión y variante del RIDE. Incluye la selección base `{}` | Bloqueo `GOVERNANCE` de 7 años. Expira con `delivered/` | Sí |
+| `deliveries/…/email-template.json` | Pin por solicitud de entrega cuando está habilitado el catálogo de correo | Bloqueo `GOVERNANCE` de 7 años. Expira con `deliveries/` | Sí |
 | `email-events/` | Eventos de entrega, rebote, queja y rechazo (no `send` ni `open`) | 90 días | Sí |
 | `suppressions/gen-<g>/<yyyy>/<mm>/<dd>/<hh>/<eventId>.json` | Ledger de supresiones por generación de ingreso | Hasta su levantamiento | Sí |
 | `raw-sensitive/` | Respuestas crudas con PII | Corta | No |
 
 - Todo en S3 Standard.
+- La retención predeterminada `GOVERNANCE` se aplica a las versiones que se escriben en el bucket fiscal. La réplica fiscal de certificación y producción cubre todos los prefijos, incluidas las versiones SSE-KMS, mediante el filtro vacío. Los marcadores de borrado quedan excluidos y el despliegue dev no configura un destino de réplica. Ver [almacenamiento](../../infra/storage.py), [regla de réplica](../../infra/replication.py) y [entornos de despliegue](../../infra/app.py).
 - Bucket Keys activado en los buckets de evidencia y **desactivado** en el de certificados.
 
 ---
@@ -685,7 +689,7 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 
 - **Recuperación:** toda solicitud sin estado terminal se reconstruye y se reprograma, incluidas las de comprobantes `AUTHORIZED`.
 - Un intento sin `result.json` se concilia por el tag `deliveryAttemptId` en `email-events/` y en el proveedor. Si no se resuelve, queda `UNCERTAIN` con la política de duplicados de §10.1.
-- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
+- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. En dev, si el destinatario está presente y el control permite el envío, los pares fuera de la allowlist de SES usan el simulador. La ausencia de destinatario sigue el camino de entrega física. Ver P-13 y el [runbook de SES en dev](../runbooks/dev_ses.md). La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
 - Un intento incierto puede tener un único sucesor con identidad propia y `possibleDuplicate=true`. Solo se habilita si se configura el plazo medido de conciliación, tras comprobar que ningún evento resolvió el intento original. El comportamiento por defecto conserva `UNCERTAIN`.
 - El feed publica `eventType=DELIVERY_DEFERRED` junto con el estado fiscal vigente. El diferimiento no cambia la proyección fiscal del snapshot. La cola de espera se ordena por fecha del primer diferimiento dentro del emisor, y el saldo de Brevo se reserva condicionalmente por intento.
 
@@ -753,6 +757,10 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 
 **Supuesto de entrega:** una sola solicitud lógica (`request.json`) por documento para sus dos avisos. Si cada aviso lleva su propio `request.json`, son **16** PUT por documento individual y **14N + 2** por lote. Cada revisión adicional suma `signed` + intento (3 PUT). Cada reenvío de correo suma 2–3 PUT.
 
+**Plantillas y RIDE.** La tabla es la base histórica. Al generar una variante nueva, suma un PUT de `*.template.json`, incluso para la selección base `{}`, y su réplica donde esté configurada. Si se generan las dos variantes para un documento, cuenta dos pins y un PDF adicional frente al supuesto de un PDF de la tabla. Cuando opera el catálogo de correo, suma un PUT de `email-template.json` por solicitud que fija selección y su réplica donde corresponda. El pin se reutiliza tras recuperar el PDF o repetir la solicitud.
+
+Sin catálogo, una preparación de RIDE que necesita llamar al generador requiere una invocación v1. Con catálogo y sin PDF ni pin, requiere dos invocaciones, v2 para verificar la ausencia y v1 para generar. Con PDF o pin existente, una llamada v2 basta para recuperar el RIDE. Un intento con referencias de adjuntos en el diario puede reutilizarlas sin invocar al generador. Cada publicación que necesita archivar un candidato nuevo suma un PUT por canal y revisión y su réplica si está configurada. La reactivación de una revisión archivada reutiliza su referencia. Ver [selección de RIDE](../../src/invoicing/application/delivery/delivery_source.py), [diario de entrega](../../src/invoicing/application/delivery/delivery_journal.py) y [archivo de publicaciones](../../src/invoicing/application/templates/template_publication_archive.py).
+
 ### 13.2 Incremento v3.2 por cada 10.000 documentos individuales (2 avisos)
 
 | Partida | Cantidad de uso | Tarifa | USD |
@@ -774,6 +782,21 @@ T2.3 agrega un ítem `NUMBER#` por documento en la transacción de activación. 
 T2.7 agrega la proyección `FEED#…/DOC#<documentId>` en la transacción de cada evento del feed: una escritura transaccional de hasta 1 KB (2 WRU) por evento. Con 6 a 7 eventos por documento en el camino feliz son 12 a 14 WRU, aproximadamente USD 0,075 a 0,09 por 10.000 documentos `[MED]`. La proyección no expira: unos 0,25 KB por documento, despreciable frente al almacenamiento de la tabla.
 
 **Variable `prod` v3.2:** 3,34332 + 1,8738 = **USD 5,21712 por cada 10.000** (2 avisos). Con 1 aviso: −1,12 (SES) − 0,30 (3 PUT menos en origen y réplica) = **USD 3,79712**.
+
+**Partidas adicionales del diseño actual.** Estos cargos se suman al modelo según los conteos de §13.1. Usa USD 0,005 por 1.000 PUT Standard y por 1.000 PUT de réplica para el supuesto de tarifa de esta sección. Para Lambda se aplica la primera escala on-demand de arm64 en us-east-1, USD 0,20 por millón de invocaciones y USD 0,0000133334 por GB-s. El generador tiene 512 MiB. [Precios de S3](https://aws.amazon.com/s3/pricing/) y [precios de Lambda](https://aws.amazon.com/lambda/pricing/).
+
+| Partida | Cuenta | USD |
+|---|---|---:|
+| Pin de RIDE en origen | 10.000 variantes × USD 0,005 / 1.000 | 0,05 |
+| Réplica del pin de RIDE | 10.000 variantes replicadas × USD 0,005 / 1.000 | 0,05 |
+| Pin de correo | 10.000 solicitudes con selección × USD 0,005 / 1.000 | 0,05 en origen + 0,05 si se replica |
+| Invocaciones del generador sin catálogo | 10.000 variantes nuevas × 1 × USD 0,20 / 1.000.000 | 0,002 |
+| Invocaciones con catálogo y sin evidencia | 10.000 variantes nuevas × 2 × USD 0,20 / 1.000.000 | 0,004 |
+| Duración facturable del generador | 0,5 GB × segundos facturados acumulados de todas las invocaciones × USD 0,0000133334 | USD 0,0000066667 por segundo acumulado |
+| Candidato de publicación nuevo | 1 PUT × USD 0,005 / 1.000 | 0,000005 en origen + 0,000005 si se replica |
+| PDF adicional sobre la base histórica | 10.000 PDF adicionales × USD 0,005 / 1.000 | 0,05 en origen + 0,05 si se replica |
+
+Para 10.000 variantes nuevas sin catálogo, un pin por variante y réplica habilitada, el incremento por solicitudes es USD 0,102. Para el mismo volumen con catálogo, sin evidencia previa, un pin por RIDE y un pin de correo por documento con ambas réplicas, el incremento por solicitudes es USD 0,204. Para dev se omiten los PUT de réplica. A esas cifras se añaden los candidatos nuevos y, cuando corresponda, el PDF adicional. La duración, lecturas de S3 y DynamoDB, almacenamiento y transferencia se calculan con el tamaño y uso medidos por ambiente. Estos ejemplos no presuponen un tiempo de renderizado.
 
 ### 13.3 Escenarios mensuales (2 avisos)
 
