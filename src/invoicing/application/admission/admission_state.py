@@ -14,10 +14,18 @@ from invoicing.application.admission.credit_note_limit import (
     CREDIT_NOTE_CENTS,
     RESERVED_CREDIT_CENTS,
     CreditNoteLimit,
+    release_credit,
 )
 from invoicing.application.admission.credit_note_reference import (
     BUYER_IDENTITY_FIELDS,
     INVOICE_TOTAL,
+)
+from invoicing.application.admission.credit_tax_bases import (
+    INVOICE_VAT_BASE,
+    NOTE_VAT_BASE,
+    RESERVED_VAT_BASE,
+    VAT_BASES_RECORDED,
+    vat_base_cents,
 )
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
@@ -255,7 +263,7 @@ class AdmissionState:
             ),
             self._observer,
         )
-        release_credit = _release_abandoned_credit(self.header(identifier), pending.target)
+        credit_release = release_credit(self.header(identifier), pending.target)
         self._store.transact(
             (
                 _change(
@@ -288,7 +296,7 @@ class AdmissionState:
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
                     },
                 ),
-                *release_credit,
+                *credit_release,
             )
         )
 
@@ -335,8 +343,12 @@ def _pending_header(
 def _invoice_reference(request: InvoiceRequest) -> dict[str, StateValue]:
     if request.family is not DocumentFamily.INVOICE:
         return {}
+    bases = vat_base_cents(request.payload, request.family)
     return {
+        VAT_BASES_RECORDED: True,
         RESERVED_CREDIT_CENTS: 0,
+        **{f"{INVOICE_VAT_BASE}{tariff}": base for tariff, base in bases.items()},
+        **{f"{RESERVED_VAT_BASE}{tariff}": 0 for tariff in bases},
         **{
             field: value
             for field in (*BUYER_IDENTITY_FIELDS, INVOICE_TOTAL)
@@ -349,32 +361,12 @@ def _credit_reference(request: InvoiceRequest, limit: CreditNoteLimit) -> dict[s
     identifier = request.payload.get(MODIFIED_DOCUMENT_ID)
     if not isinstance(identifier, str):
         raise AdmissionError(UNAVAILABLE)
-    return {MODIFIED_DOCUMENT_ID: identifier, CREDIT_NOTE_CENTS: limit.note_cents}
-
-
-def _release_abandoned_credit(
-    header: StateItem | None, target: AdmissionTarget
-) -> tuple[StatePatch, ...]:
-    if header is None:
-        return ()
-    identifier = header.attributes.get(MODIFIED_DOCUMENT_ID)
-    cents = header.attributes.get(CREDIT_NOTE_CENTS)
-    if not isinstance(identifier, str) or type(cents) is not int or cents < 0:
-        return ()
-    return (_credit_release_patch(document_header_key(identifier), target, cents),)
-
-
-def _credit_release_patch(key: StateKey, target: AdmissionTarget, cents: int) -> StatePatch:
-    return StatePatch(
-        key,
-        StateChanges(increment={RESERVED_CREDIT_CENTS: -cents}),
-        (
-            StateCondition(
-                equal={
-                    "issuerId": target.issuer_id,
-                    "fiscalEnvironment": target.environment,
-                    "fiscalStatus": FiscalStatus.AUTHORIZED,
-                },
-            ),
-        ),
-    )
+    return {
+        MODIFIED_DOCUMENT_ID: identifier,
+        CREDIT_NOTE_CENTS: limit.amounts[RESERVED_CREDIT_CENTS],
+        **{
+            f"{NOTE_VAT_BASE}{field.removeprefix(RESERVED_VAT_BASE)}": cents
+            for field, cents in limit.amounts.items()
+            if field.startswith(RESERVED_VAT_BASE)
+        },
+    }

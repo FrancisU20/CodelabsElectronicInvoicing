@@ -1,3 +1,4 @@
+import re
 from functools import partial
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 from invoicing.ports.services.rimpe_profile import RimpeProfile
 
 INVOICE_ID = "comprobante"
+PROVIDER_RUC_FIELD = "RUC Proveedor"
+PROVIDER_RUC = re.compile(r"[0-9]{13}")
 ENTREPRENEUR_LEGEND = "CONTRIBUYENTE RÉGIMEN RIMPE"
 SCHEMAS = Path(__file__).parent / "schemas"
 
@@ -36,6 +39,8 @@ class SriInvoiceXml:
     ) -> bytes:
         if issuer.rimpe == RimpeProfile.POPULAR:
             raise SigningError(SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED)
+        if PROVIDER_RUC.fullmatch(issuer.provider_ruc) is None:
+            raise SigningError(SigningErrorCode.INVALID_INVOICE)
         try:
             key = AccessKey.decode(access_key)
             family = DocumentFamily(key.document_type)
@@ -53,7 +58,7 @@ class SriInvoiceXml:
                 _tax_information(issuer, key, access_key),
                 information,
                 E.detalles(*map(partial(invoice_line, family=family), invoice.lines)),
-                E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre="RUC Proveedor")),
+                E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre=PROVIDER_RUC_FIELD)),
                 id=INVOICE_ID,
                 version=profile.version,
             )

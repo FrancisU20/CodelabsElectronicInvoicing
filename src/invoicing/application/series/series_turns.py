@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.credit_note_limit import release_credit
 from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
@@ -15,6 +16,7 @@ from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_updates import HOLD_FIELDS, hold_document, update_document
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.domain.states.transition import Transition
@@ -338,7 +340,14 @@ class SeriesTurns:
             document,
             StateChanges(assign={"fiscalStatus": status, "errorCode": code}, remove=HOLD_FIELDS),
         )
-        return OutboxEffect((patch, *append_feed(self._store, document.progress, status, now)))
+        credit_release = (
+            release_credit(self._store.get_strong(patch.key), document.progress.target)
+            if document.series.document_type == DocumentFamily.CREDIT_NOTE
+            else ()
+        )
+        return OutboxEffect(
+            (patch, *credit_release, *append_feed(self._store, document.progress, status, now))
+        )
 
 
 def _access_key(document: SeriesDocument) -> str:

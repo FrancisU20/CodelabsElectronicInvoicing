@@ -19,3 +19,7 @@ class AdmissionError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+MODIFIED_DOCUMENT_NOT_CREDITABLE: Final = "MODIFIED_DOCUMENT_NOT_CREDITABLE"
+MODIFIED_DOCUMENT_TAX_RATE_MISMATCH: Final = "MODIFIED_DOCUMENT_TAX_RATE_MISMATCH"
