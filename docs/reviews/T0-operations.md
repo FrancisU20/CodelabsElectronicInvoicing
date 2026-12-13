@@ -1,5 +1,7 @@
 # Revisión T0 · Verificación operativa de la etapa 0
 
+> Nota de vigencia. Las referencias históricas a GitHub Pro o a la protección de `master` quedaron sustituidas por la [barrera de despliegue de A6](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc).
+
 **Dictamen:** Cambios requeridos
 **Commit revisado:** `8593a10` (PR #11, borrador hacia `dev`)
 

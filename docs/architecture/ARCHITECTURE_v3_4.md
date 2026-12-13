@@ -111,7 +111,9 @@ El contrato separa tres hechos independientes:
 - CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada ambiente fiscal de `prod` es un conjunto de recursos propio.
 - **GitHub Actions con OIDC:**
   - roles por cuenta;
-  - trust de `prod` con `aud = sts.amazonaws.com` y `sub` exacto del entorno protegido `production`;
+  - trust de `prod` con `aud = sts.amazonaws.com`, `sub` exacto del repositorio y `refs/heads/master`, y claims del despachador según [Anexo 02 A6](ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc);
+  - despacho manual en GitHub Free privado. El build de `Quality` debe provenir de un push exitoso a `master`. Su SHA debe ser el HEAD actual y el commit de fusión de un PR a `master`;
+  - GitHub Free privado permite pushes directos y forzados. La barrera comprueba procedencia y vigencia antes del despliegue. El trust OIDC exige `master` y solo Francisco tiene escritura;
   - acciones fijadas por SHA y promoción por digest;
   - `PassRole`, CloudFormation y bootstrap CDK acotados;
   - cuenta y región verificadas en `synth` y `deploy`.

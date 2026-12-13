@@ -51,31 +51,29 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
       id-token: write
     env:
       CDK_CLI_VERSION: "2.1149.0"
       PROD_FOUNDATION_CERTIFICATION: ProdStage/invoicing-certification-foundation
       PROD_FOUNDATION_PRODUCTION: ProdStage/invoicing-production-foundation
     steps:
-      - name: Verify production enablement and branch rules
+      - name: Verify production enablement
         env:
-          GH_TOKEN: ${{ github.token }}
           DEPLOY_ENABLED: ${{ vars.INVOICING_PROD_DEPLOY_ENABLED }}
-        run: |
-          test "$DEPLOY_ENABLED" = true
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/rules/branches/master" |
-            jq -e 'add | map(.type) | (index("pull_request") != null and index("non_fast_forward") != null)'
+        run: test "$DEPLOY_ENABLED" = true
       - name: Check out the approved dispatcher revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
       - name: Fetch and verify the master build artifact
         env:
           GH_TOKEN: ${{ github.token }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
         run: |
           assembly_directory="$RUNNER_TEMP/invoicing-release"
-          bash infra/deployment/fetch_prod_assembly.sh "$BUILD_RUN_ID" "$assembly_directory"
+          bash infra/deployment/fetch_prod_assembly.sh "$BUILD_RUN_ID" "$assembly_directory" "$GITHUB_SHA"
           printf 'ASSEMBLY_DIRECTORY=%s\n' "$assembly_directory" >> "$GITHUB_ENV"
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -118,8 +116,11 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Deploy the verified assembly
         env:
+          GH_TOKEN: ${{ github.token }}
           PROD_ACCOUNT: ${{ steps.deployment.outputs.account }}
         run: |
+          current_master=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          test "$current_master" = "$GITHUB_SHA"
           execution_role="arn:aws:iam::$PROD_ACCOUNT:role/cdk-hnb659fds-cfn-exec-role-$PROD_ACCOUNT-$AWS_REGION"
           cdk deploy --app "$ASSEMBLY_DIRECTORY/cdk.out" --no-notices --exclusively \
             --role-arn "$execution_role" --require-approval never \

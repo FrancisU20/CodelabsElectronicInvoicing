@@ -1,6 +1,6 @@
 # Despliegue de producción
 
-El repositorio sigue en GitHub Free. Francisco usa el [despliegue manual con SSO](#despliegue-manual-con-sso). Los pasos del despachador se reservan para una futura habilitación de OIDC con protección efectiva de `master`. [Configuración de GitHub](github_settings.md)
+El repositorio sigue en GitHub Free. Francisco usa el [despliegue manual con SSO](#despliegue-manual-con-sso). El despachador OIDC requiere su aprovisionamiento y habilitación explícitos. [Configuración de GitHub](github_settings.md)
 
 ## Verificar los claims antes de aprovisionar el rol
 
@@ -16,7 +16,7 @@ Comparar `aud`, `sub`, `job_workflow_ref` y `workflow` con la tabla de [A6](../a
 
 ## Despachar un build
 
-Seleccionar un ID de una ejecución de `Quality` exitosa por push a `master` después de activar la protección. Verificar que publicó el artefacto `cdk.out`. Iniciar **Deploy prod dispatch** desde `master` con ese ID y el modo de verificación desactivado. El job comprueba la rama, el origen del build, su digest y los destinos del ensamblado, publica el diff y despliega las stacks de infraestructura fiscal de `prod` a partir del mismo artefacto.
+Seleccionar una ejecución exitosa de `Quality` por push al HEAD actual de `master`, que debe ser el commit de fusión del PR aprobado. Verificar que publicó `cdk.out`. Con OIDC habilitado, iniciar **Deploy prod dispatch** desde `master` con ese ID y el modo de verificación desactivado. El job coteja el SHA con la revisión del dispatcher, el HEAD y el PR, valida el digest y los destinos, y publica el diff. Antes de desplegar el mismo ensamblado vuelve a consultar el HEAD. Si `master` avanzó, elegir el nuevo build aprobado y despachar de nuevo.
 
 ## Despliegue manual con SSO
 
@@ -32,7 +32,7 @@ bash infra/deployment/fetch_prod_assembly.sh "$invoicing_run_id" "$invoicing_rel
 invoicing_assembly="$invoicing_release/cdk.out"
 ```
 
-El procedimiento aplica el mismo verificador que el workflow. El script valida el build, la pertenencia del artefacto y el SHA-256 del ZIP antes de extraerlo. [API de ejecuciones de GitHub Actions](https://docs.github.com/en/rest/actions/workflow-runs) · [API de artefactos de GitHub Actions](https://docs.github.com/en/rest/actions/artifacts)
+El procedimiento aplica el mismo verificador de build, HEAD actual, commit de fusión del PR, pertenencia del artefacto y SHA-256 del ZIP antes de extraerlo. Tras aprobar el diff y antes de ejecutar CDK, cotejar que el SHA que informó el verificador siga siendo el HEAD de `master`. [API de ejecuciones de GitHub Actions](https://docs.github.com/en/rest/actions/workflow-runs) · [API de artefactos de GitHub Actions](https://docs.github.com/en/rest/actions/artifacts)
 
 Configurar `invoicing_profile`, `invoicing_prod_account`, `invoicing_prod_region` y `invoicing_stack` desde el inventario privado. Usar el ID de una stack fiscal de `prod` y comprobar cuenta y región en la salida de `cdk list --long`.
 

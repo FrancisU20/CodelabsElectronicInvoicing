@@ -6,7 +6,9 @@ Este anexo precisa [la arquitectura v3.4](ARCHITECTURE_v3_4.md) para la infraest
 
 El repositorio privado permanece en GitHub Free. Francisco despliega en `prod` con su perfil SSO mediante el [procedimiento manual](../runbooks/deploy_prod.md#despliegue-manual-con-sso). `ProdStage/invoicing-prod-oidc` queda sin aprovisionar e `INVOICING_PROD_DEPLOY_ENABLED` queda sin definir.
 
-El diseño OIDC se reserva para cuando exista protección efectiva de `master`. La protección exige PR, bloquea los pushes directos y forzados y mantiene vacía la lista de excepciones. La [configuración de GitHub](../runbooks/github_settings.md) documenta las comprobaciones.
+La barrera OIDC es compatible con GitHub Free privado. Exige `INVOICING_PROD_DEPLOY_ENABLED=true`, una ejecución exitosa de `Quality` originada por push a `master`, y que su SHA sea a la vez el del dispatcher, el HEAD actual de `master` y el `merge_commit_sha` de un PR fusionado a `master` de este repositorio. El job vuelve a leer el HEAD antes de ejecutar CDK. El token de GitHub usa solo `actions: read`, `contents: read` y `pull-requests: read`. La emisión del token OIDC conserva el permiso específico `id-token: write`.
+
+GitHub Free privado no impide pushes directos ni forzados. La evidencia de PR acredita el commit, y un SHA previamente fusionado puede volver a ser HEAD tras un push forzado y pasar si tiene un build válido. Quien tenga escritura en `master` también puede modificar el workflow bajo el mismo trust de AWS. Tampoco hay un bloqueo atómico del ref entre la última lectura y CDK. Las mitigaciones son el control de procedencia y vigencia, el trust de AWS fijado a `master` y la escritura exclusiva de Francisco. La [configuración de GitHub](../runbooks/github_settings.md) documenta las comprobaciones.
 
 `deploy-prod-dispatch.yml` se ejecuta mediante `workflow_dispatch` y llama a `deploy-prod.yml`. El workflow reutilizable comprueba el evento manual, `refs/heads/master` y la ruta exacta del despachador antes de solicitar credenciales.
 
@@ -19,7 +21,7 @@ El diseño OIDC se reserva para cuando exista protección efectiva de `master`. 
 
 CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. Antes de aprovisionar el rol OIDC, Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
 
-El despachador OIDC recibe el ID del build de `master`, descarga `cdk.out` y verifica su SHA-256. El `cdk diff` se publica en el resumen y se despliega el mismo ensamblado.
+El despachador OIDC recibe el ID del build de `master`. El workflow y el procedimiento SSO usan el mismo verificador de ejecución, HEAD, fusión del PR y digest de `cdk.out`. El workflow publica el `cdk diff` en el resumen y despliega el mismo ensamblado.
 
 ## Índice de vencimientos
 
