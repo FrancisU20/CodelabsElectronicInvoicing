@@ -133,4 +133,11 @@ def _decision(
         entry.number,
         entry.timestamp,
         ignored,
+        rejection_codes=tuple(
+            code
+            for detail in entry.element.findall("mensajes/mensaje")
+            if (code := _optional_scalar(detail, "identificador")) is not None
+        )
+        if status == FiscalStatus.NOT_AUTHORIZED
+        else (),
     )

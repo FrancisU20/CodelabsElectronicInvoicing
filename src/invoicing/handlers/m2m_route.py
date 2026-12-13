@@ -13,6 +13,7 @@ REDELIVERIES = "deliveries"
 CANCELLATIONS = "cancellation-requests"
 INVOICE = "invoices"
 CREDIT_NOTE = "credit-notes"
+CORRECTIONS = "corrections"
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
@@ -35,7 +36,7 @@ ISSUER_ROUTES = {
 DOCUMENT_ROUTES = {
     ("GET", DOCUMENT): READ,
     ("POST", DOWNLOAD): READ,
-    ("POST", "corrections"): WRITE,
+    ("POST", CORRECTIONS): WRITE,
     ("POST", REDELIVERIES): WRITE,
     ("POST", CANCELLATIONS): WRITE,
 }

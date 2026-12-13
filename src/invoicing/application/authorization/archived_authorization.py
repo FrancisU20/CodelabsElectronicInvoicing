@@ -13,6 +13,7 @@ class ArchivedAuthorization:
     number: str | None
     timestamp: str
     sri_timestamp: str | None = None
+    rejection_codes: tuple[str, ...] = ()
 
     def fields(self) -> dict[str, StateScalar]:
         return {

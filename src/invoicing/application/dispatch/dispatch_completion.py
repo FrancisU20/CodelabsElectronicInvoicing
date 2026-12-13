@@ -16,6 +16,8 @@ from invoicing.application.dispatch.attempt_result import AttemptResult
 from invoicing.application.dispatch.dispatch_context import DispatchContext
 from invoicing.application.dispatch.dispatch_settings import R1_DELAY
 from invoicing.application.dispatch.dispatch_state import attempt_header, held_turn, wait_attempt
+from invoicing.application.dispatch.fiscal_rejection import rejection_fields
+from invoicing.application.dispatch.rejection_monitor import correction_deadlines
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_effects import append_feed, enqueue_turn
@@ -129,7 +131,13 @@ class DispatchCompletion:
             result.outcome,
             classified_return=result.returned,
         )
-        changes: dict[str, int | bool] = {}
+        header = (
+            attempt.document.progress.current_header(self._store)
+            if status == FiscalStatus.RETURNED
+            else None
+        )
+        changes = rejection_fields(status, header, result.rejection_codes, result.recorded_at)
+        deadlines = correction_deadlines(attempt.document.progress, header, changes)
         if receipt.advances_series:
             advance = self._release.prepare(receipt)
             if advance is None:
@@ -159,6 +167,7 @@ class DispatchCompletion:
                 attempt_header(attempt, status, **changes),
                 *authorization,
                 *advance,
+                *deadlines,
                 *append_feed(self._store, attempt.document.progress, status, now),
             )
         )

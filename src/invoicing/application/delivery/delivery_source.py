@@ -70,14 +70,7 @@ class DeliverySource:
         return SignedRevision.read(revision)
 
     def header(self, progress: DocumentProgress) -> StateItem | None:
-        header = self._store.get_strong(document_header_key(progress.identifier))
-        if header is not None and (
-            header.attributes.get("issuerId") == progress.target.issuer_id
-            and header.attributes.get("fiscalEnvironment") == progress.target.environment
-            and header.attributes.get("revision") == progress.revision
-        ):
-            return header
-        return None
+        return progress.current_header(self._store)
 
     def _render(
         self,

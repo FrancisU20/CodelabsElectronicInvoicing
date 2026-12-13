@@ -22,6 +22,7 @@ API_ROUTES = {
     "POST /v1/issuers/{issuerId}/credit-notes": WRITE,
     "POST /v1/documents/{documentId}/deliveries": WRITE,
     "POST /v1/documents/{documentId}/cancellation-requests": WRITE,
+    "POST /v1/documents/{documentId}/corrections": WRITE,
 }
 BREVO_ROUTE = "POST /webhooks/brevo"
 RESOURCE_SERVER = "invoicing"

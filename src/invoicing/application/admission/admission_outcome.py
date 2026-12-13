@@ -8,3 +8,4 @@ class AdmissionOutcome:
     document_id: str
     fiscal_status: FiscalStatus
     replay: bool = False
+    revision: int | None = None

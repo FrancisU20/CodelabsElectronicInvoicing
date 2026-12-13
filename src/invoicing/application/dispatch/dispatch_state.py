@@ -1,3 +1,4 @@
+from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.dispatch.attempt_state import AttemptState
 from invoicing.application.dispatch.dispatch_attempt import DispatchAttempt
 from invoicing.application.dispatch.dispatch_context import DispatchContext
@@ -35,6 +36,10 @@ class DispatchState:
             counter.frozen
             or counter.document_id != document.progress.identifier
             or counter.attempt_id is None
+            or (
+                counter.granted_revision is not None
+                and counter.granted_revision != document.progress.revision
+            )
         ):
             return None
         permit = DispatchPermit(document.progress, counter.attempt_id, lane)
@@ -123,7 +128,12 @@ def attempt_header(
     fields.update({"accessKey": attempt.access_key, "currentAttemptId": attempt.permit.attempt_id})
     return StatePatch(
         attempt.permit.header,
-        StateChanges(assign={"fiscalStatus": status, **changes}),
+        StateChanges(
+            assign={"fiscalStatus": status, **changes},
+            remove=frozenset({CORRECTION_OWNER})
+            if status is FiscalStatus.RETURNED
+            else frozenset(),
+        ),
         (StateCondition(equal=fields),),
     )
 

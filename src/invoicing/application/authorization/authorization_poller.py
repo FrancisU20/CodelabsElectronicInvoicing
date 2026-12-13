@@ -4,6 +4,7 @@ from dataclasses import replace
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.authorization.archived_authorization import ArchivedAuthorization
 from invoicing.application.authorization.authorization_archive import AuthorizationArchive
 from invoicing.application.authorization.authorization_schedule import AuthorizationSchedule
@@ -16,6 +17,8 @@ from invoicing.application.authorization.authorization_settings import (
 from invoicing.application.authorization.authorization_state import AuthorizationState
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
+from invoicing.application.dispatch.fiscal_rejection import rejection_fields
+from invoicing.application.dispatch.rejection_monitor import correction_deadlines
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
@@ -200,22 +203,29 @@ class AuthorizationPoller:
         status = FiscalStatus.apply(
             Transition(state.document.status, evidence.status), self._observer
         )
+        now = self._clock.now()
+        rejection = rejection_fields(status, state.header, evidence.rejection_codes, now)
         update = StatePatch(
             state.header.key,
             StateChanges(
-                assign={"fiscalStatus": status, **evidence.fields()},
-                remove=frozenset({NEXT_POLL}),
+                assign={"fiscalStatus": status, **evidence.fields(), **rejection},
+                remove=frozenset({NEXT_POLL, CORRECTION_OWNER}),
             ),
             (state.condition(),),
         )
-        now = self._clock.now()
         feed = append_feed(self._store, state.document.progress, status, now)
+        delivery_operation = (
+            DeliveryOperation.INITIAL
+            if CORRECTION_OWNER in state.header.attributes
+            else DeliveryOperation.AUTHORIZED
+        )
         delivery = (
-            (enqueue_turn(state.document.progress, now, operation=DeliveryOperation.AUTHORIZED),)
+            (enqueue_turn(state.document.progress, now, operation=delivery_operation),)
             if status == FiscalStatus.AUTHORIZED
             else ()
         )
-        return OutboxEffect((update, *release, *feed, *delivery))
+        deadlines = correction_deadlines(state.document.progress, state.header, rejection)
+        return OutboxEffect((update, *release, *feed, *delivery, *deadlines))
 
     def _retry(self) -> OutboxEffect:
         return OutboxEffect(

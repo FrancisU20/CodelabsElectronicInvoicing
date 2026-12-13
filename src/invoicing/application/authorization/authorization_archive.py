@@ -44,6 +44,7 @@ class AuthorizationArchive:
             decision.number,
             decision.timestamp or recorded,
             decision.timestamp,
+            decision.rejection_codes,
         )
 
     def save(
@@ -73,4 +74,5 @@ class AuthorizationArchive:
             decision.number,
             decision.timestamp or now.isoformat(),
             decision.timestamp,
+            decision.rejection_codes,
         )
