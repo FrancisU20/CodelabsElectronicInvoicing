@@ -1,0 +1,93 @@
+from dataclasses import replace
+from io import BytesIO
+from re import findall
+
+import pytest
+from lxml import etree
+from PIL import Image
+
+from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
+from invoicing.adapters.ride.invoice_ride import InvoiceRide
+from invoicing.application.templates.render_invoice_email import render_invoice_email
+from invoicing.application.templates.template_catalog import OWNER, TENANT, TemplateCatalog
+from invoicing.application.templates.template_channel import TemplateChannel
+from invoicing.application.templates.template_publication import TemplatePublication
+from invoicing.application.templates.template_revision import TemplateRevision
+from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_put import StatePut
+from tests.fakes.memory_state_store import MemoryStateStore
+from tools.preview_delivery_templates import (
+    BRAND,
+    FIXTURE,
+    email_template,
+    invoice_fields,
+    ride_template,
+)
+
+TENANT_ID = "codelabs"
+CATALOG_SCOPE = TemplateScope(FiscalEnvironment.CERTIFICATION, "codelabs-fixture")
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_codelabs_template_definitions_can_be_published_by_the_owner() -> None:
+    state = MemoryStateStore()
+    state.transact((StatePut(StateItem(CATALOG_SCOPE.key(OWNER), {TENANT: TENANT_ID})),))
+    catalog = TemplateCatalog(state)
+    email = TemplateRevision(1, email_template())
+    ride = TemplateRevision(1, ride_template())
+    catalog.save_draft(CATALOG_SCOPE, TENANT_ID, email)
+    catalog.save_draft(CATALOG_SCOPE, TENANT_ID, ride)
+    catalog.publish(
+        CATALOG_SCOPE,
+        TENANT_ID,
+        TemplatePublication(TemplateChannel.EMAIL, 1, 0, "operations-fixture"),
+    )
+    catalog.publish(
+        CATALOG_SCOPE,
+        TENANT_ID,
+        TemplatePublication(TemplateChannel.RIDE, 1, 0, "operations-fixture"),
+    )
+
+    published_email = catalog.published(CATALOG_SCOPE, TemplateChannel.EMAIL)
+    published_ride = catalog.published(CATALOG_SCOPE, TemplateChannel.RIDE)
+    assert published_email is not None and published_email.revision == email
+    assert published_ride is not None and published_ride.revision == ride
+
+
+@pytest.mark.arch("§9")
+def test_codelabs_email_renders_amount_and_escapes_customer_name() -> None:
+    fields = replace(invoice_fields(FIXTURE.read_bytes()), customer_name="<Client & Partner>")
+
+    email = render_invoice_email(email_template(), fields)
+
+    assert "&lt;Client &amp; Partner&gt;" in email.html
+    assert "<Client & Partner>" not in email.html
+    assert "USD 103.50" in email.html and "USD 103.50" in email.text
+    assert fields.invoice_number in email.subject
+
+
+@pytest.mark.arch("§10.5")
+def test_codelabs_ride_renders_the_synthetic_invoice_with_brand_asset() -> None:
+    logo = (BRAND / "logo.png").read_bytes()
+    with Image.open(BytesIO(logo)) as image:
+        image.verify()
+
+    pdf = InvoiceRide(BrandedInvoiceLayout(ride_template(), logo)).render(FIXTURE.read_bytes())
+
+    assert pdf.startswith(b"%PDF-")
+
+
+@pytest.mark.arch("§10.5")
+def test_codelabs_ride_paginates_a_long_payment_section() -> None:
+    invoice = etree.fromstring(FIXTURE.read_bytes())
+    payment_list = invoice.find("infoFactura/pagos")
+    assert payment_list is not None
+    payment = etree.tostring(payment_list[0])
+    payment_list.extend(etree.fromstring(payment) for entry in range(125))
+    layout = BrandedInvoiceLayout(ride_template(), (BRAND / "logo.png").read_bytes())
+
+    pdf = InvoiceRide(layout).render(etree.tostring(invoice))
+
+    assert len(findall(rb"/Type /Page\b", pdf)) > 1

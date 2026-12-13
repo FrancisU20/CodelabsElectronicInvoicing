@@ -8,6 +8,7 @@ from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.storage_kind import StorageKind
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
+from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 GET_OBJECT = (
@@ -16,7 +17,8 @@ GET_OBJECT = (
     "s3:GetObjectVersionTagging",
     "s3:GetObjectTagging",
 )
-PUT_OBJECT = ("s3:PutObject", "s3:PutObjectTagging", "s3:PutObjectVersionTagging")
+CREATE_TAGGED_OBJECT = ("s3:PutObject", "s3:PutObjectTagging")
+PUT_OBJECT = (*CREATE_TAGGED_OBJECT, "s3:PutObjectVersionTagging")
 READ_DYNAMO = ("dynamodb:GetItem", "dynamodb:Query")
 WRITE_DYNAMO = (
     "dynamodb:PutItem",
@@ -61,6 +63,30 @@ def permit_data(
 def _invoke_signer(worker: lambda_.Function, signer: lambda_.Function) -> None:
     signer.grant_invoke(worker)
     worker.add_environment("SIGNER_ARN", signer.function_arn)
+
+
+def permit_ride_evidence(function: lambda_.Function, foundation: FoundationStack) -> None:
+    _evidence(function, foundation, "ride-generator")
+
+
+def permit_template_publisher(
+    function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
+) -> None:
+    key = scope.key("OWNER").partition_key
+    function.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=[
+                "dynamodb:GetItem",
+                "dynamodb:PutItem",
+                "dynamodb:ConditionCheckItem",
+                "dynamodb:Query",
+            ],
+            resources=[foundation.table.table_arn],
+            conditions={"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [key]}},
+        )
+    )
+    prefix = f"templates/{scope.environment}/{scope.issuer_id}/*"
+    _evidence(function, foundation, "template-publisher", template_prefix=prefix)
 
 
 def _table(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
@@ -118,7 +144,13 @@ def _reputation_reactivation(function: lambda_.Function, table: str) -> None:
     )
 
 
-def _evidence(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
+def _evidence(
+    function: lambda_.Function,
+    foundation: FoundationStack,
+    name: str,
+    *,
+    template_prefix: str | None = None,
+) -> None:
     fiscal = foundation.buckets[StorageKind.FISCAL]
     journal = foundation.buckets[StorageKind.JOURNAL]
     read_fiscal = {
@@ -126,7 +158,15 @@ def _evidence(function: lambda_.Function, foundation: FoundationStack, name: str
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
         "authorization-poller": ("signed/*", "authorized/*"),
-        "delivery-worker": ("signed/*", "authorized/*", "delivered/*", "deliveries/*"),
+        "delivery-worker": (
+            "signed/*",
+            "authorized/*",
+            "delivered/*",
+            "deliveries/*",
+            "templates/*",
+        ),
+        "ride-generator": ("signed/*", "delivered/*", "templates/*"),
+        "template-publisher": (template_prefix,) if template_prefix is not None else (),
     }.get(name, ())
     write_fiscal = {
         "api": ("claim/*",),
@@ -134,6 +174,8 @@ def _evidence(function: lambda_.Function, foundation: FoundationStack, name: str
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
         "authorization-poller": ("authorized/*",),
         "delivery-worker": ("delivered/*", "deliveries/*"),
+        "ride-generator": ("delivered/*",),
+        "template-publisher": (template_prefix,) if template_prefix is not None else (),
     }.get(name, ())
     read_journal = {
         "api": ("admissions/*",),
@@ -156,7 +198,7 @@ def _evidence(function: lambda_.Function, foundation: FoundationStack, name: str
     )
     _allow(
         function,
-        PUT_OBJECT,
+        CREATE_TAGGED_OBJECT if name in {"ride-generator", "template-publisher"} else PUT_OBJECT,
         [*map(fiscal.arn_for_objects, write_fiscal), *map(journal.arn_for_objects, write_journal)],
     )
     if name == "admission-activator":

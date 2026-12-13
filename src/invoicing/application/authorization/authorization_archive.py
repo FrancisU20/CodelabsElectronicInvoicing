@@ -43,6 +43,7 @@ class AuthorizationArchive:
             digest,
             decision.number,
             decision.timestamp or recorded,
+            decision.timestamp,
         )
 
     def save(
@@ -71,4 +72,5 @@ class AuthorizationArchive:
             digest,
             decision.number,
             decision.timestamp or now.isoformat(),
+            decision.timestamp,
         )

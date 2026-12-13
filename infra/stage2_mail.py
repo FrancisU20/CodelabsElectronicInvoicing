@@ -1,10 +1,11 @@
 from collections.abc import Mapping
 
-from aws_cdk import Duration, Stack
+from aws_cdk import ArnFormat, Duration, Stack
 from aws_cdk import aws_events as events
 from aws_cdk import aws_events_targets as targets
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_ses as ses
 from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
@@ -12,27 +13,27 @@ from constructs import Construct
 from infra.foundation_stack import FoundationStack
 from infra.stage2_permissions import parameter
 from infra.stage2_target import Stage2Target
+from invoicing.application.delivery.dev_ses_settings import (
+    DEV_SES_CONFIGURATION_SET,
+    DEV_SES_PROFILE,
+    DevSesSettings,
+)
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
+
+DEV_CONFIGURATION_NAME = "invoicing-dev-delivery"
 
 
 def wire_mail(
     scope: Construct,
-    deployment: str,
-    foundation: FoundationStack,
+    target: Stage2Target,
     functions: Mapping[str, lambda_.Function],
 ) -> None:
-    stack = Stack.of(scope)
+    deployment, foundation = target.name, target.foundation
     events = functions["email-events-ingress"]
-    topic = sns.Topic(
-        scope, "SesNotifications", topic_name=f"invoicing-{deployment}-ses", enforce_ssl=True
-    )
-    topic.add_to_resource_policy(
-        iam.PolicyStatement(
-            principals=[iam.ServicePrincipal("ses.amazonaws.com")],
-            actions=["sns:Publish"],
-            resources=[topic.topic_arn],
-            conditions={"StringEquals": {"aws:SourceAccount": stack.account}},
-        )
+    topic = _ses_topic(
+        scope,
+        target,
+        functions["delivery-worker"],
     )
     topic.add_subscription(subscriptions.LambdaSubscription(events))
     events.configure_async_invoke(retry_attempts=2, max_event_age=Duration.hours(6))
@@ -45,6 +46,75 @@ def wire_mail(
             lambda name: _mail_role(functions[name], foundation, prefix),
             ("delivery-worker", "email-events-ingress", "reconciler"),
         )
+    )
+
+
+def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function) -> sns.Topic:
+    stack = Stack.of(scope)
+    topic = sns.Topic(
+        scope, "SesNotifications", topic_name=f"invoicing-{target.name}-ses", enforce_ssl=True
+    )
+    settings = target.settings.dev_ses if target.name == "dev" else None
+    source = {"aws:SourceAccount": stack.account}
+    configuration_arn = _ses_arn(stack, "configuration-set", DEV_CONFIGURATION_NAME)
+    if settings is not None:
+        source["aws:SourceArn"] = configuration_arn
+    policy = topic.add_to_resource_policy(
+        iam.PolicyStatement(
+            principals=[iam.ServicePrincipal("ses.amazonaws.com")],
+            actions=["sns:Publish"],
+            resources=[topic.topic_arn],
+            conditions={"StringEquals": source},
+        )
+    )
+    if settings is not None:
+        destination = _wire_dev_ses(topic, worker, settings, configuration_arn)
+        if policy.policy_dependable is not None:
+            destination.node.add_dependency(policy.policy_dependable)
+    return topic
+
+
+def _wire_dev_ses(
+    topic: sns.Topic,
+    worker: lambda_.Function,
+    settings: DevSesSettings,
+    configuration_arn: str,
+) -> ses.CfnConfigurationSetEventDestination:
+    configuration = ses.CfnConfigurationSet(topic, "DevDelivery", name=DEV_CONFIGURATION_NAME)
+    worker.add_environment(DEV_SES_PROFILE, settings.to_json())
+    worker.add_environment(DEV_SES_CONFIGURATION_SET, configuration.ref)
+    worker.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["ses:SendEmail"],
+            resources=[_ses_arn(Stack.of(topic), "identity", settings.sender), configuration_arn],
+            conditions={
+                "StringEquals": {"ses:FromAddress": settings.sender},
+                "ForAllValues:StringEquals": {"ses:Recipients": settings.recipients()},
+                "Null": {"ses:Recipients": "false"},
+            },
+        )
+    )
+    return ses.CfnConfigurationSetEventDestination(
+        topic,
+        "DevDeliveryEvents",
+        configuration_set_name=configuration.ref,
+        event_destination=ses.CfnConfigurationSetEventDestination.EventDestinationProperty(
+            enabled=True,
+            name="mail-events",
+            matching_event_types=["DELIVERY", "BOUNCE", "COMPLAINT", "DELIVERY_DELAY"],
+            sns_destination=ses.CfnConfigurationSetEventDestination.SnsDestinationProperty(
+                topic_arn=topic.topic_arn
+            ),
+        ),
+    )
+
+
+def _ses_arn(stack: Stack, kind: str, name: str) -> str:
+    return stack.format_arn(
+        service="ses",
+        resource=kind,
+        resource_name=name,
+        arn_format=ArnFormat.SLASH_RESOURCE_NAME,
     )
 
 

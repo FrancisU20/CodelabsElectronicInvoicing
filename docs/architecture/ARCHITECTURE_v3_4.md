@@ -174,13 +174,15 @@ Fuentes: [RO suplemento 335](https://www.registroficial.gob.ec/quinto-suplemento
 | Componente | Responsabilidad | Permisos clave |
 |---|---|---|
 | `api` | JWT, bloqueo de cliente, autorización cliente ↔ emisor, validación, **admisión en cuatro pasos (§4.1)**, activación, consultas, emisión de URLs de descarga | `admissions/`: crear anchor y decisión `COMMITTED` (solo `If-None-Match`); transacciones de admisión; sin certificados |
+| `client-codelabs` | Adaptador privado del piloto de facturas en dev. La API lo selecciona tras autorizar cliente y emisor | Solo invocado por la API por alias exacto, sin acceso a evidencia fiscal |
 | `admission-activator` | Activa admisiones con decisión `COMMITTED` sin activar (reintento de la `api`, lecturas que se autocorrigen, restauración) | Lectura de `admissions/`; transacción de activación |
 | `outbox-publisher` | Publica **solo ítems `INTENT#`** en estado `PENDING` | Colas e intenciones |
 | `issue-interactive` / `issue-bulk` | Despacho serializado por serie, adjudicación, XML, XSD, `signer`, SOAP de recepción | Sin claves privadas |
 | `signer` | Vínculo documento–emisor–ambiente, cotejo del certificado, firma | Única con acceso a certificados |
 | `authorization-poller` | `autorizacionComprobante` | Sin certificados |
 | `batch-importer` | Filas del manifiesto o del anchor; **solo lotes activados** | Lectura de `manifests/` y `admissions/` |
-| `delivery-worker` | RIDE, `GuardedEmailSender`, **diario de entregas en S3 (§10.5)** | Envío SES/Brevo; escritura en `deliveries/` |
+| `ride-generator` | Valida la referencia firmada, genera el RIDE y archiva la variante de la revisión | Lectura de `signed/` y escritura condicional en `delivered/` |
+| `delivery-worker` | Solicita el RIDE por referencia, aplica `GuardedEmailSender` y mantiene el **diario de entregas en S3 (§10.5)** | Envío SES/Brevo, invocación privada del generador y escritura en `deliveries/` |
 | `email-events-ingress` | Eventos SES y webhook Brevo; verificación del ambiente; custodia en S3 antes del acuse | Sin permiso de envío; escritura en `email-events/` y `suppressions/` |
 | `reconciler` | Intenciones vencidas, documentos y entregas inciertos, decisiones `ABANDONED`, huecos de serie | Lectura y escritura de estado; decisión `ABANDONED` en `admissions/` |
 | `restore-orchestrator` | Procedimiento de §7.4 con compuertas manuales | Solo durante una restauración |
@@ -686,6 +688,10 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 - La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
 - Un intento incierto puede tener un único sucesor con identidad propia y `possibleDuplicate=true`. Solo se habilita si se configura el plazo medido de conciliación, tras comprobar que ningún evento resolvió el intento original. El comportamiento por defecto conserva `UNCERTAIN`.
 - El feed publica `eventType=DELIVERY_DEFERRED` junto con el estado fiscal vigente. El diferimiento no cambia la proyección fiscal del snapshot. La cola de espera se ordena por fecha del primer diferimiento dentro del emisor, y el saldo de Brevo se reserva condicionalmente por intento.
+
+### Plantillas por emisor y ambiente
+
+El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su publicación condicional. La API administrativa y la fijación de versiones en los generadores se habilitan una vez aprobada la identidad de publicación y el mecanismo de recuperación. [Decisión del catálogo](decisions/template_catalog.md).
 
 ### 10.6 Reglas generales
 

@@ -595,3 +595,30 @@ def test_unclassified_authorization_emits_its_metric(rig: SigningTestRig) -> Non
     assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
 
     assert "UnclassifiedAuthorization" in rig.series.observer.metrics
+
+
+@pytest.mark.arch("§7.3 §10.5")
+@pytest.mark.parametrize("timestamp", ["2026-12-10T00:00:00Z", None])
+def test_fiscal_authorization_time_is_distinct_from_local_recording_time(
+    rig: SigningTestRig, timestamp: str | None
+) -> None:
+    document, intent, _receiver_client = _start(rig, received=True)
+    entry = _entry(_signed_xml(rig, document))
+    date = entry.find("fechaAutorizacion")
+    assert date is not None
+    if timestamp is None:
+        entry.remove(date)
+    else:
+        date.text = timestamp
+    authorizer = Mock()
+    authorizer.authorize.return_value = _soap(rig.access_key(document), entry)
+    _ready(rig, intent)
+
+    assert (
+        _poller(rig, authorizer).process(intent, SCOPE.environment, 1)
+        == OutboxEffectOutcome.APPLIED
+    )
+
+    header = rig.series.attributes(document_header_key(document))
+    assert header["sriAuthorizedAt"] == timestamp
+    assert isinstance(header["authorizedAt"], str)

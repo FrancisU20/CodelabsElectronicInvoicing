@@ -564,3 +564,254 @@ def test_delivery_capacity_route_requires_documents_read_scope(stage2: Template)
             "AuthorizationScopes": ["invoicing/documents.read"],
         },
     )
+
+
+@pytest.mark.arch("§9")
+def test_codelabs_mapper_is_private_and_only_the_dev_api_can_invoke_its_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    settings = Stage2Settings.read({"devCodelabsInvoiceIssuer": "codelabs-test"})
+    app = create_app(replace(Targets.from_environment(), stage2=settings))
+    template = _template(app, "DevStage", "dev")
+    production = _template(app, "ProdStage", "production")
+    alias = template.get_resource_id("AWS::Lambda::Alias", {"Properties": {"Name": "active"}})
+    private_role = template.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-client-codelabs"}}
+    )
+    api_role = template.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-api"}}
+    )
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "FunctionName": "invoicing-dev-api",
+            "Environment": {
+                "Variables": {
+                    "INVOICE_MAPPER_ARN": {"Ref": alias},
+                    "INVOICE_MAPPER_CLIENT": Match.object_like({"Ref": Match.any_value()}),
+                    "INVOICE_MAPPER_ISSUER": "codelabs-test",
+                }
+            },
+        },
+    )
+    template.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "Roles": [{"Ref": api_role}],
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        {
+                            "Action": "lambda:InvokeFunction",
+                            "Effect": "Allow",
+                            "Resource": {"Ref": alias},
+                        }
+                    ]
+                )
+            },
+        },
+    )
+    private_policies = template.find_resources(
+        "AWS::IAM::Policy",
+        {
+            "Properties": {"Roles": [{"Ref": private_role}]},
+        },
+    )
+    assert len(private_policies) == 1
+    assert all(
+        statement["Action"].startswith("logs:")
+        if isinstance(statement["Action"], str)
+        else all(action.startswith("logs:") for action in statement["Action"])
+        for resource in private_policies.values()
+        for statement in resource["Properties"]["PolicyDocument"]["Statement"]
+    )
+    assert "client-codelabs" not in dumps(template.find_resources("AWS::Lambda::Permission"))
+    production.resource_count_is("AWS::Lambda::Alias", 0)
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_ride_generator_only_accesses_fiscal_artifacts(stage2: Template) -> None:
+    generator = stage2.get_resource_id(
+        "AWS::Lambda::Function", {"Properties": {"FunctionName": "invoicing-dev-ride-generator"}}
+    )
+    role = stage2.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-ride-generator"}}
+    )
+    delivery_role = stage2.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-delivery-worker"}}
+    )
+    policy = dumps(
+        stage2.find_resources("AWS::IAM::Policy", {"Properties": {"Roles": [{"Ref": role}]}})
+    )
+    assert all(
+        needle in policy for needle in ("signed/*", "delivered/*", "s3:PutObject", "kms:ViaService")
+    )
+    assert all(
+        needle not in policy
+        for needle in (
+            "dynamodb:",
+            "ses:",
+            "sqs:",
+            "admissions/*",
+            "authorized/*",
+            "s3:PutObjectVersionTagging",
+        )
+    )
+    stage2.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "Roles": [{"Ref": delivery_role}],
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        {
+                            "Action": "lambda:InvokeFunction",
+                            "Effect": "Allow",
+                            "Resource": {"Fn::GetAtt": [generator, "Arn"]},
+                        }
+                    ]
+                )
+            },
+        },
+    )
+
+
+@pytest.mark.arch("§1.1 §9 §10.1")
+def test_dev_ses_wires_only_the_delivery_worker_and_exact_identities(
+    stage2: Template, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = {
+        "sender": "documents@example.invalid",
+        "allowlist": {"fixture": ["mailbox@example.invalid"]},
+    }
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    app = create_app(
+        replace(Targets.from_environment(), stage2=Stage2Settings.read({"devSes": settings}))
+    )
+    dev = _template(app, "DevStage", "dev")
+    stage2.resource_count_is("AWS::SES::ConfigurationSet", 0)
+    _template(app, "ProdStage", "certification").resource_count_is("AWS::SES::ConfigurationSet", 0)
+    _template(app, "ProdStage", "production").resource_count_is("AWS::SES::ConfigurationSet", 0)
+    dev.has_resource_properties("AWS::SES::ConfigurationSet", {"Name": "invoicing-dev-delivery"})
+    dev.has_resource_properties(
+        "AWS::SES::ConfigurationSetEventDestination",
+        {
+            "ConfigurationSetName": {"Ref": Match.any_value()},
+            "EventDestination": {
+                "Enabled": True,
+                "MatchingEventTypes": ["DELIVERY", "BOUNCE", "COMPLAINT", "DELIVERY_DELAY"],
+                "SnsDestination": {"TopicARN": Match.any_value()},
+            },
+        },
+    )
+    topic_policy = dev.get_resource_id(
+        "AWS::SNS::TopicPolicy",
+        {
+            "Properties": {
+                "PolicyDocument": {
+                    "Statement": Match.array_with(
+                        [
+                            Match.object_like(
+                                {
+                                    "Effect": "Allow",
+                                    "Action": "sns:Publish",
+                                    "Principal": {"Service": "ses.amazonaws.com"},
+                                    "Resource": Match.any_value(),
+                                    "Condition": {
+                                        "StringEquals": {
+                                            "aws:SourceAccount": Match.any_value(),
+                                            "aws:SourceArn": {
+                                                "Fn::Join": [
+                                                    "",
+                                                    [
+                                                        "arn:",
+                                                        {"Ref": "AWS::Partition"},
+                                                        ":ses:us-east-1:111111111111:configuration-set/"
+                                                        "invoicing-dev-delivery",
+                                                    ],
+                                                ],
+                                            },
+                                        },
+                                    },
+                                }
+                            ),
+                        ]
+                    ),
+                },
+            }
+        },
+    )
+    dev.has_resource(
+        "AWS::SES::ConfigurationSetEventDestination",
+        {"DependsOn": Match.array_with([topic_policy])},
+    )
+    assert [
+        function["Properties"]["FunctionName"]
+        for function in dev.find_resources("AWS::Lambda::Function").values()
+        if "DEV_SES_PROFILE" in function["Properties"].get("Environment", {}).get("Variables", {})
+    ] == ["invoicing-dev-delivery-worker"]
+    role = dev.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-delivery-worker"}}
+    )
+    policies = dev.find_resources("AWS::IAM::Policy")
+    grants = [
+        (policy["Properties"]["Roles"], statement)
+        for policy in policies.values()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if statement.get("Action") == "ses:SendEmail"
+    ]
+    [(roles, statement)] = grants
+    assert roles == [{"Ref": role}]
+    assert statement["Condition"] == {
+        "StringEquals": {"ses:FromAddress": "documents@example.invalid"},
+        "ForAllValues:StringEquals": {"ses:Recipients": ["mailbox@example.invalid"]},
+        "Null": {"ses:Recipients": "false"},
+    }
+    assert "identity/documents@example.invalid" in dumps(statement["Resource"])
+    assert "configuration-set/invoicing-dev-delivery" in dumps(statement["Resource"])
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_template_publisher_can_query_only_its_issuer_partition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    targets = Targets.from_environment()
+    settings = Stage2Settings.read(
+        {
+            "devCodelabsInvoiceIssuer": "codelabs-test",
+            "devTemplatePublisherRoleArn": (
+                f"arn:aws:iam::{targets.dev_account}:role/aws-reserved/sso.amazonaws.com/"
+                "AWSReservedSSO_InvoicingTemplatePublisherDev_0000000000000000"
+            ),
+        }
+    )
+    template = _template(create_app(replace(targets, stage2=settings)), "DevStage", "dev")
+    publisher = template.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-template-publisher"}}
+    )
+    template.has_resource_properties(
+        "AWS::IAM::Policy",
+        {
+            "Roles": [{"Ref": publisher}],
+            "PolicyDocument": {
+                "Statement": Match.array_with(
+                    [
+                        Match.object_like(
+                            {
+                                "Action": Match.array_with(["dynamodb:Query"]),
+                                "Condition": {
+                                    "ForAllValues:StringEquals": {
+                                        "dynamodb:LeadingKeys": [
+                                            "TEMPLATE#CERTIFICATION#codelabs-test"
+                                        ],
+                                    }
+                                },
+                            }
+                        )
+                    ]
+                )
+            },
+        },
+    )

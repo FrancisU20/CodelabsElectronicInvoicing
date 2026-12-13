@@ -12,6 +12,7 @@ class ArchivedAuthorization:
     digest: str
     number: str | None
     timestamp: str
+    sri_timestamp: str | None = None
 
     def fields(self) -> dict[str, StateScalar]:
         return {
@@ -20,4 +21,5 @@ class ArchivedAuthorization:
             "authorizedSha256": self.digest,
             "authorizationNumber": self.number,
             "authorizedAt": self.timestamp,
+            "sriAuthorizedAt": self.sri_timestamp,
         }

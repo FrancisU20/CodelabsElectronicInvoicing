@@ -19,12 +19,25 @@ from constructs import Construct
 from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
-from infra.stage2_functions import create_functions
+from infra.stage2_functions import (
+    create_codelabs_mapper,
+    create_functions,
+    create_ride_generator,
+    create_template_publisher,
+)
 from infra.stage2_mail import wire_brevo_reconciliation, wire_mail
-from infra.stage2_permissions import permit_data
+from infra.stage2_permissions import permit_data, permit_ride_evidence, permit_template_publisher
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
+from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
+from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
+from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.ports.services.invoice_mapping_wire import (
+    INVOICE_MAPPER_ARN,
+    INVOICE_MAPPER_CLIENT,
+    INVOICE_MAPPER_ISSUER,
+)
 
 QUEUE_VARIABLES = {
     "issue-interactive": "INTERACTIVE_QUEUE",
@@ -46,6 +59,8 @@ class Stage2Stack(Stack):
         )
         functions = create_functions(self, target.name, code, _variables(target))
         permit_data(self, functions, target.foundation, target.fiscal)
+        self._wire_ride_generator(target, functions["delivery-worker"], code)
+        self._wire_template_publisher(target, code)
         alarm_topic = create_operations_topic(
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
@@ -55,9 +70,9 @@ class Stage2Stack(Stack):
         self._wire_publishers(functions, queues, target, alarm_topic)
         self._wire_reconciler(functions, target, alarm_topic)
         self._wire_simulators(functions, target)
-        wire_mail(self, target.name, target.foundation, functions)
+        wire_mail(self, target, functions)
         wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
-        create_pilot_api(
+        managed_client = create_pilot_api(
             self,
             functions["api"],
             functions["email-events-ingress"],
@@ -65,6 +80,7 @@ class Stage2Stack(Stack):
             settings=target.settings,
             alarm_topic=alarm_topic,
         )
+        self._wire_client_mapper(target, functions["api"], code, managed_client)
         create_alarms(
             self,
             target.name,
@@ -77,6 +93,62 @@ class Stage2Stack(Stack):
             self, "AdmissionActivatorName", value=functions["admission-activator"].function_name
         )
         CfnOutput(self, "SignerName", value=functions["signer"].function_name)
+
+    def _wire_ride_generator(
+        self, target: Stage2Target, delivery: lambda_.Function, code: lambda_.Code
+    ) -> None:
+        function = create_ride_generator(
+            self,
+            target.name,
+            code,
+            {
+                "FISCAL_ENVIRONMENT": target.fiscal,
+                "FISCAL_BUCKET": target.foundation.buckets[StorageKind.FISCAL].bucket_name,
+            },
+        )
+        permit_ride_evidence(function, target.foundation)
+        delivery.add_environment(RIDE_GENERATOR_ARN, function.function_arn)
+        delivery.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["lambda:InvokeFunction"], resources=[function.function_arn]
+            )
+        )
+
+    def _wire_template_publisher(self, target: Stage2Target, code: lambda_.Code) -> None:
+        role = target.settings.dev_template_publisher_role_arn
+        if target.name != "dev" or role is None:
+            return
+        issuer = target.settings.dev_codelabs_invoice_issuer
+        if issuer is None or role.split(":")[4] != self.account:
+            raise ValueError("The template publisher requires the dev issuer and a dev operator")
+        function = create_template_publisher(
+            self,
+            code,
+            {**_variables(target), PUBLISHER_ROLE: role, PUBLISHER_ISSUER: issuer},
+        )
+        permit_template_publisher(function, target.foundation, TemplateScope(target.fiscal, issuer))
+        endpoint = function.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
+        CfnOutput(self, "TemplatePublisherUrl", value=endpoint.url)
+
+    def _wire_client_mapper(
+        self,
+        target: Stage2Target,
+        api: lambda_.Function,
+        code: lambda_.Code,
+        managed_client: str | None,
+    ) -> None:
+        issuer = target.settings.dev_codelabs_invoice_issuer
+        if target.name != "dev" or issuer is None:
+            return
+        if managed_client is None:
+            raise ValueError("The Codelabs invoice mapper requires the managed dev client")
+        mapper = create_codelabs_mapper(self, code)
+        api.add_environment(INVOICE_MAPPER_ARN, mapper.function_arn)
+        api.add_environment(INVOICE_MAPPER_CLIENT, managed_client)
+        api.add_environment(INVOICE_MAPPER_ISSUER, issuer)
+        api.add_to_role_policy(
+            iam.PolicyStatement(actions=["lambda:InvokeFunction"], resources=[mapper.function_arn])
+        )
 
     def _wire_publishers(
         self,

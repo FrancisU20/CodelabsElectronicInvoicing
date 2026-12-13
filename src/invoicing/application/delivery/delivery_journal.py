@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 from json import loads
@@ -6,6 +7,9 @@ from invoicing.application.delivery.delivery_notice import DeliveryNotice
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.templates.template_evidence import TemplateEvidence
+from invoicing.application.templates.template_pin import TemplatePin
+from invoicing.application.templates.template_snapshot import TemplateSnapshot
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.ulid import derive_ulid
@@ -67,6 +71,16 @@ class DeliveryJournal:
                 )
             case _:
                 raise ValueError("Delivery request is outside its scope")
+
+    def pin_email(
+        self,
+        notice: DeliveryNotice,
+        candidate: Callable[[], TemplateEvidence | None],
+        resolve: Callable[[TemplateEvidence], TemplateSnapshot],
+    ) -> TemplateSnapshot | None:
+        return TemplatePin(self._objects).select(
+            f"{notice.prefix}/email-template.json", candidate, resolve
+        )
 
     def attempted(self, notice: DeliveryNotice, provider: EmailProvider, now: datetime) -> bool:
         return self._put(

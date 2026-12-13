@@ -4,6 +4,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from invoicing.adapters.email.email_attachments import attachment
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.services.email_content import EmailContent
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
@@ -11,7 +12,11 @@ from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 if TYPE_CHECKING:
     from mypy_boto3_sesv2 import SESV2Client
-    from mypy_boto3_sesv2.type_defs import AttachmentTypeDef
+    from mypy_boto3_sesv2.type_defs import AttachmentTypeDef, BodyTypeDef
+
+
+INVOICE_EMAIL_SUBJECT = "Comprobante electrónico"
+INVOICE_EMAIL_TEXT = "Adjuntamos su comprobante electrónico."
 
 
 class SesEmailSender:
@@ -23,6 +28,8 @@ class SesEmailSender:
         *,
         configuration_set: str,
         environment: FiscalEnvironment,
+        subject: str = INVOICE_EMAIL_SUBJECT,
+        subject_prefix: str = "",
     ) -> None:
         retries: object = getattr(client.meta.config, "retries", None)
         if not isinstance(retries, dict) or retries.get("total_max_attempts") != 1:
@@ -32,6 +39,8 @@ class SesEmailSender:
         self._sender = sender
         self._configuration_set = configuration_set
         self._environment = environment
+        self._subject = subject
+        self._subject_prefix = subject_prefix
 
     def send(self, request: EmailSendRequest) -> EmailSendResult:
         attachments: list[AttachmentTypeDef] = [
@@ -52,8 +61,15 @@ class SesEmailSender:
                 ],
                 Content={
                     "Simple": {
-                        "Subject": {"Data": "Comprobante electrónico"},
-                        "Body": {"Text": {"Data": "Adjuntamos su comprobante electrónico."}},
+                        "Subject": {
+                            "Data": self._subject_prefix
+                            + (
+                                request.content.subject
+                                if request.content is not None
+                                else self._subject
+                            ),
+                        },
+                        "Body": _body(request.content),
                         "Attachments": attachments,
                     }
                 },
@@ -68,3 +84,12 @@ class SesEmailSender:
         except BotoCoreError:
             return EmailSendResult(EmailSendStatus.UNCERTAIN)
         return EmailSendResult(EmailSendStatus.ACCEPTED, response["MessageId"])
+
+
+def _body(content: EmailContent | None) -> "BodyTypeDef":
+    if content is None:
+        return {"Text": {"Data": INVOICE_EMAIL_TEXT}}
+    return {
+        "Text": {"Data": content.text, "Charset": "UTF-8"},
+        "Html": {"Data": content.html, "Charset": "UTF-8"},
+    }

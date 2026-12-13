@@ -9,6 +9,9 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import getSampleStyleSheet
 from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
+from invoicing.adapters.ride.ride_fiscal_data import RideFiscalData
+from invoicing.adapters.ride.ride_line import RideLine
 from invoicing.adapters.signing.xml_parser import parse_invoice
 
 BLUE = colors.HexColor("#173851")
@@ -17,7 +20,16 @@ BODY = getSampleStyleSheet()["Normal"]
 
 
 class InvoiceRide:
-    def render(self, signed_xml: bytes, *, authorization_number: str | None = None) -> bytes:
+    def __init__(self, layout: BrandedInvoiceLayout | None = None) -> None:
+        self._layout = layout
+
+    def render(
+        self,
+        signed_xml: bytes,
+        *,
+        authorization_number: str | None = None,
+        authorization_timestamp: str | None = None,
+    ) -> bytes:
         root = parse_invoice(signed_xml)
         if root.tag != "factura" or root.get("version") != "2.1.0":
             raise ValueError("RIDE supports factura 2.1.0")
@@ -36,24 +48,35 @@ class InvoiceRide:
             invariant=1,
         )
         barcode = Code128(key, barHeight=28, humanReadable=True)
-        document.build(
-            [
-                _paragraph("<b>FACTURA ELECTRÓNICA</b>"),
-                *_identity(root, authorization_number),
-                barcode,
-                Spacer(1, 10),
-                _detail(root),
-                *_summary(root),
-            ]
-        )
+        if self._layout is not None:
+            document.build(
+                self._layout.story(root, barcode, authorization_number, authorization_timestamp)
+            )
+            return buffer.getvalue()
+        document.build(_generic_story(root, barcode, authorization_number))
         return buffer.getvalue()
 
 
-def _identity(root: etree._Element, authorization: str | None) -> tuple[Flowable, ...]:
-    issuer = root.find("infoTributaria")
-    info = root.find("infoFactura")
-    if issuer is None or info is None:
+def _generic_story(
+    root: etree._Element, barcode: Flowable, authorization: str | None
+) -> list[Flowable]:
+    issuer, invoice = root.find("infoTributaria"), root.find("infoFactura")
+    if issuer is None or invoice is None:
         raise ValueError("Incomplete invoice for RIDE")
+    fiscal = RideFiscalData.read(root, invoice)
+    return [
+        _paragraph("<b>FACTURA ELECTRÓNICA</b>"),
+        *_identity(issuer, invoice, authorization),
+        barcode,
+        Spacer(1, 10),
+        _detail(fiscal.lines),
+        *_summary(root, fiscal),
+    ]
+
+
+def _identity(
+    issuer: etree._Element, info: etree._Element, authorization: str | None
+) -> tuple[Flowable, ...]:
     serial = "-".join(issuer.findtext(field, "") for field in ("estab", "ptoEmi", "secuencial"))
     environment = "CERTIFICACIÓN" if issuer.findtext("ambiente") == "1" else "PRODUCCIÓN"
     return (
@@ -81,45 +104,32 @@ def _identity(root: etree._Element, authorization: str | None) -> tuple[Flowable
     )
 
 
-def _detail(root: etree._Element) -> Table:
-    lines = tuple(root.findall("detalles/detalle"))
-    if not lines:
-        raise ValueError("Invoice RIDE requires line items")
-    fields = (
-        "codigoPrincipal",
-        "descripcion",
-        "cantidad",
-        "precioUnitario",
-        "descuento",
-        "precioTotalSinImpuesto",
-    )
-    rows = [["Código", "Descripción", "Cantidad", "P. unitario", "Descuento", "Subtotal"]]
-    rows.extend([item.findtext(field, "") for field in fields] for item in lines)
+def _detail(lines: tuple[RideLine, ...]) -> Table:
+    rows = [
+        ["Código", "Descripción", "Cantidad", "P. unitario", "Descuento", "Subtotal"],
+        *([line.code, line.description, *line.amounts] for line in lines),
+    ]
     return _table(rows, [60, 177, 62, 68, 70, 80], header=True)
 
 
-def _summary(root: etree._Element) -> tuple[Flowable, ...]:
+def _summary(root: etree._Element, fiscal: RideFiscalData) -> tuple[Flowable, ...]:
     information = root.findall("infoAdicional/campoAdicional")
     taxes = tuple(
-        f"Tributo {tax.findtext('codigo')}/{tax.findtext('codigoPorcentaje')} | "
-        f"Base {tax.findtext('baseImponible')} | Valor {tax.findtext('valor')}"
-        for tax in root.findall("infoFactura/totalConImpuestos/totalImpuesto")
+        f"Tributo {tax.code}/{tax.category} | Base {tax.base} | Valor {tax.amount}"
+        for tax in fiscal.taxes
     )
     payments = tuple(
-        f"Forma de pago {item.findtext('formaPago')} | Total {item.findtext('total')}"
-        for item in root.findall("infoFactura/pagos/pago")
+        f"Forma de pago {payment.code} | Total {payment.amount}" for payment in fiscal.payments
+    )
+    amounts = (
+        ("Subtotal", fiscal.subtotal),
+        ("Descuento", fiscal.discount),
+        ("Total", fiscal.total),
+        ("Moneda", fiscal.currency),
     )
     return (
         Spacer(1, 10),
-        _fields(
-            root,
-            (
-                ("Subtotal", "infoFactura/totalSinImpuestos"),
-                ("Descuento", "infoFactura/totalDescuento"),
-                ("Total", "infoFactura/importeTotal"),
-                ("Moneda", "infoFactura/moneda"),
-            ),
-        ),
+        _table([[label, value] for label, value in amounts if value], [150, 367]),
         *(_paragraph(escape(line)) for line in (*taxes, *payments)),
         *(
             _paragraph(f"<b>{escape(field.get('nombre', ''))}</b> {escape(field.text or '')}")

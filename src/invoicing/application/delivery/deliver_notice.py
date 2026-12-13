@@ -9,6 +9,7 @@ from invoicing.application.delivery.delivery_notice import DeliveryNotice
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.delivery.mail_reputation import MailReputation
+from invoicing.application.delivery.notice_email_template import NoticeEmailTemplate
 from invoicing.application.document_effects import ABSENT, append_feed
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType
@@ -52,6 +53,7 @@ class DeliverNotice:
         attempts: DeliveryAttemptIndex | None = None,
         reconcile_after: timedelta | None = None,
         reputation: MailReputation | None = None,
+        email_template: NoticeEmailTemplate | None = None,
     ) -> None:
         self._journal = journal
         self._sender = sender
@@ -60,6 +62,7 @@ class DeliverNotice:
         self._store = store
         self._attempts = attempts
         self._reputation = reputation
+        self._email_template = email_template
         if reconcile_after is not None and (reconcile_after < ATTEMPT_LEASE or attempts is None):
             raise ValueError(
                 "Possible duplicate policy requires event reconciliation and a safe lease"
@@ -102,7 +105,10 @@ class DeliverNotice:
     def _submit(
         self, notice: DeliveryNotice, provider: EmailProvider, recipient: str
     ) -> OutboxEffect:
-        request = EmailSendRequest(notice.attempt_id, recipient, notice.attachments)
+        content = self._email_template.render(notice) if self._email_template is not None else None
+        request = EmailSendRequest(
+            notice.attempt_id, recipient, notice.attachments, content=content
+        )
         claimed = False
 
         def claim() -> bool:
