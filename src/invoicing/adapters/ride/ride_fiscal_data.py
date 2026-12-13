@@ -33,5 +33,5 @@ class RideFiscalData:
             invoice.findtext("totalDescuento", ""),
             invoice.findtext("propina", ""),
             invoice.findtext("moneda", ""),
-            invoice.findtext("importeTotal", ""),
+            invoice.findtext("importeTotal") or invoice.findtext("valorModificacion") or "",
         )

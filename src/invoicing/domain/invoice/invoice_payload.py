@@ -1,5 +1,6 @@
 from collections.abc import Callable
 
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.scaled_decimal import ScaledDecimal
 
@@ -9,13 +10,19 @@ PRICE_SCALE = 6
 RATE_SCALE = 2
 
 
-def canonicalize_invoice(payload: dict[str, PayloadValue]) -> dict[str, PayloadValue]:
-    return {
+def canonicalize_invoice(
+    payload: dict[str, PayloadValue], family: DocumentFamily = DocumentFamily.INVOICE
+) -> dict[str, PayloadValue]:
+    if family is DocumentFamily.CREDIT_NOTE and "pagos" in payload:
+        raise ValueError("A credit note does not contain payments")
+    canonical = {
         **payload,
         "total": _decimal(payload.get("total"), CURRENCY_SCALE),
         "detalles": _entries(payload.get("detalles"), _line),
-        "pagos": _entries(payload.get("pagos"), _payment),
     }
+    if family is DocumentFamily.INVOICE:
+        canonical["pagos"] = _entries(payload.get("pagos"), _payment)
+    return canonical
 
 
 def _entries(

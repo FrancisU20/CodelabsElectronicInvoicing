@@ -51,11 +51,37 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 
 El cierre de T2.12 aplica a factura individual. La secuencia 1 de P-03 requiere reentrega en la etapa 3 y su prueba con restauración en la etapa 5. Las variantes de lotes de P-02 corresponden a la etapa 4. La conmutación y reapertura de P-12 se acreditan en la etapa 5. [Criterio aprobado de cierre](architecture/decisions/stage_two_acceptance.md).
 
-### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
+### Etapa 3 · Seis familias y revisiones
+
+#### 3a · Generalización, nota de crédito, correcciones y reentregas
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T3.1** Familias de comprobante y nota de crédito | Contrato por tipo sobre la admisión existente. Nota de crédito 04 con referencia a factura autorizada, XML 1.1.0, firma verificable, RIDE y entrega. Perfil deshabilitado por defecto hasta evidencia en celcer. | Valores y bytes de factura estables, replay, aislamiento P-07, validación XSD y firma, RIDE y entrega compartida. | §2.2, §4.1, §6, §7.2, §9, §10 |
+| **T3.2** Correcciones y revisiones | Corrección por `correctionId`, revisión bajo el mismo documento y serialización frente a workers de una revisión anterior. Validación con el asesor tributario del tope acumulado de varias notas de crédito sobre una misma factura. | P-05 sin restauración y replay de corrección de P-09. | §4, §6.2, §7.2 |
+| **T3.3** Reentregas y anulaciones | Reentrega por `deliveryRequestId` y solicitud de anulación por `cancellationRef` con diario durable y autorización por emisor. | Reentrega de P-03 sin PITR. Replay de reentrega y anulación de P-09. | §6, §6.2, §10.5 |
+| **T3.4** Promoción fiscal y matriz de replay | Aislamiento entre generaciones del emisor. Consolidación de P-09 para correcciones, reentregas, lotes y anulaciones con claves de transporte iguales y distintas. | P-06 con intención retenida en certificación. P-09 completa como matriz de trazabilidad, con escenario de lotes ejecutable en etapa 4 y PITR en etapa 5. | §1.1, §6.2, §7.4, §17 |
+
+#### 3b · Retención y guía de remisión
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T3.5** Comprobante de retención | Tipo 07, validación fiscal, esquema soportado, firma, RIDE, entrega y perfil acotado al ambiente. | XSD, firma, clave y serie 07, replay y aislamiento del emisor. | §2, §6, §7.2, §9, §10 |
+| **T3.6** Guía de remisión | Tipo 06, información de traslado y destinatarios, esquema soportado, firma, RIDE y entrega. | XSD, firma, clave y serie 06, replay y aislamiento del emisor. | §2, §6, §7.2, §9, §10 |
+
+#### 3c · Nota de débito y liquidación de compra
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T3.7** Nota de débito | Tipo 05 con documento modificado, motivos y valores, esquema soportado, firma, RIDE y entrega. | XSD, firma, clave y serie 05, replay y rechazo de referencia ajena. | §2, §6, §7.2, §9, §10 |
+| **T3.8** Liquidación de compra | Tipo 03, esquema soportado, firma, RIDE y entrega. Bloqueo en `PRODUCTION` hasta el criterio escrito del asesor tributario. | XSD, firma, clave y serie 03, replay y bloqueo en producción. | §2, §6, §7.2, §9, §10.3 |
+
+Antes del primer despliegue en dev, Francisco conserva la audiencia del segundo cliente en `stage2.devAudiences` (O3). Antes de la aceptación de etapa 3 en dev, se explica la demora de despacho del issue #38. El ensayo P-03 secuencia 1 y P-05 con restauración siguen en etapa 5.
+
+### Etapas 4 y 5 · Resumen
 
 | Etapa | Tareas previstas |
 |---|---|
-| **3 · Seis familias** | Adaptadores XML por tipo; correcciones, reentregas y anulaciones con clave de negocio; P-05 (sin restauración), P-06, P-09 completa |
 | **4 · Masivo** | Lotes en línea y por manifiesto, `batch-importer` con checkpoint, contadores transaccionales; P-02 en lotes, P-08, P-15 |
 | **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-03 secuencia 1, P-05, P-12 completo, ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
 

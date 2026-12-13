@@ -20,6 +20,7 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
+    CREDIT_NOTE,
     DELIVERY_CAPACITY,
     DOCUMENT,
     DOWNLOAD,
@@ -124,7 +125,7 @@ class M2mHandler:
     ) -> HttpResponse:
         if route.action == DELIVERY_CAPACITY:
             return self._delivery_capacity(target)
-        if route.action in {INVOICE, DOCUMENT}:
+        if route.action in {INVOICE, CREDIT_NOTE, DOCUMENT}:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
             return self._feed.handle(self._scope(client_id, target), request)

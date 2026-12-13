@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 SOURCE = Path(__file__).resolve().parents[2] / "src" / "invoicing"
-PURE_LAYERS = ("domain", "application")
+PURE_LAYERS = ("domain", "application", "ports")
 INFRASTRUCTURE_PACKAGES = (
     "boto3",
     "botocore",

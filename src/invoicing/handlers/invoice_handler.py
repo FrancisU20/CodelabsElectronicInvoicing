@@ -4,8 +4,13 @@ from functools import partial
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
+    CREDIT_NOTE_DISABLED,
     DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
+    MODIFIED_DOCUMENT_BUYER_MISMATCH,
+    MODIFIED_DOCUMENT_NOT_AUTHORIZED,
+    MODIFIED_DOCUMENT_NOT_FOUND,
+    MODIFIED_DOCUMENT_VALUE_EXCEEDED,
     NOT_CONFIRMED,
     NOT_FOUND,
     UNAVAILABLE,
@@ -16,10 +21,12 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.signing.signing_error import SigningError
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
+from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE
 
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -31,6 +38,11 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     NOT_FOUND: (404, {}),
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
+    CREDIT_NOTE_DISABLED: (403, {}),
+    MODIFIED_DOCUMENT_NOT_FOUND: (404, {}),
+    MODIFIED_DOCUMENT_NOT_AUTHORIZED: (422, {}),
+    MODIFIED_DOCUMENT_BUYER_MISMATCH: (422, {}),
+    MODIFIED_DOCUMENT_VALUE_EXCEEDED: (422, {}),
 }
 
 
@@ -46,8 +58,12 @@ class InvoiceHandler:
         self._prepare_invoice = prepare_invoice
 
     def handle(self, scope: AdmissionScope, request: HttpRequest) -> HttpResponse:
-        invoice_path = f"/v1/issuers/{quote(scope.issuer_id, safe='')}/invoices"
-        if request.method == "POST" and request.path == invoice_path:
+        issuer_path = f"/v1/issuers/{quote(scope.issuer_id, safe='')}"
+        family = {
+            f"{issuer_path}/{INVOICE}": DocumentFamily.INVOICE,
+            f"{issuer_path}/{CREDIT_NOTE}": DocumentFamily.CREDIT_NOTE,
+        }.get(request.path)
+        if request.method == "POST" and family is not None:
             keys = [
                 value
                 for name, value in request.headers.items()
@@ -55,24 +71,30 @@ class InvoiceHandler:
             ]
             if len(keys) != 1:
                 return json_response(400, {"code": INVALID_REQUEST})
-            return self.post(scope, keys[0], request.body)
+            return self.post(scope, keys[0], request.body, family)
         if request.method == "GET" and request.path.startswith(DOCUMENTS_PATH):
             identifier = request.path.removeprefix(DOCUMENTS_PATH)
             if identifier and "/" not in identifier:
                 return self.get(scope, identifier)
         return json_response(404, {"code": NOT_FOUND})
 
-    def post(self, scope: AdmissionScope, idempotency_key: str, body: str) -> HttpResponse:
+    def post(
+        self,
+        scope: AdmissionScope,
+        idempotency_key: str,
+        body: str,
+        family: DocumentFamily = DocumentFamily.INVOICE,
+    ) -> HttpResponse:
         try:
             payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             validated = self._validate_invoice(payload)
-            request = InvoiceRequest.from_payload(scope, idempotency_key, validated)
+            request = InvoiceRequest.from_payload(scope, idempotency_key, validated, family)
         except (ValueError, RecursionError):
             return json_response(400, {"code": INVALID_REQUEST})
         try:
             before_anchor = (
                 partial(self._verify_mapping, body, idempotency_key)
-                if self._prepare_invoice is not None
+                if self._prepare_invoice is not None and family is DocumentFamily.INVOICE
                 else None
             )
             outcome = self._service.admit(request, before_anchor=before_anchor)

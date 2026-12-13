@@ -12,6 +12,7 @@ from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, T
 from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
 from invoicing.adapters.ride.ride_fiscal_data import RideFiscalData
 from invoicing.adapters.ride.ride_line import RideLine
+from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.xml_parser import parse_invoice
 
 BLUE = colors.HexColor("#173851")
@@ -31,8 +32,7 @@ class InvoiceRide:
         authorization_timestamp: str | None = None,
     ) -> bytes:
         root = parse_invoice(signed_xml)
-        if root.tag != "factura" or root.get("version") != "2.1.0":
-            raise ValueError("RIDE supports factura 2.1.0")
+        profile = DocumentXmlProfile.identify(root)
         key = root.findtext("infoTributaria/claveAcceso")
         if key is None or len(key) != 49 or not key.isascii() or not key.isdecimal():
             raise ValueError("Missing fiscal access key")
@@ -44,28 +44,28 @@ class InvoiceRide:
             leftMargin=36,
             topMargin=36,
             bottomMargin=36,
-            title="RIDE factura electrónica",
+            title=f"RIDE {profile.title.lower()}",
             invariant=1,
         )
         barcode = Code128(key, barHeight=28, humanReadable=True)
-        if self._layout is not None:
+        if self._layout is not None and profile.root == "factura":
             document.build(
                 self._layout.story(root, barcode, authorization_number, authorization_timestamp)
             )
             return buffer.getvalue()
-        document.build(_generic_story(root, barcode, authorization_number))
+        document.build(_generic_story(root, barcode, authorization_number, profile))
         return buffer.getvalue()
 
 
 def _generic_story(
-    root: etree._Element, barcode: Flowable, authorization: str | None
+    root: etree._Element, barcode: Flowable, authorization: str | None, profile: DocumentXmlProfile
 ) -> list[Flowable]:
-    issuer, invoice = root.find("infoTributaria"), root.find("infoFactura")
+    issuer, invoice = root.find("infoTributaria"), root.find(profile.information)
     if issuer is None or invoice is None:
         raise ValueError("Incomplete invoice for RIDE")
     fiscal = RideFiscalData.read(root, invoice)
     return [
-        _paragraph("<b>FACTURA ELECTRÓNICA</b>"),
+        _paragraph(f"<b>{profile.title.upper()}</b>"),
         *_identity(issuer, invoice, authorization),
         barcode,
         Spacer(1, 10),
@@ -96,6 +96,9 @@ def _identity(
                 ("Receptor", "razonSocialComprador"),
                 ("Identificación", "identificacionComprador"),
                 ("Fecha de emisión", "fechaEmision"),
+                ("Documento modificado", "numDocModificado"),
+                ("Emisión del documento modificado", "fechaEmisionDocSustento"),
+                ("Motivo", "motivo"),
                 ("Obligado a llevar contabilidad", "obligadoContabilidad"),
             ),
         ),

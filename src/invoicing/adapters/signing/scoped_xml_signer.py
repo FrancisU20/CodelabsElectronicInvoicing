@@ -9,6 +9,7 @@ from lxml import etree
 from signxml.exceptions import SignXMLException
 
 from invoicing.adapters.signing.active_certificate import ActiveCertificate
+from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
 from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
@@ -145,13 +146,14 @@ def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Elem
     try:
         key = AccessKey.decode(access_key)
         root = parse_invoice(request.unsigned_xml)
+        profile = DocumentXmlProfile.identify(root)
     except (ValueError, etree.LxmlError):
         raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
     if (
         key.fiscal_environment != request.environment.sri_code
         or root.findtext("infoTributaria/ambiente") != key.fiscal_environment
         or root.findtext("infoTributaria/claveAcceso") != access_key
-        or not _matches_access_key(root, key)
+        or not _matches_access_key(root, key, profile)
         or root.get("id") != INVOICE_ID
         or root.find(f".//{DS}Signature") is not None
     ):
@@ -159,7 +161,7 @@ def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Elem
     return root
 
 
-def _matches_access_key(root: etree._Element, key: AccessKey) -> bool:
+def _matches_access_key(root: etree._Element, key: AccessKey, profile: DocumentXmlProfile) -> bool:
     expected = {
         "infoTributaria/ruc": key.issuer_tax_id,
         "infoTributaria/codDoc": key.document_type,
@@ -167,6 +169,6 @@ def _matches_access_key(root: etree._Element, key: AccessKey) -> bool:
         "infoTributaria/estab": key.establishment,
         "infoTributaria/ptoEmi": key.emission_point,
         "infoTributaria/secuencial": key.sequential,
-        "infoFactura/fechaEmision": key.issue_date.strftime("%d/%m/%Y"),
+        f"{profile.information}/fechaEmision": key.issue_date.strftime("%d/%m/%Y"),
     }
     return all(root.findtext(path) == value for path, value in expected.items())

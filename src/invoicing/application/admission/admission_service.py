@@ -21,8 +21,10 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.business_reservation import BusinessReservation
+from invoicing.application.admission.credit_note_reference import prepare_credit_note
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -50,6 +52,7 @@ class AdmissionService:
         observer: TransitionObserver,
         validate_size: Callable[[InvoiceRequest], None] | None = None,
     ) -> None:
+        self._store = state
         self._journal = AdmissionJournal(objects)
         self._state = AdmissionState(state, observer)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
@@ -108,6 +111,8 @@ class AdmissionService:
                 if anchor is None:
                     return self._business_replay(request, existing)
         if anchor is None:
+            if request.family is DocumentFamily.CREDIT_NOTE:
+                request = prepare_credit_note(self._store, self._journal, request)
             if self._validate_size is not None:
                 self._validate_size(request)
             if before_anchor is not None:

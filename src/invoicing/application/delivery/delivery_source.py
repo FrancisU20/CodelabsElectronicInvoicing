@@ -9,10 +9,12 @@ from invoicing.application.delivery.ride_generator import RideGenerator
 from invoicing.application.delivery.ride_request import RideRequest
 from invoicing.application.delivery.ride_selection_missing import RideSelectionMissing
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.application.signing.signed_revision import SignedRevision
 from invoicing.application.templates.template_catalog import TemplateCatalog
 from invoicing.application.templates.template_channel import TemplateChannel
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_ref import ObjectRef
@@ -92,6 +94,12 @@ class DeliverySource:
         fiscal = (
             self._authorization_ref(header) if authorized else ObjectRef(signed.key, signed.version)
         )
+        series = header.attributes.get("seriesKey")
+        family = (
+            DocumentFamily(SeriesIdentity.read(series).document_type)
+            if isinstance(series, str)
+            else DocumentFamily.INVOICE
+        )
         ride = self._generate_ride(
             RideRequest(
                 progress,
@@ -99,14 +107,17 @@ class DeliverySource:
                 authorized,
                 number if authorized and isinstance(number, str) else None,
                 timestamp if authorized and isinstance(timestamp, str) else None,
-            )
+            ),
+            family,
         )
         return DeliveryNotice(
-            progress, request_id, intent_id, recipient, (fiscal, ride), authorized
+            progress, request_id, intent_id, recipient, (fiscal, ride), authorized, family=family
         )
 
-    def _generate_ride(self, request: RideRequest) -> ObjectRef:
-        if self._templates is None:
+    def _generate_ride(
+        self, request: RideRequest, family: DocumentFamily = DocumentFamily.INVOICE
+    ) -> ObjectRef:
+        if self._templates is None or family is DocumentFamily.CREDIT_NOTE:
             return self._ride.generate(request)
         try:
             return self._ride.generate(replace(request, recover_only=True))

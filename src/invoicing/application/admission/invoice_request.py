@@ -1,16 +1,24 @@
+import re
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
 from invoicing.domain.hashing.payload_hash import payload_hash
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
+from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.invoice.invoice_payload import canonicalize_invoice
 
-INVOICE_DOCUMENT_TYPE = "01"
+CREDIT_NOTE_OPERATION = "CREDIT_NOTE"
+MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
+MODIFIED_NUMBER = "numDocModificado"
+MODIFIED_DATE = "fechaEmisionDocSustento"
+CREDIT_NOTE_REASON = "motivo"
+DOCUMENT_IDENTIFIER = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,33 +30,67 @@ class InvoiceRequest:
     payload: dict[str, JsonValue]
     number: InvoiceNumber
 
+    @property
+    def family(self) -> DocumentFamily:
+        return DocumentFamily(self.number.series.document_type)
+
+    @property
+    def operation(self) -> str:
+        return _operation(self.family)
+
     @classmethod
     def from_payload(
-        cls, scope: AdmissionScope, idempotency_key: str, payload: dict[str, PayloadValue]
+        cls,
+        scope: AdmissionScope,
+        idempotency_key: str,
+        payload: dict[str, PayloadValue],
+        family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
-        canonical = canonicalize_invoice(payload)
-        normalized = normalize_payload(canonical)
-        if (
-            not isinstance(normalized, dict)
-            or normalized.get("documentType") != INVOICE_DOCUMENT_TYPE
-        ):
-            raise ValueError("Expected an invoice payload")
-        external_id = normalized.get("externalId")
-        if not isinstance(external_id, str) or not external_id:
-            raise ValueError("External ID is required")
-        InvoiceBody.read(normalized)
-        delivery_recipient(normalized)
-        number = InvoiceNumber.read(scope, normalized, INVOICE_DOCUMENT_TYPE)
+        canonical = canonicalize_invoice(payload, family)
+        normalized, external_id = _validate_payload(normalize_payload(canonical), family)
+        number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()
+        operation = _operation(family)
         key = AdmissionKey(
-            scope.environment, scope.issuer_id, scope.client_id, INVOICE_OPERATION, idempotency_key
+            scope.environment, scope.issuer_id, scope.client_id, operation, idempotency_key
         )
         return cls(
             scope,
             key.encode(),
             external_id,
-            payload_hash(INVOICE_OPERATION, scope.environment, scope.issuer_id, canonical),
+            payload_hash(operation, scope.environment, scope.issuer_id, canonical),
             normalized,
             number,
         )
+
+
+def _validate_payload(
+    payload: JsonValue, family: DocumentFamily
+) -> tuple[dict[str, JsonValue], str]:
+    if not isinstance(payload, dict) or payload.get("documentType") != family:
+        raise ValueError("Document type does not match the admission route")
+    external_id = payload.get("externalId")
+    if not isinstance(external_id, str) or not external_id:
+        raise ValueError("External ID is required")
+    InvoiceBody.read(payload, family)
+    delivery_recipient(payload)
+    if family is DocumentFamily.CREDIT_NOTE:
+        _validate_credit_note(payload)
+    return payload, external_id
+
+
+def _validate_credit_note(payload: dict[str, JsonValue]) -> None:
+    identifier = payload.get(MODIFIED_DOCUMENT_ID)
+    reason = optional_text(payload.get(CREDIT_NOTE_REASON), 300)
+    if (
+        not isinstance(identifier, str)
+        or not DOCUMENT_IDENTIFIER.fullmatch(identifier)
+        or reason is None
+        or any(field in payload for field in (MODIFIED_NUMBER, MODIFIED_DATE, "codDocModificado"))
+    ):
+        raise ValueError("Invalid modified document or reason")
+
+
+def _operation(family: DocumentFamily) -> str:
+    return INVOICE_OPERATION if family is DocumentFamily.INVOICE else CREDIT_NOTE_OPERATION

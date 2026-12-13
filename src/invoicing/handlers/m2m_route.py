@@ -10,6 +10,7 @@ FEED = "invoicing/feed.read"
 SERIES = "invoicing/series.manage"
 DOWNLOAD = "download-urls"
 INVOICE = "invoices"
+CREDIT_NOTE = "credit-notes"
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
@@ -19,7 +20,7 @@ SERIES_PATH = re.compile(r"series/[^/]+/gap-resolutions")
 ISSUER_ROUTES = {
     ("POST", INVOICE): WRITE,
     ("POST", "purchase-settlements"): WRITE,
-    ("POST", "credit-notes"): WRITE,
+    ("POST", CREDIT_NOTE): WRITE,
     ("POST", "debit-notes"): WRITE,
     ("POST", "waybills"): WRITE,
     ("POST", "withholding-certificates"): WRITE,
