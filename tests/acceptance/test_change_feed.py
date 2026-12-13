@@ -2,9 +2,10 @@ import json
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from functools import reduce
-from itertools import repeat
+from itertools import product, repeat
 
 import pytest
+from boto3 import Session
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.document_effects import append_feed
@@ -26,11 +27,14 @@ from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
+from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import FEED_EVENTS, SeriesTestRig
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.integration.acceptance_stores import AcceptanceStores
+from tests.integration.aws_acceptance import isolated_stores
 
 TARGET = AdmissionTarget("issuer-test", FiscalEnvironment.CERTIFICATION)
 OTHER_ISSUER = AdmissionTarget("other-issuer", TARGET.environment)
@@ -54,7 +58,7 @@ def feed(store: MemoryStateStore, clock: MemoryClock) -> ChangeFeed:
     return ChangeFeed(store, clock, bytes(range(32)))
 
 
-def _write(store: MemoryStateStore, number: int, count: int, *, at: datetime = START) -> None:
+def _write(store: StateStore, number: int, count: int, *, at: datetime = START) -> None:
     document = DocumentProgress(TARGET, f"test-doc-{number:03}", 1)
     store.transact(append_feed(store, document, FiscalStatus.ACCEPTED, at))
     if count > 1:
@@ -76,14 +80,34 @@ def test_p11_returns_exact_suffix_at_digit_boundaries(
     store: MemoryStateStore, feed: ChangeFeed, start: int, size: int
 ) -> None:
     _write(store, 1, 105)
+    _assert_exact_suffix(feed, start, size)
+
+
+@pytest.mark.integration
+@pytest.mark.arch("P-11(a)")
+def test_dev_feed_returns_exact_suffix_for_all_boundary_cursors(dev_aws_session: Session) -> None:
+    with isolated_stores(dev_aws_session) as stores:
+        _write(stores.state, 1, 105)
+        feed = _feed(stores.state)
+        tuple(
+            map(
+                lambda window: _assert_exact_suffix(feed, *window),
+                product((0, 9, 10, 99, 100), (1, 3, 4, 7)),
+            )
+        )
+
+
+def _assert_exact_suffix(feed: ChangeFeed, start: int, size: int) -> None:
     cursor = feed.changes(TARGET, None, start).cursor if start else None
     assert tuple(_read(feed, size, cursor)) == tuple(range(start + 1, 106))
 
 
 @pytest.mark.arch("P-11")
 def test_p11_requery_after_empty_page_delivers_concurrent_suffix(
-    store: MemoryStateStore, feed: ChangeFeed
+    acceptance_stores: AcceptanceStores,
 ) -> None:
+    store = acceptance_stores.state
+    feed = _feed(store)
     _write(store, 1, 99)
 
     def consume(
@@ -284,7 +308,7 @@ def test_snapshot_and_replay_clear_gap_when_document_returns_to_order_hold(
 FEED_PATH = "/v1/issuers/issuer-test"
 
 
-def _feed(store: MemoryStateStore) -> ChangeFeed:
+def _feed(store: StateStore) -> ChangeFeed:
     return ChangeFeed(store, MemoryClock(START), bytes(range(32)))
 
 

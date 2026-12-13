@@ -85,7 +85,7 @@ def test_signed_document_enqueues_dispatch_in_the_signing_transaction(rig: Signi
 
     def sign_and_conflict(request: SigningRequest) -> bytes:
         signed = rig.signer.sign(request)
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return signed
 
     rig.signer_spy.sign.side_effect = sign_and_conflict
@@ -123,7 +123,7 @@ def test_received_result_releases_the_turn_and_wakes_the_next_number_atomically(
 
     def receive_and_conflict(environment: FiscalEnvironment, content: bytes) -> SriReception:
         assert environment == SCOPE.environment and content
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return SriReception(ReceptionStatus.RECEIVED, response=b"fixture-ack")
 
     receiver.receive.side_effect = receive_and_conflict
@@ -346,7 +346,7 @@ def test_replaying_a_pre_send_failure_opens_the_circuit_without_sending_again(
     breaker = StateKey(f"SOAP_LIMIT#{SCOPE.environment}#validarComprobante", "BREAKER")
 
     def fail_and_conflict(_environment: FiscalEnvironment, _content: bytes) -> SriReception:
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return SriReception(
             ReceptionStatus.PRE_SEND_FAILURE,
             transport_failure=TransportFailure.CONNECT_ERROR,
