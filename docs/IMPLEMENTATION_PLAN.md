@@ -49,13 +49,15 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 | **T2.15** Plantillas por emisor | Catálogo versionado de correo y RIDE, propiedad por cliente y publicación por ambiente | Aislamiento de dos emisores y reversión de versiones | §9, §10 |
 | **T2.12** Cierre de la etapa 2 | Pruebas de aceptación ejecutables con `pytest -m integration` contra `dev`, con evidencia sanitizada | P-01, P-02 (a)(b)(c), P-03, P-04, P-10, P-11 y P-12 (a)(c)(d) | §16, §17 |
 
+El cierre de T2.12 aplica a factura individual. La secuencia 1 de P-03 requiere reentrega en la etapa 3 y su prueba con restauración en la etapa 5. Las variantes de lotes de P-02 corresponden a la etapa 4. La conmutación y reapertura de P-12 se acreditan en la etapa 5. [Criterio aprobado de cierre](architecture/decisions/stage_two_acceptance.md).
+
 ### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
 
 | Etapa | Tareas previstas |
 |---|---|
 | **3 · Seis familias** | Adaptadores XML por tipo; correcciones, reentregas y anulaciones con clave de negocio; P-05 (sin restauración), P-06, P-09 completa |
 | **4 · Masivo** | Lotes en línea y por manifiesto, `batch-importer` con checkpoint, contadores transaccionales; P-02 en lotes, P-08, P-15 |
-| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-05, P-12 (b), ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
+| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-03 secuencia 1, P-05, P-12 completo, ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
 
 ### Pendientes identificados en T0.3
 

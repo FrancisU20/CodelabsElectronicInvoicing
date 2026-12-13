@@ -17,6 +17,7 @@ from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.scaled_decimal import ScaledDecimal
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.invoice_handler import InvoiceHandler
+from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
@@ -25,11 +26,13 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
+from invoicing.ports.state.state_store import StateStore
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.integration.acceptance_stores import AcceptanceStores
 
 SCOPE = AdmissionScope(
     "issuer-test", "client-test", FiscalEnvironment.CERTIFICATION, 7, "9999999999001"
@@ -54,7 +57,7 @@ def _journal_root(transport_key: str) -> str:
     return f"admissions/CERTIFICATION/issuer-test/{key.encode()}"
 
 
-def _anchor_id(objects: MemoryObjectStore, transport_key: str = "request-alpha") -> str:
+def _anchor_id(objects: ObjectStore, transport_key: str = "request-alpha") -> str:
     record = objects.get(f"{_journal_root(transport_key)}/anchor.json")
     assert record is not None
     identifier = json.loads(record.content)["id"]
@@ -62,15 +65,15 @@ def _anchor_id(objects: MemoryObjectStore, transport_key: str = "request-alpha")
     return identifier
 
 
-def _intents(store: MemoryStateStore, document_id: str) -> int:
+def _intents(store: StateStore, document_id: str) -> int:
     return len(
         store.query_strong(StateRange(f"DOC#{document_id}", "INTENT#", "INTENT#~"), limit=10).items
     )
 
 
 def _client(
-    objects: MemoryObjectStore,
-    state: MemoryStateStore,
+    objects: ObjectStore,
+    state: StateStore,
     faults: MemoryFaultInjector,
     clock: MemoryClock | None = None,
 ) -> InvoiceHandler:
@@ -87,10 +90,12 @@ def _validate_invoice(payload: PayloadValue) -> dict[str, PayloadValue]:
     return {**payload, "total": ScaledDecimal(total, 2)}
 
 
-@pytest.mark.arch("§4.1")
+@pytest.mark.arch("§4.1 P-02(a)(b)")
 @pytest.mark.parametrize("point", [AFTER_ANCHOR, AFTER_RESERVATION, AFTER_COMMIT, AFTER_ACTIVATION])
-def test_post_recovers_same_document_after_interruption(point: FaultPoint) -> None:
-    objects, state = MemoryObjectStore(), MemoryStateStore()
+def test_post_recovers_same_document_after_interruption(
+    point: FaultPoint, acceptance_stores: AcceptanceStores
+) -> None:
+    objects, state = acceptance_stores.objects, acceptance_stores.state
     handler = _client(objects, state, MemoryFaultInjector(frozenset({point})))
     with pytest.raises(InjectedFault):
         handler.post(SCOPE, "request-alpha", BODY)
@@ -124,10 +129,31 @@ def test_post_recovers_same_document_after_interruption(point: FaultPoint) -> No
     assert confirmed_anchor.content == anchor.content
 
 
+@pytest.mark.arch("§4.1 P-02(b)")
+def test_direct_post_replay_recovers_commit_when_transport_loses_first_response(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    objects, state = acceptance_stores.objects, acceptance_stores.state
+    interrupted = _client(objects, state, MemoryFaultInjector(frozenset({AFTER_COMMIT})))
+    with pytest.raises(InjectedFault):
+        interrupted.post(SCOPE, "request-alpha", BODY)
+    identifier = _anchor_id(objects)
+    assert _intents(state, identifier) == 0
+
+    restarted = _client(objects, state, MemoryFaultInjector())
+    replay = restarted.post(SCOPE, "request-alpha", BODY)
+    assert replay.status_code == 202 and replay.headers.get("Idempotent-Replay") == "true"
+    assert json.loads(replay.body)["id"] == identifier
+    assert _intents(state, identifier) == 1
+    assert len(state.query_strong(FEED_EVENTS, limit=10).items) == 1
+
+
 @pytest.mark.arch("§4.1")
-@pytest.mark.arch("§6.2")
-def test_post_supersedes_interleaved_anchor_and_replays_winner() -> None:
-    objects, state = MemoryObjectStore(), MemoryStateStore()
+@pytest.mark.arch("§6.2 P-02(c)")
+def test_post_supersedes_interleaved_anchor_and_replays_winner(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    objects, state = acceptance_stores.objects, acceptance_stores.state
     first = _client(objects, state, MemoryFaultInjector(frozenset({AFTER_ANCHOR})))
     with pytest.raises(InjectedFault):
         first.post(SCOPE, "request-alpha", BODY)

@@ -31,6 +31,7 @@ from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.integration.acceptance_stores import AcceptanceStores
 
 DOC = "/v1/documents/fiscal-fixture"
 PROFILE = StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE")
@@ -53,10 +54,11 @@ class SigningSpy:
 
 
 class SecurityRig:
-    def __init__(self) -> None:
-        self.store = MemoryStateStore()
+    def __init__(self, stores: AcceptanceStores | None = None) -> None:
+        selected = stores or AcceptanceStores(MemoryStateStore(), MemoryObjectStore())
+        self.store = selected.state
         self.clock = MemoryClock(START)
-        self.objects = MemoryObjectStore()
+        self.objects = selected.objects
         self.signer = SigningSpy()
         self.observer = RecordingTransitionObserver()
         self.feed = Mock()
@@ -164,9 +166,11 @@ class SecurityRig:
 
 @pytest.mark.arch("§9 P-10")
 def test_blocking_denies_new_download_despite_warm_api_cache(
-    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    acceptance_stores: AcceptanceStores,
 ) -> None:
-    rig = SecurityRig()
+    rig = SecurityRig(acceptance_stores)
     get_strong = rig.store.get_strong
     revision_key = StateKey("DOC#fiscal-fixture", "REV#1")
 

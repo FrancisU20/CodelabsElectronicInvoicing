@@ -22,6 +22,7 @@ from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.handlers.invoice_handler import InvoiceHandler
+from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -31,6 +32,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
+from invoicing.ports.state.state_store import StateStore
 from tests.acceptance.test_invoice_admission import (
     BODY,
     BUSINESS_KEY,
@@ -47,6 +49,7 @@ from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.integration.acceptance_stores import AcceptanceStores
 
 RESERVATION_LIFETIME = timedelta(minutes=15)
 
@@ -73,7 +76,7 @@ def _admission_key(transport_key: str) -> str:
 
 
 def _stop_admission(
-    journal: MemoryObjectStore, state: MemoryStateStore, clock: MemoryClock, point: FaultPoint
+    journal: ObjectStore, state: StateStore, clock: MemoryClock, point: FaultPoint
 ) -> str:
     handler = _client(journal, state, MemoryFaultInjector(frozenset({point})), clock)
     with pytest.raises(InjectedFault):
@@ -168,11 +171,13 @@ def test_reconciler_activates_committed_admission_instead_of_abandoning(
     assert len(state.query_strong(FEED_EVENTS, limit=10).items) == 1
 
 
-@pytest.mark.arch("§4.1")
-def test_activator_recovers_committed_admission_before_due(
-    journal: MemoryObjectStore, state: MemoryStateStore, clock: MemoryClock
+@pytest.mark.arch("§4.1 P-02(a)")
+@pytest.mark.parametrize("point", (AFTER_RESERVATION, AFTER_COMMIT))
+def test_activator_recovers_only_committed_admission_before_due(
+    acceptance_stores: AcceptanceStores, clock: MemoryClock, point: FaultPoint
 ) -> None:
-    identifier = _stop_admission(journal, state, clock, AFTER_COMMIT)
+    state, journal = acceptance_stores.state, acceptance_stores.objects
+    identifier = _stop_admission(journal, state, clock, point)
     activator = AdmissionActivator(
         AdmissionState(state, observer=RecordingTransitionObserver()),
         AdmissionJournal(journal),
@@ -180,9 +185,16 @@ def test_activator_recovers_committed_admission_before_due(
     )
     key = admission_state_key(_admission_key("request-alpha"))
 
-    assert activator.activate(key, SCOPE.environment)
+    committed = point == AFTER_COMMIT
+    assert activator.activate(key, SCOPE.environment) == committed
     assert not activator.activate(key, SCOPE.environment)
-    assert _intents(state, identifier) == 1
+    assert _intents(state, identifier) == int(committed)
+    assert len(state.query_strong(FEED_EVENTS, limit=10).items) == int(committed)
+    if not committed:
+        assert all(
+            not journal.list_prefix(prefix, limit=1).objects
+            for prefix in ("claim/", "signed/", "attempts/")
+        )
 
 
 @pytest.mark.arch("§7.1")

@@ -57,6 +57,7 @@ from tests.fakes.memory_sri_client import MemorySriClient
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.memory_xml_signer import MemoryXmlSigner
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.integration.acceptance_stores import AcceptanceStores
 
 SERIES = SeriesIdentity(SCOPE.environment, SCOPE.issuer_ruc, "001", "001", "01")
 CUT = SeriesCut(1041, date(2026, 12, 10), "erp-export-fixture")
@@ -66,12 +67,13 @@ START = datetime(2026, 12, 10, tzinfo=UTC)
 
 
 class SeriesTestRig:
-    def __init__(self) -> None:
-        self.state = MemoryStateStore()
+    def __init__(self, stores: AcceptanceStores | None = None) -> None:
+        selected = stores or AcceptanceStores(MemoryStateStore(), MemoryObjectStore())
+        self.state = selected.state
         self.state.transact(
             (StatePut(StateItem(StateKey(f"CLIENT#{SCOPE.client_id}", "PROFILE"), {})),)
         )
-        self.objects = MemoryObjectStore()
+        self.objects = selected.objects
         self.clock = MemoryClock(START)
         self.observer = RecordingTransitionObserver()
         self.queue = MemoryQueue()
@@ -103,6 +105,10 @@ class SeriesTestRig:
         self.gaps = GapResolutionHandler(
             ResolveSeriesGap(self.state, self.claims, self.clock, self.observer)
         )
+
+    def arm_write_conflicts(self, count: int) -> None:
+        assert isinstance(self.state, MemoryStateStore)
+        self.state.arm_write_conflicts(count)
 
     def make_dispatch(
         self,
@@ -185,6 +191,30 @@ class SeriesTestRig:
 @pytest.fixture
 def rig() -> SeriesTestRig:
     return SeriesTestRig()
+
+
+@pytest.mark.arch("P-01")
+def test_restart_after_discarded_first_response_reuses_one_fiscal_identity(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    runtime = SeriesTestRig(acceptance_stores)
+    assert runtime.initializer.execute(SERIES, CUT)
+    original = runtime.invoice.post(SCOPE, "transport-before-restart", BODY)
+    assert original.status_code == 202
+    restarted = _client(runtime.objects, runtime.state, MemoryFaultInjector(), runtime.clock)
+    replay = restarted.post(SCOPE, "transport-after-restart", BODY)
+    assert replay.status_code == 202 and replay.headers.get("Idempotent-Replay") == "true"
+    document = json.loads(replay.body)["id"]
+    assert document == json.loads(original.body)["id"]
+    assert len(runtime.state.query_strong(FEED_EVENTS, limit=10).items) == 1
+    assert runtime.start(document) == OutboxEffectOutcome.APPLIED
+    original_key = runtime.attributes(document_header_key(document))["accessKey"]
+    again = restarted.post(SCOPE, "transport-after-claim", BODY)
+    assert again.status_code == 202 and json.loads(again.body)["id"] == document
+    assert runtime.attributes(document_header_key(document))["accessKey"] == original_key
+    assert runtime.objects.list_prefix(SERIES.claim(1042), limit=2).objects
+    events = runtime.state.query_strong(FEED_EVENTS, limit=10).items
+    assert len(events) == 2
 
 
 @pytest.mark.arch("§7.2")
@@ -380,7 +410,7 @@ def test_gap_resolution_resumes_an_immutable_void_after_write_conflict(
         first_write = rig.objects.get(key) is None
         evidence = reserve(key, record)
         if first_write:
-            rig.state.arm_write_conflicts(1)
+            rig.arm_write_conflicts(1)
         return evidence
 
     monkeypatch.setattr(rig.claims, "reserve", reserve_and_interrupt)
@@ -410,7 +440,7 @@ def test_adjudication_resumes_the_same_claim_after_write_conflict(rig: SeriesTes
     document = rig.admit(1042)
     (intent,) = rig.intents(document)
     assert rig.outbox.publish_pending(intent, SCOPE.environment)
-    rig.state.arm_write_conflicts(1)
+    rig.arm_write_conflicts(1)
 
     assert rig.process(intent) == OutboxEffectOutcome.RETRY
     evidence = rig.objects.get(SERIES.claim(1042))
@@ -520,7 +550,7 @@ def test_skip_with_new_id_rejects_a_void_left_by_another_resolution(
         first_write = rig.objects.get(key) is None
         evidence = reserve(key, record)
         if first_write:
-            rig.state.arm_write_conflicts(1)
+            rig.arm_write_conflicts(1)
         return evidence
 
     monkeypatch.setattr(rig.claims, "reserve", reserve_and_interrupt)
@@ -660,7 +690,7 @@ def test_revocation_does_not_strand_an_already_written_claim(rig: SeriesTestRig)
     document = rig.admit(1042)
     (intent,) = rig.intents(document)
     assert rig.outbox.publish_pending(intent, SCOPE.environment)
-    rig.state.arm_write_conflicts(1)
+    rig.arm_write_conflicts(1)
     assert rig.process(intent) == OutboxEffectOutcome.RETRY
     claim = rig.objects.get(SERIES.claim(1042))
     assert claim is not None

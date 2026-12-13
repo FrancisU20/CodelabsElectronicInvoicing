@@ -10,13 +10,14 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.ports.messaging.intent_message import IntentMessage
+from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_range import StateRange
-from invoicing.ports.state.state_store import StateOperation
+from invoicing.ports.state.state_store import StateOperation, StateStore
 from tests.acceptance.test_invoice_admission import BODY, SCOPE, _client
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_delivery_queue import MemoryDeliveryQueue
@@ -28,9 +29,7 @@ from tests.fakes.recording_transition_observer import RecordingTransitionObserve
 TIMING = OutboxTiming(timedelta(seconds=5), timedelta(minutes=1))
 
 
-def _open_intent(
-    state: MemoryStateStore, clock: MemoryClock, journal: MemoryObjectStore
-) -> StateItem:
+def _open_intent(state: StateStore, clock: MemoryClock, journal: ObjectStore) -> StateItem:
     accepted = _client(journal, state, MemoryFaultInjector(), clock).post(
         SCOPE, "request-alpha", BODY
     )
@@ -82,7 +81,7 @@ def test_reconciler_republishes_unfinished_delivery_and_applies_local_effect_onc
 
 
 def _complete_once(
-    state: MemoryStateStore, outbox: OutboxPublisher, key: StateKey, header_key: StateKey
+    state: StateStore, outbox: OutboxPublisher, key: StateKey, header_key: StateKey
 ) -> None:
     published = state.get_strong(key)
     assert published is not None

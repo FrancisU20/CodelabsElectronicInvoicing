@@ -34,7 +34,7 @@ from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )
 from invoicing.application.delivery.suppression_replay import SuppressionReplay
-from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.delivery.suppression_store import PENDING_BARRIER, SuppressionStore
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.feed.change_feed import ChangeFeed
@@ -57,6 +57,8 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.write_conflict import WriteConflict
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
 from tests.fakes.memory_clock import MemoryClock
@@ -66,6 +68,7 @@ from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_recipient_encryption import MemoryRecipientEncryption
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.integration.acceptance_stores import AcceptanceStores
 
 START = datetime(2026, 12, 10, tzinfo=UTC)
 ENVIRONMENT = FiscalEnvironment.CERTIFICATION
@@ -100,8 +103,10 @@ def _event(environment: FiscalEnvironment = ENVIRONMENT) -> EmailEvent:
 @pytest.mark.arch("P-12")
 @pytest.mark.arch("§10.4")
 @pytest.mark.parametrize("brevo", [False, True])
-def test_persisted_complaint_blocks_both_providers_until_retry_applies(brevo: bool) -> None:
-    state, objects = MemoryStateStore(), MemoryObjectStore()
+def test_persisted_complaint_blocks_both_providers_until_retry_applies(
+    brevo: bool, acceptance_stores: AcceptanceStores
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
     control = _control(brevo=brevo)
     suppressions = SuppressionStore(state, _cipher())
     faults = MemoryFaultInjector(frozenset({AFTER_SUPPRESSION_PUT}))
@@ -192,8 +197,10 @@ def test_no_brevo_credits_keeps_email_deferred() -> None:
 
 @pytest.mark.arch("P-12")
 @pytest.mark.arch("§10.4")
-def test_sealed_generation_replays_before_normal_ingress_resumes() -> None:
-    state, objects = MemoryStateStore(), MemoryObjectStore()
+def test_sealed_generation_replays_before_normal_ingress_resumes(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
     control = _control(generation=2)
     control.read_email_control.return_value = EmailControl(
         EmailControlMode.PAUSED_RESTORE, False, False, 2, IngressMode.S3_ONLY
@@ -211,8 +218,11 @@ def test_sealed_generation_replays_before_normal_ingress_resumes() -> None:
 
 @pytest.mark.arch("P-13")
 @pytest.mark.arch("§10.5")
-def test_ses_ambiguous_failure_is_recorded_and_replay_never_resends() -> None:
-    state, objects, clock = MemoryStateStore(), MemoryObjectStore(), MemoryClock(START)
+def test_ses_ambiguous_failure_is_recorded_and_replay_never_resends(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
+    clock = MemoryClock(START)
     cipher = _cipher()
     client = Mock()
     client.meta.config.retries = {"total_max_attempts": 1}
@@ -261,8 +271,10 @@ def test_ses_ambiguous_failure_is_recorded_and_replay_never_resends() -> None:
 
 @pytest.mark.arch("P-12")
 @pytest.mark.arch("§10.4")
-def test_complaint_after_empty_count_before_reopen_already_blocks_recipient() -> None:
-    state, objects = MemoryStateStore(), MemoryObjectStore()
+def test_complaint_after_empty_count_before_reopen_already_blocks_recipient(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
     control = _control()
     suppressions = SuppressionStore(state, _cipher())
     ingress = EmailIngress(
@@ -288,6 +300,66 @@ def test_complaint_after_empty_count_before_reopen_already_blocks_recipient() ->
     )
     assert guarded.select(ISSUER, RECIPIENT) == DeliveryStatus.SUPPRESSED
     factory.assert_not_called()
+
+
+@pytest.mark.arch("P-12(d) §10.4")
+def test_pending_barrier_blocks_both_channels_when_table_apply_fails_after_c2(
+    acceptance_stores: AcceptanceStores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
+    control = _control()
+    control.read_email_control.return_value = EmailControl(
+        EmailControlMode.PAUSED_RESTORE, False, False, 2, IngressMode.S3_THEN_TABLE
+    )
+    suppressions = SuppressionStore(state, _cipher())
+    ingress = EmailIngress(
+        ENVIRONMENT, control, objects, suppressions, MemoryFaultInjector(), clock=MemoryClock(START)
+    )
+    replay = SuppressionReplay(ENVIRONMENT, objects, suppressions)
+    assert replay.page(2, limit=7).applied == 0
+    factories = {EmailProvider.SES: Mock(), EmailProvider.BREVO: Mock()}
+    guards = _ready_provider_guards(state, suppressions, factories)
+    fingerprint = suppressions.fingerprint(RECIPIENT)
+    barrier = StateKey(f"SUPPRESSION#{fingerprint}", "SCOPE#GLOBAL")
+
+    with monkeypatch.context() as failed_apply:
+        failed_apply.setattr(suppressions, "apply", Mock(side_effect=WriteConflict()))
+        with pytest.raises(WriteConflict):
+            ingress.receive(_event())
+    pending = state.get_strong(barrier)
+    assert pending is not None and pending.attributes["state"] == PENDING_BARRIER
+    assert objects.list_prefix("suppressions/gen-2/", limit=2).objects
+    assert not suppressions.applied(fingerprint, EVENT)
+    request = EmailSendRequest(ATTEMPT, RECIPIENT, ())
+    assert all(
+        guard.submit(ISSUER, provider, request) == DeliveryStatus.SUPPRESSED
+        for provider, guard in guards.items()
+    )
+    assert all(factory.call_count == 0 for factory in factories.values())
+    page = replay.page(2, limit=7)
+    assert (page.enumerated, page.applied, page.next_cursor) == (1, 1, None)
+    assert suppressions.applied(fingerprint, EVENT)
+
+
+def _ready_provider_guards(
+    state: StateStore, suppressions: SuppressionStore, factories: dict[EmailProvider, Mock]
+) -> dict[EmailProvider, GuardedEmailSender]:
+    state.transact((StatePut(StateItem(BREVO_CREDITS, {"remaining": 5})),))
+    guards = {
+        provider: GuardedEmailSender(
+            state,
+            _control(brevo=provider == EmailProvider.BREVO),
+            suppressions,
+            factories,
+            dev=False,
+            allowlist={ISSUER: frozenset({RECIPIENT})},
+            environment=ENVIRONMENT,
+            clock=MemoryClock(START),
+        )
+        for provider in factories
+    }
+    assert all(guard.select(ISSUER, RECIPIENT) == provider for provider, guard in guards.items())
+    return guards
 
 
 @pytest.mark.arch("§10.3")
@@ -598,8 +670,11 @@ def test_barrier_without_object_stays_blocked_and_marks_manual_review_once() -> 
 
 
 @pytest.mark.arch("§10.1")
-def test_calibrated_reconciliation_permits_only_one_marked_retry() -> None:
-    state, objects, clock = MemoryStateStore(), MemoryObjectStore(), MemoryClock(START)
+def test_calibrated_reconciliation_permits_only_one_marked_retry(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    state, objects = acceptance_stores.state, acceptance_stores.objects
+    clock = MemoryClock(START)
     cipher = _cipher()
     observer = RecordingTransitionObserver()
     index = DeliveryAttemptIndex(state, cipher, observer)

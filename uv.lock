@@ -193,6 +193,9 @@ s3 = [
 sesv2 = [
     { name = "mypy-boto3-sesv2" },
 ]
+sqs = [
+    { name = "mypy-boto3-sqs" },
+]
 ssm = [
     { name = "mypy-boto3-ssm" },
 ]
@@ -335,7 +338,7 @@ dependencies = [
 [package.dev-dependencies]
 dev = [
     { name = "aws-cdk-lib" },
-    { name = "boto3-stubs", extra = ["dynamodb", "kms", "lambda", "s3", "sesv2", "ssm", "sts"] },
+    { name = "boto3-stubs", extra = ["dynamodb", "kms", "lambda", "s3", "sesv2", "sqs", "ssm", "sts"] },
     { name = "constructs" },
     { name = "hypothesis" },
     { name = "mypy" },
@@ -361,7 +364,7 @@ requires-dist = [
 [package.metadata.requires-dev]
 dev = [
     { name = "aws-cdk-lib", specifier = "==2.278.0" },
-    { name = "boto3-stubs", extras = ["dynamodb", "kms", "lambda", "s3", "sesv2", "ssm", "sts"], specifier = ">=1.44.22" },
+    { name = "boto3-stubs", extras = ["dynamodb", "kms", "lambda", "s3", "sesv2", "sqs", "ssm", "sts"], specifier = ">=1.44.22" },
     { name = "constructs", specifier = ">=10,<11" },
     { name = "hypothesis" },
     { name = "mypy" },
@@ -746,6 +749,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/c1/5d/994f1af2d34b06a826da22d12fb68c0dd14ef70767206167b68d60141eda/mypy_boto3_sesv2-1.44.22.tar.gz", hash = "sha256:b949c553a5cf1ce592ca49edbfb135c58645fd5279e346c47cc962b427840e2e", size = 50286, upload-time = "2026-12-10T08:04:49.173Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/af/b7/27d349ab5c9e1183a018509f5edc41fbd1247059572720babb3cdb071a12/mypy_boto3_sesv2-1.44.22-py3-none-any.whl", hash = "sha256:9b230916e90b7c3f244ea3890c96d5e759a8cc3e28d60fa6c0eecf743c9c46cb", size = 56406, upload-time = "2026-12-10T08:04:47.646Z" },
+]
+
+[[package]]
+name = "mypy-boto3-sqs"
+version = "1.44.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/ab/b4980ce6108fdc8f3a1ba5c870eddbcb250ba325aa06a42cc32a6aefeebf/mypy_boto3_sqs-1.44.0.tar.gz", hash = "sha256:8225fff746c9e69e5067d3aa9f1918b6ade07e5da9eac5f77f3f8f38fb5bb969", size = 23605, upload-time = "2026-11-10T21:58:34.485Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/82/79/6d97bfb301a231739068fe6fcf09f0d58205f43bda5792b45479a7e56a0f/mypy_boto3_sqs-1.44.0-py3-none-any.whl", hash = "sha256:a25966f8db3018b367fdb4f27a39b2abe674276f3272795959e50a15056e12f7", size = 33764, upload-time = "2026-11-10T21:58:32.247Z" },
 ]
 
 [[package]]

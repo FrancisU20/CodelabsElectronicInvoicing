@@ -41,6 +41,7 @@ from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES, START, SeriesTestRig
 from tests.fakes.memory_certificate_store import MemoryCertificateStore
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.integration.acceptance_stores import AcceptanceStores
 
 PROFILE = StateKey(f"ISSUER#{SCOPE.issuer_id}", f"PROFILE#{SCOPE.environment}")
 CERTIFICATE = CertificateScope(SCOPE.issuer_id, SCOPE.environment, "v1")
@@ -81,8 +82,10 @@ PAYLOAD: dict[str, JsonValue] = {
 
 
 class SigningTestRig:
-    def __init__(self, identity: tuple[CertificateMaterial, str]) -> None:
-        self.series = SeriesTestRig()
+    def __init__(
+        self, identity: tuple[CertificateMaterial, str], stores: AcceptanceStores | None = None
+    ) -> None:
+        self.series = SeriesTestRig(stores)
         self.xml = SriInvoiceXml()
         self.xml_spy = Mock(wraps=self.xml, spec=SriInvoiceXml)
         self.certificates = MemoryCertificateStore()
@@ -214,7 +217,7 @@ def test_number_claim_persists_access_key_and_enqueues_the_next_step(rig: Signin
 def test_interrupted_claim_leaves_no_access_key(rig: SigningTestRig) -> None:
     document, pending = rig.admit()
     assert rig.series.outbox.publish_pending(pending, SCOPE.environment)
-    rig.series.state.arm_write_conflicts(1)
+    rig.series.arm_write_conflicts(1)
 
     assert rig.series.process(pending) == OutboxEffectOutcome.RETRY
     assert "accessKey" not in rig.series.attributes(document_header_key(document))
@@ -356,7 +359,7 @@ def test_signing_recovers_archived_evidence_without_a_new_signature(rig: Signing
 
     def sign_and_interrupt(request: SigningRequest) -> bytes:
         content = rig.signer.sign(request)
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return content
 
     rig.signer_spy.sign.side_effect = sign_and_interrupt

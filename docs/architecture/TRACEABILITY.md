@@ -112,3 +112,4 @@
 | §9, §10.5 | Recuperación del RIDE con catálogo no disponible | `test_ride_catalog_failure_recovers_only_an_existing_selection` | T2.15 · auditoría |
 | §8, §10.5 | Margen de tiempo para reintentos y permiso de consulta histórica del publicador | `test_ride_invocation_leaves_the_delivery_time_to_retry`, `test_template_publisher_can_query_only_its_issuer_partition` | T2.15 · auditoría |
 | §7.1, §9, §10.2 | Permisos de estado por acción y familia de claves | `test_table_access_scopes_workers_by_action_and_partition`, `test_delivery_role_can_record_the_first_deferral_in_one_transaction` | T2.10, T2.15 |
+| §4.1, §6.1, §7.1, §9, §10.4, §17 | Factura individual y contrato AWS de recuperación | Suite de integración en dev y [resultado de T2.12](../reports/T2.12.md) | T2.12 |

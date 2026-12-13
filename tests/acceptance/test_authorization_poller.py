@@ -30,10 +30,11 @@ from invoicing.ports.state.state_store import StateOperation
 from invoicing.ports.state.state_value import StateScalar
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import FEED_EVENTS, SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig
+from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
 from tests.acceptance.test_soap_dispatch import _receiver, _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
 from tests.fakes.memory_queue import MemoryQueue
+from tests.integration.acceptance_stores import AcceptanceStores
 
 
 def _entry(signed: bytes, status: str = "AUTORIZADO", number: str = "auth-test") -> etree._Element:
@@ -143,7 +144,7 @@ def test_reception_result_enqueues_authorization_in_the_completion_transaction(
     original = rig.series.intents(document)
 
     def conflict(*arguments: object) -> SriReception:
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return SriReception(ReceptionStatus.RECEIVED if received else ReceptionStatus.UNCERTAIN)
 
     receiver.receive.side_effect = conflict
@@ -168,20 +169,23 @@ def test_classified_return_does_not_enqueue_authorization(rig: SigningTestRig) -
 
 @pytest.mark.arch("§5.1")
 @pytest.mark.arch("P-04")
-def test_two_hours_without_match_alerts_once_and_never_resends(rig: SigningTestRig) -> None:
+def test_two_hours_without_match_alerts_once_and_never_resends(
+    acceptance_stores: AcceptanceStores,
+) -> None:
+    rig = SigningTestRig(_generate_identity(), acceptance_stores)
     document, intent, receiver = _start(rig)
     original = rig.series.attributes(document_header_key(document))
+    original_intents = rig.series.intents(document)
     authorizer = Mock()
     authorizer.authorize.return_value = _soap(rig.access_key(document))
     poller = _poller(rig, authorizer)
     _ready(rig, intent)
     assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
 
-    def tick() -> None:
-        rig.series.clock.advance(timedelta(minutes=15))
-        assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
-
-    tuple(map(lambda tick_number: tick(), range(8)))
+    base = rig.series.attributes(document_header_key(document))["authorizationBaseAt"]
+    assert type(base) is int
+    _poll_two_hours_with_one_alert(rig, poller, intent, base)
+    assert rig.series.intents(document) == original_intents
     header = rig.series.attributes(document_header_key(document))
     assert header["fiscalStatus"] == FiscalStatus.RECONCILING
     assert header["accessKey"] == original["accessKey"]
@@ -192,6 +196,20 @@ def test_two_hours_without_match_alerts_once_and_never_resends(rig: SigningTestR
     assert rig.series.objects.get(_authorized_key(rig, document)) is None
     assert authorizer.authorize.call_count == 9
     receiver.receive.assert_called_once()
+
+
+def _poll_two_hours_with_one_alert(
+    rig: SigningTestRig, poller: AuthorizationPoller, intent: StateKey, base: int
+) -> None:
+    def tick(interval: int) -> None:
+        _advance_to(rig, base + interval * (ONE_HOUR_MS // 4))
+        assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+        assert rig.series.observer.metrics.count("ReconcileOverdue") == int(interval >= 4)
+
+    tuple(map(tick, range(1, 9)))
+    header = StateKey(intent.partition_key, "HEADER")
+    recorded = rig.series.attributes(header)
+    assert recorded["reconcileAlertAt"] == recorded["reconcileAlertedAt"] == base + ONE_HOUR_MS
 
 
 @pytest.mark.arch("§5.1")
@@ -232,7 +250,7 @@ def test_persisted_authorization_is_replayed_and_turn_only_advances_if_held(
     authorizer = Mock()
 
     def conflict(*arguments: object) -> bytes:
-        rig.series.state.arm_write_conflicts(1)
+        rig.series.arm_write_conflicts(1)
         return answer
 
     authorizer.authorize.side_effect = conflict
