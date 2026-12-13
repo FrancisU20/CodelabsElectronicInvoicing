@@ -7,6 +7,7 @@ from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemp
 from invoicing.application.delivery.delivery_backlog import DeliveryBacklog
 from invoicing.application.delivery.delivery_journal import DeliveryJournal, delivery_key
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_retry import (
     ATTEMPT_LEASE,
     before_deadline,
@@ -27,6 +28,7 @@ from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.email_content import EmailContent
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
@@ -101,10 +103,19 @@ class DeliverNotice:
             return self._defer(notice)
         return self._submit(notice, provider, recipient)
 
+    def _content(self, notice: DeliveryNotice) -> EmailContent | None:
+        if notice.request_id.startswith(f"{DeliveryOperation.CANCELLATION.value.lower()}-"):
+            return EmailContent(
+                "Anulación de comprobante confirmada",
+                "<p>Se confirmó la anulación del comprobante electrónico.</p>",
+                "Se confirmó la anulación del comprobante electrónico.",
+            )
+        return self._email_template.render(notice) if self._email_template is not None else None
+
     def _submit(
         self, notice: DeliveryNotice, provider: EmailProvider, recipient: str
     ) -> OutboxEffect:
-        content = self._email_template.render(notice) if self._email_template is not None else None
+        content = self._content(notice)
         request = EmailSendRequest(
             notice.attempt_id, recipient, notice.attachments, content=content
         )

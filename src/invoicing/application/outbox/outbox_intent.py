@@ -25,6 +25,7 @@ class OutboxIntent:
     due_at: int | None
     publishing: bool
     operation: str = INVOICE_OPERATION
+    delivery_request_id: str | None = None
 
     @classmethod
     def read(cls, stored: StateItem, environment: FiscalEnvironment) -> "OutboxIntent | None":
@@ -51,6 +52,7 @@ class OutboxIntent:
                 publishing = stored.attributes.get(PUBLISHING, False)
                 if "version" in stored.attributes and type(version) is not int:
                     return None
+                request_id = stored.attributes.get("deliveryRequestId")
                 operation = stored.attributes.get("operation", INVOICE_OPERATION)
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
@@ -63,6 +65,7 @@ class OutboxIntent:
                     deadline if type(deadline) is int else None,
                     publishing,
                     operation,
+                    request_id if isinstance(request_id, str) else None,
                 )
             case _:
                 return None

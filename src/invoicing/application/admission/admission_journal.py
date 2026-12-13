@@ -11,6 +11,7 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.document_actions.action_request import ActionRequest
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -59,7 +60,9 @@ class AdmissionJournal:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def create_anchor(self, request: InvoiceRequest, identifier: str) -> AdmissionAnchor:
+    def create_anchor(
+        self, request: InvoiceRequest | ActionRequest, identifier: str
+    ) -> AdmissionAnchor:
         generation = request.scope.activation_generation
         record: JsonValue = {
             "id": identifier,

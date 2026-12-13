@@ -47,7 +47,7 @@ WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
         QUERY: (FEED,),
         PUT: (DOCUMENT, ADMISSION, BUSINESS, SERIES, FEED, IDEMPOTENCY),
         UPDATE: (DOCUMENT, ADMISSION, BUSINESS, SERIES, FEED),
-        CHECK: (SERIES,),
+        CHECK: (SERIES, DOCUMENT),
     },
     "admission-activator": {
         GET: (DOCUMENT, ADMISSION, BUSINESS, SERIES, FEED),
@@ -58,7 +58,7 @@ WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
         GET: (DOCUMENT, ADMISSION, BUSINESS, SERIES, FEED, SUPPRESSION, CREDITS),
         PUT: (DOCUMENT, SERIES, FEED, IDEMPOTENCY, SUPPRESSION),
         UPDATE: (DOCUMENT, ADMISSION, BUSINESS, FEED, SUPPRESSION),
-        DELETE: (BUSINESS,),
+        DELETE: (BUSINESS, DOCUMENT),
         CHECK: (SUPPRESSION,),
     },
     "issue-interactive": DISPATCH_ACCESS,

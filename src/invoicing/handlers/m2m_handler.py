@@ -13,6 +13,7 @@ from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.security.download_variant import DownloadVariant
 from invoicing.application.security.token_claims import TokenClaims
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
 from invoicing.handlers.http_json import json_object, json_response
@@ -20,12 +21,14 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
+    CANCELLATIONS,
     CREDIT_NOTE,
     DELIVERY_CAPACITY,
     DOCUMENT,
     DOWNLOAD,
     FEED,
     INVOICE,
+    REDELIVERIES,
     SERIES,
     M2mRoute,
 )
@@ -58,6 +61,7 @@ class M2mHandler:
         gaps: GapResolutionHandler,
         downloads: DownloadUrls,
         capacity: DeliveryCapacity | None = None,
+        document_actions: DocumentActionHandler | None = None,
     ) -> None:
         self._access = access
         self._environment = environment
@@ -66,6 +70,7 @@ class M2mHandler:
         self._gaps = gaps
         self._downloads = downloads
         self._capacity = capacity
+        self._document_actions = document_actions
 
     def handle(self, event: JsonValue) -> HttpResponse:
         try:
@@ -125,6 +130,8 @@ class M2mHandler:
     ) -> HttpResponse:
         if route.action == DELIVERY_CAPACITY:
             return self._delivery_capacity(target)
+        if route.action in {CANCELLATIONS, REDELIVERIES} and self._document_actions is not None:
+            return self._document_actions.handle(self._scope(client_id, target), route, request)
         if route.action in {INVOICE, CREDIT_NOTE, DOCUMENT}:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:

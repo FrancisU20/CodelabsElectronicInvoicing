@@ -16,6 +16,7 @@ from invoicing.application.delivery.suppression_barrier_reconciler import (
 )
 from invoicing.application.delivery.suppression_replay import SuppressionReplay
 from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import DUE_SHARDS, DUE_TIME, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
 from invoicing.composition.mail import email_control, recipient_cipher
@@ -45,7 +46,12 @@ def _runtime() -> tuple[Runtime, DueReconciler]:
         runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
     )
     return runtime, DueReconciler(
-        runtime.store, admissions, outbox(runtime), runtime.clock, suppressions=barriers.reconcile
+        runtime.store,
+        admissions,
+        outbox(runtime),
+        runtime.clock,
+        suppressions=barriers.reconcile,
+        document_actions=ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults),
     )
 
 

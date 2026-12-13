@@ -4,6 +4,7 @@ from datetime import date
 from invoicing.application.admission.admission_error import (
     CREDIT_NOTE_DISABLED,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
+    MODIFIED_DOCUMENT_CANCELLATION_PENDING,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
     MODIFIED_DOCUMENT_NOT_FOUND,
@@ -30,6 +31,7 @@ from invoicing.application.admission.invoice_request import (
     MODIFIED_NUMBER,
     InvoiceRequest,
 )
+from invoicing.application.document_actions.cancellation_state import blocks_credit
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
@@ -84,6 +86,8 @@ def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_FOUND)
     if source.attributes.get("fiscalStatus") != FiscalStatus.AUTHORIZED:
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_AUTHORIZED)
+    if blocks_credit(source.attributes):
+        raise AdmissionError(MODIFIED_DOCUMENT_CANCELLATION_PENDING)
     return source
 
 
