@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<factura id="comprobante" version="2.1.0">
+  <infoTributaria>
+    <ambiente>1</ambiente><tipoEmision>1</tipoEmision>
+    <razonSocial>CODELABS ECUADOR · EMISOR DE DEMOSTRACIÓN</razonSocial><nombreComercial>Codelabs</nombreComercial>
+    <ruc>0000000000001</ruc><claveAcceso>1012202601000000000000110010010000000011234567819</claveAcceso>
+    <codDoc>01</codDoc><estab>001</estab><ptoEmi>001</ptoEmi><secuencial>000000001</secuencial>
+    <dirMatriz>Quito, Ecuador · Dirección de demostración</dirMatriz>
+  </infoTributaria>
+  <infoFactura>
+    <fechaEmision>10/12/2026</fechaEmision><obligadoContabilidad>NO</obligadoContabilidad>
+    <tipoIdentificacionComprador>07</tipoIdentificacionComprador>
+    <guiaRemision>001-001-000000042</guiaRemision>
+    <razonSocialComprador>CLIENTE DE DEMOSTRACIÓN</razonSocialComprador>
+    <identificacionComprador>9999999999999</identificacionComprador>
+    <totalSinImpuestos>90.00</totalSinImpuestos><totalDescuento>0.00</totalDescuento>
+    <totalConImpuestos><totalImpuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje>
+    <baseImponible>90.00</baseImponible><valor>13.50</valor></totalImpuesto></totalConImpuestos>
+    <propina>0.00</propina><importeTotal>103.50</importeTotal><moneda>DOLAR</moneda>
+    <pagos><pago><formaPago>20</formaPago><total>103.50</total><plazo>0</plazo><unidadTiempo>dias</unidadTiempo></pago></pagos>
+  </infoFactura>
+  <detalles>
+    <detalle><codigoPrincipal>CL-SER-01</codigoPrincipal><descripcion>Servicio de integración</descripcion><cantidad>1</cantidad><precioUnitario>49.00</precioUnitario><descuento>0.00</descuento><precioTotalSinImpuesto>49.00</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa>
+      <baseImponible>49.00</baseImponible><valor>7.35</valor></impuesto></impuestos></detalle>
+    <detalle><codigoPrincipal>CL-SER-02</codigoPrincipal><descripcion>Configuración de facturación electrónica</descripcion><cantidad>1</cantidad><precioUnitario>29.00</precioUnitario><descuento>0.00</descuento><precioTotalSinImpuesto>29.00</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa>
+      <baseImponible>29.00</baseImponible><valor>4.35</valor></impuesto></impuestos></detalle>
+    <detalle><codigoPrincipal>CL-SER-03</codigoPrincipal><descripcion>Soporte técnico</descripcion><cantidad>1</cantidad><precioUnitario>12.00</precioUnitario><descuento>0.00</descuento><precioTotalSinImpuesto>12.00</precioTotalSinImpuesto>
+      <impuestos><impuesto><codigo>2</codigo><codigoPorcentaje>4</codigoPorcentaje><tarifa>15.00</tarifa>
+      <baseImponible>12.00</baseImponible><valor>1.80</valor></impuesto></impuestos></detalle>
+  </detalles>
+  <infoAdicional><campoAdicional nombre="RUC Proveedor">0000000000002</campoAdicional><campoAdicional nombre="Referencia">Vista previa con datos sintéticos</campoAdicional></infoAdicional>
+</factura>

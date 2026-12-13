@@ -1,0 +1,57 @@
+[build-system]
+requires = ["uv_build>=0.13.8,<0.14"]
+build-backend = "uv_build"
+
+[project]
+name = "codelabs-electronic-invoicing"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "aws-lambda-powertools>=3,<4",
+    "boto3>=1.44.22",
+    "cryptography==51.0.1",
+    "httpx==0.29.0",
+    "lxml==6.2.1",
+    "reportlab==5.1.3",
+    "signxml==5.4.0",
+]
+
+[dependency-groups]
+dev = [
+    "aws-cdk-lib==2.278.0",
+    "boto3-stubs[dynamodb,kms,lambda,s3,sesv2,sqs,ssm,sts]>=1.44.22",
+    "constructs>=10,<11",
+    "hypothesis",
+    "mypy",
+    "pre-commit",
+    "pytest",
+    "ruff",
+    "types-lxml",
+    "types-reportlab==5.1.0.20261122",
+    "xmlsec==1.3.18",
+]
+
+[tool.uv.build-backend]
+module-name = "invoicing"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "C90"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+markers = [
+    "arch(section): behavior specified by an architecture section",
+    "integration: tests that require external services",
+]

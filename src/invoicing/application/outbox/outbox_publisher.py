@@ -1,0 +1,225 @@
+from collections.abc import Callable
+from dataclasses import replace
+from math import ceil
+
+from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
+from invoicing.application.outbox.outbox_effect import OutboxEffect
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.outbox.outbox_intent import (
+    DOCUMENT_PREFIX,
+    INTENT_PREFIX,
+    PUBLISHING,
+    OutboxIntent,
+)
+from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_cause import TransitionCause
+from invoicing.domain.states.transition_observer import TransitionObserver
+from invoicing.ports.messaging.queue import Queue
+from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_store import StateOperation, StateStore
+from invoicing.ports.write_conflict import WriteConflict
+
+MILLIS_PER_SECOND = 1000
+MAX_QUEUE_DELAY_SECONDS = 900
+
+
+class OutboxPublisher:
+    def __init__(
+        self,
+        store: StateStore,
+        queue: Queue,
+        clock: Clock,
+        timing: OutboxTiming,
+        *,
+        observer: TransitionObserver,
+        authorization_queue: Queue | None = None,
+        delivery_queue: Queue | None = None,
+    ) -> None:
+        self._store = store
+        self._queue = queue
+        self._authorization_queue = authorization_queue
+        self._delivery_queue = delivery_queue
+        self._clock = clock
+        self._timing = timing
+        self._observer = observer
+
+    def publish_pending(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        intent = self._read(key, environment)
+        return intent is not None and intent.state == IntentStatus.PENDING and self._publish(intent)
+
+    def reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        intent = self._read(key, environment)
+        now = epoch_ms(self._clock.now())
+        if intent is None or intent.due_at is None or intent.due_at > now:
+            return False
+        match intent.state:
+            case IntentStatus.PENDING:
+                return self._publish(intent)
+            case IntentStatus.CLAIMED:
+                if not self._reset_claim(intent, now):
+                    return False
+                return self.publish_pending(key, environment)
+            case IntentStatus.PUBLISHED:
+                return self._publish(intent)
+            case _:
+                return False
+
+    def complete_effect(
+        self,
+        key: StateKey,
+        environment: FiscalEnvironment,
+        revision: int,
+        effect: tuple[StateOperation, ...],
+    ) -> OutboxEffectOutcome:
+        return self.apply_effect(key, environment, revision, lambda intent: OutboxEffect(effect))
+
+    def apply_effect(
+        self,
+        key: StateKey,
+        environment: FiscalEnvironment,
+        revision: int,
+        prepare: Callable[[OutboxIntent], OutboxEffect],
+        *,
+        operation: str | None = None,
+    ) -> OutboxEffectOutcome:
+        intent = self._read(key, environment)
+        if (
+            intent is None
+            or intent.revision != revision
+            or (operation is not None and intent.operation != operation)
+        ):
+            return OutboxEffectOutcome.IGNORED
+        if intent.state == IntentStatus.DONE:
+            return OutboxEffectOutcome.ALREADY_DONE
+        if intent.state != IntentStatus.PUBLISHED or self._publish_lease_is_open(intent):
+            return OutboxEffectOutcome.RETRY
+        effect = prepare(intent)
+        if effect.retry_at is not None:
+            return self._defer_effect(intent, effect)
+        done = IntentStatus.apply(
+            Transition(intent.state, IntentStatus.DONE, TransitionCause.EFFECT_TRANSACTION),
+            self._observer,
+        )
+        completed = StateChanges(
+            assign={"state": done, "version": intent.next_version},
+            remove=DUE_ATTRIBUTES | {PUBLISHING},
+        )
+        if self._apply_operations(StatePatch(key, completed, (intent.condition(),)), effect):
+            return OutboxEffectOutcome.APPLIED
+        return OutboxEffectOutcome.RETRY
+
+    def _defer_effect(self, intent: OutboxIntent, effect: OutboxEffect) -> OutboxEffectOutcome:
+        deferred = StateChanges(
+            assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
+            remove=frozenset({PUBLISHING}),
+        )
+        self._apply_operations(StatePatch(intent.key, deferred, (intent.condition(),)), effect)
+        return OutboxEffectOutcome.RETRY
+
+    def _apply_operations(self, intent: StatePatch, effect: OutboxEffect) -> bool:
+        if not self._transact((intent, *effect.operations)):
+            return False
+        if effect.after_commit is not None:
+            effect.after_commit()
+        return True
+
+    def _publish_lease_is_open(self, intent: OutboxIntent) -> bool:
+        return intent.publishing and (
+            intent.due_at is None or intent.due_at > epoch_ms(self._clock.now())
+        )
+
+    def _read(self, key: StateKey, environment: FiscalEnvironment) -> OutboxIntent | None:
+        if not key.partition_key.startswith(DOCUMENT_PREFIX) or not key.sort_key.startswith(
+            INTENT_PREFIX
+        ):
+            return None
+        stored = self._store.get_strong(key)
+        return OutboxIntent.read(stored, environment) if stored is not None else None
+
+    def _reset_claim(self, intent: OutboxIntent, now: int) -> bool:
+        pending = IntentStatus.apply(
+            Transition(intent.state, IntentStatus.PENDING, TransitionCause.CLAIM_EXPIRED),
+            self._observer,
+        )
+        return self._update(
+            intent,
+            StateChanges(
+                assign={
+                    "state": pending,
+                    "version": intent.next_version,
+                    DUE_TIME: now,
+                }
+            ),
+        )
+
+    def _publish(self, intent: OutboxIntent) -> bool:
+        publication = self._publication(intent)
+        if publication is None:
+            return False
+        redrive = intent.state == IntentStatus.PUBLISHED
+        lease = (
+            intent.state
+            if redrive
+            else IntentStatus.apply(Transition(intent.state, IntentStatus.CLAIMED), self._observer)
+        )
+        cause = TransitionCause.REPUBLISH_WITH_INCREMENT if redrive else TransitionCause.STANDARD
+        published = IntentStatus.apply(
+            Transition(lease, IntentStatus.PUBLISHED, cause), self._observer
+        )
+        leased_until = epoch_ms(self._clock.now() + self._timing.claim_timeout)
+        claimed = StateChanges(
+            assign={
+                "version": intent.next_version,
+                DUE_TIME: leased_until,
+                PUBLISHING: redrive,
+                **({} if redrive else {"state": lease}),
+            }
+        )
+        if not self._update(intent, claimed):
+            return False
+        publication()
+        locked = replace(intent, state=lease, version=intent.next_version, due_at=leased_until)
+        return self._finalize_publication(locked, published)
+
+    def _publication(self, intent: OutboxIntent) -> Callable[[], None] | None:
+        if intent.operation in DeliveryOperation:
+            delivery = self._delivery_queue
+            return (lambda: delivery.publish(intent.message)) if delivery is not None else None
+        if intent.operation != AUTHORIZATION_OPERATION:
+            return lambda: self._queue.publish(intent.message)
+        authorization = self._authorization_queue
+        if authorization is None or intent.due_at is None:
+            return None
+        remaining = intent.due_at - epoch_ms(self._clock.now())
+        delay = max(0, ceil(remaining / MILLIS_PER_SECOND))
+        if delay > MAX_QUEUE_DELAY_SECONDS:
+            return None
+        return lambda: authorization.publish(intent.message, delay_seconds=delay)
+
+    def _finalize_publication(self, locked: OutboxIntent, published: IntentStatus) -> bool:
+        deadline = epoch_ms(self._clock.now() + self._timing.published_timeout)
+        sent = StateChanges(
+            assign={"state": published, "version": locked.next_version, DUE_TIME: deadline},
+            increment={"publishCount": 1},
+            remove=frozenset({PUBLISHING}),
+        )
+        return self._update(locked, sent)
+
+    def _update(self, intent: OutboxIntent, changes: StateChanges) -> bool:
+        return self._transact((StatePatch(intent.key, changes, (intent.condition(),)),))
+
+    def _transact(self, operations: tuple[StateOperation, ...]) -> bool:
+        try:
+            self._store.transact(operations)
+        except (PreconditionFailed, WriteConflict):
+            return False
+        return True

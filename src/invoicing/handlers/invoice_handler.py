@@ -1,0 +1,116 @@
+import json
+from collections.abc import Callable, Mapping
+from functools import partial
+from urllib.parse import quote
+
+from invoicing.application.admission.admission_error import (
+    DOCUMENT_TOO_LARGE,
+    IN_PROGRESS,
+    NOT_CONFIRMED,
+    NOT_FOUND,
+    UNAVAILABLE,
+    AdmissionError,
+)
+from invoicing.application.admission.admission_outcome import AdmissionOutcome
+from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.signing.signing_error import SigningError
+from invoicing.domain.hashing.canonical_json import PayloadValue
+from invoicing.handlers.http_json import json_object, json_response
+from invoicing.handlers.http_request import HttpRequest
+from invoicing.handlers.http_response import HttpResponse
+
+DOCUMENTS_PATH = "/v1/documents/"
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+RETRY_AFTER_SECONDS = "1"
+INVALID_REQUEST = "INVALID_REQUEST"
+ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
+    IN_PROGRESS: (409, {"Retry-After": RETRY_AFTER_SECONDS}),
+    NOT_CONFIRMED: (404, {}),
+    NOT_FOUND: (404, {}),
+    UNAVAILABLE: (503, {}),
+    DOCUMENT_TOO_LARGE: (413, {}),
+}
+
+
+class InvoiceHandler:
+    def __init__(
+        self,
+        service: AdmissionService,
+        validate_invoice: Callable[[PayloadValue], dict[str, PayloadValue]],
+        prepare_invoice: Callable[[AdmissionScope, str], str] | None = None,
+    ) -> None:
+        self._service = service
+        self._validate_invoice = validate_invoice
+        self._prepare_invoice = prepare_invoice
+
+    def handle(self, scope: AdmissionScope, request: HttpRequest) -> HttpResponse:
+        invoice_path = f"/v1/issuers/{quote(scope.issuer_id, safe='')}/invoices"
+        if request.method == "POST" and request.path == invoice_path:
+            keys = [
+                value
+                for name, value in request.headers.items()
+                if name.casefold() == IDEMPOTENCY_HEADER.casefold()
+            ]
+            if len(keys) != 1:
+                return json_response(400, {"code": INVALID_REQUEST})
+            return self.post(scope, keys[0], request.body)
+        if request.method == "GET" and request.path.startswith(DOCUMENTS_PATH):
+            identifier = request.path.removeprefix(DOCUMENTS_PATH)
+            if identifier and "/" not in identifier:
+                return self.get(scope, identifier)
+        return json_response(404, {"code": NOT_FOUND})
+
+    def post(self, scope: AdmissionScope, idempotency_key: str, body: str) -> HttpResponse:
+        try:
+            payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
+            validated = self._validate_invoice(payload)
+            request = InvoiceRequest.from_payload(scope, idempotency_key, validated)
+        except (ValueError, RecursionError):
+            return json_response(400, {"code": INVALID_REQUEST})
+        try:
+            before_anchor = (
+                partial(self._verify_mapping, body, idempotency_key)
+                if self._prepare_invoice is not None
+                else None
+            )
+            outcome = self._service.admit(request, before_anchor=before_anchor)
+        except AdmissionError as error:
+            return _error(error)
+        except SigningError as error:
+            return json_response(422, {"code": error.code})
+        headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
+        if outcome.replay:
+            headers["Idempotent-Replay"] = "true"
+        return json_response(202, _document(outcome), headers)
+
+    def _verify_mapping(self, body: str, idempotency_key: str, original: InvoiceRequest) -> None:
+        if self._prepare_invoice is None:
+            return
+        mapped = self._prepare_invoice(original.scope, body)
+        if mapped == body:
+            return
+        try:
+            payload = self._validate_invoice(json.loads(mapped, object_pairs_hook=json_object))
+            prepared = InvoiceRequest.from_payload(original.scope, idempotency_key, payload)
+        except (ValueError, RecursionError):
+            raise AdmissionError(UNAVAILABLE) from None
+        if prepared.digest != original.digest:
+            raise AdmissionError(UNAVAILABLE)
+
+    def get(self, scope: AdmissionScope, document_id: str) -> HttpResponse:
+        try:
+            outcome = self._service.read(scope, document_id)
+        except AdmissionError as error:
+            return _error(error)
+        return json_response(200, _document(outcome))
+
+
+def _document(outcome: AdmissionOutcome) -> dict[str, str]:
+    return {"id": outcome.document_id, "fiscalStatus": outcome.fiscal_status}
+
+
+def _error(error: AdmissionError) -> HttpResponse:
+    status, headers = ADMISSION_ERROR_RESPONSES.get(error.code, (409, {}))
+    return json_response(status, {"code": error.code}, headers)

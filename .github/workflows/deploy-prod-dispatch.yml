@@ -1,0 +1,27 @@
+name: Deploy prod dispatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Build run ID from master (use 0 for claim verification)
+        required: true
+        type: string
+      verify_oidc:
+        description: Check OIDC claims without assuming a role or deploying
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  production:
+    uses: ./.github/workflows/deploy-prod.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    with:
+      build_run_id: ${{ inputs.build_run_id }}
+      verify_oidc: ${{ inputs.verify_oidc }}

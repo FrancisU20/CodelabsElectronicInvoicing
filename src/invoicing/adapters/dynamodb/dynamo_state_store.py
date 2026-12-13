@@ -1,0 +1,108 @@
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from invoicing.adapters.dynamodb.state_codec import SORT_KEY, key_fields, read_item, read_key
+from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.due_page import DuePage
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_page import StatePage
+from invoicing.ports.state.state_range import StateRange
+from invoicing.ports.state.state_store import StateOperation
+from invoicing.ports.write_conflict import WriteConflict
+
+from .transaction_item import transaction_item
+
+if TYPE_CHECKING:
+    from mypy_boto3_dynamodb import DynamoDBClient
+    from mypy_boto3_dynamodb.type_defs import QueryInputTypeDef
+
+DUE_INDEX = "GSI_DUE"
+DUE_PAGE_SIZE = 25
+
+
+class DynamoStateStore:
+    def __init__(
+        self, client: "DynamoDBClient", table: str, *, metric: Callable[[str], None] | None = None
+    ) -> None:
+        self._client = client
+        self._table = table
+        self._metric = metric
+
+    def get_strong(self, key: StateKey) -> StateItem | None:
+        response = self._client.get_item(
+            TableName=self._table, Key=key_fields(key), ConsistentRead=True
+        )
+        item = response.get("Item")
+        return read_item(item) if item is not None else None
+
+    def query_strong(
+        self, key_range: StateRange, *, limit: int, after: str | None = None
+    ) -> StatePage:
+        request: QueryInputTypeDef = {
+            "TableName": self._table,
+            "ConsistentRead": True,
+            "KeyConditionExpression": "PK = :partition AND SK BETWEEN :lower AND :upper",
+            "ExpressionAttributeValues": {
+                ":partition": {"S": key_range.partition_key},
+                ":lower": {"S": key_range.lower_sort_key},
+                ":upper": {"S": key_range.upper_sort_key},
+            },
+            "Limit": limit,
+        }
+        if after is not None:
+            request["ExclusiveStartKey"] = key_fields(StateKey(key_range.partition_key, after))
+        response = self._client.query(**request)
+        last = response.get("LastEvaluatedKey")
+        return StatePage(
+            tuple(map(read_item, response.get("Items", ()))), last[SORT_KEY]["S"] if last else None
+        )
+
+    def query_due(self, shard: str, until_ms: int, cursor: DueCursor | None) -> DuePage:
+        request: QueryInputTypeDef = {
+            "TableName": self._table,
+            "IndexName": DUE_INDEX,
+            "KeyConditionExpression": "dueShard = :shard AND dueAt <= :until",
+            "ExpressionAttributeValues": {":shard": {"S": shard}, ":until": {"N": str(until_ms)}},
+            "Limit": DUE_PAGE_SIZE,
+        }
+        if cursor is not None:
+            request["ExclusiveStartKey"] = {
+                **key_fields(cursor.key),
+                "dueShard": {"S": shard},
+                "dueAt": {"N": str(cursor.due_at)},
+            }
+        response = self._client.query(**request)
+        last = response.get("LastEvaluatedKey")
+        next_cursor = DueCursor(int(last["dueAt"]["N"]), read_key(last)) if last else None
+        return DuePage(tuple(map(read_key, response.get("Items", ()))), next_cursor)
+
+    def transact(self, operations: tuple[StateOperation, ...]) -> None:
+        try:
+            self._client.transact_write_items(
+                TransactItems=[transaction_item(self._table, operation) for operation in operations]
+            )
+        except self._client.exceptions.TransactionCanceledException as error:
+            if self._metric is not None and any(
+                operation.key.partition_key.startswith("FEED#")
+                and reason.get("Code") in {"ConditionalCheckFailed", "TransactionConflict"}
+                for operation, reason in zip(
+                    operations, error.response.get("CancellationReasons", ()), strict=False
+                )
+            ):
+                self._metric("FeedWriteConflict")
+            causes = {
+                reason.get("Code") for reason in error.response.get("CancellationReasons", ())
+            }
+            if "TransactionConflict" in causes and causes <= {
+                "None",
+                "TransactionConflict",
+                "ConditionalCheckFailed",
+            }:
+                raise WriteConflict() from None
+            if "ConditionalCheckFailed" in causes and causes <= {"None", "ConditionalCheckFailed"}:
+                raise PreconditionFailed() from None
+            raise
+        except self._client.exceptions.TransactionConflictException:
+            raise WriteConflict() from None

@@ -1,0 +1,49 @@
+from collections.abc import Callable
+from logging import getLogger
+
+from invoicing.application.admission.admission_reconciler import AdmissionReconciler
+from invoicing.application.admission.admission_records import admission_key_from_state
+from invoicing.application.due_index import epoch_ms
+from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
+from invoicing.application.outbox.outbox_publisher import OutboxPublisher
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_store import StateStore
+
+LOGGER = getLogger(__name__)
+
+
+class DueReconciler:
+    def __init__(
+        self,
+        store: StateStore,
+        admissions: AdmissionReconciler,
+        outbox: OutboxPublisher,
+        clock: Clock,
+        *,
+        suppressions: Callable[[StateKey], bool] | None = None,
+    ) -> None:
+        self._store = store
+        self._admissions = admissions
+        self._outbox = outbox
+        self._clock = clock
+        self._suppressions = suppressions
+
+    def reconcile_shard(
+        self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
+    ) -> tuple[int, DueCursor | None]:
+        page = self._store.query_due(shard, epoch_ms(self._clock.now()), cursor)
+        applied = sum(self._reconcile(key, environment) for key in page.keys)
+        return applied, page.cursor
+
+    def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        if admission_key_from_state(key) is not None:
+            return self._admissions.reconcile(key, environment)
+        if key.sort_key.startswith(INTENT_PREFIX):
+            return self._outbox.reconcile(key, environment)
+        if key.partition_key.startswith("SUPPRESSION#") and self._suppressions is not None:
+            return self._suppressions(key)
+        LOGGER.warning("unknown_due_record")
+        return False

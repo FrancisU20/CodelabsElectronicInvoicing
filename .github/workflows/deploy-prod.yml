@@ -1,0 +1,127 @@
+name: Deploy production assembly
+
+on:
+  workflow_call:
+    inputs:
+      build_run_id:
+        required: true
+        type: string
+      verify_oidc:
+        required: true
+        type: boolean
+
+permissions: {}
+
+jobs:
+  validate-dispatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify the production dispatcher
+        env:
+          CALLER_EVENT: ${{ github.event_name }}
+          CALLER_REF: ${{ github.ref }}
+          CALLER_WORKFLOW: ${{ github.workflow_ref }}
+        run: |
+          if [[ "$CALLER_EVENT" != workflow_dispatch ||
+                "$CALLER_REF" != refs/heads/master ||
+                "$CALLER_WORKFLOW" != FrancisU20/CodelabsElectronicInvoicing/.github/workflows/deploy-prod-dispatch.yml@refs/heads/master ]]; then
+            printf '%s\n' 'Production deployment requires the manual master dispatcher.' >&2
+            exit 1
+          fi
+
+  verify-oidc:
+    needs: validate-dispatch
+    if: inputs.verify_oidc
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - name: Show decoded OIDC claims
+        uses: github/actions-oidc-debugger@bc12dcf1a852221e54f27c95b2db36d135c1b97f
+        with:
+          audience: sts.amazonaws.com
+
+  deploy:
+    needs: validate-dispatch
+    if: ${{ !inputs.verify_oidc }}
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: deploy-invoicing-prod
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      id-token: write
+    env:
+      CDK_CLI_VERSION: "2.1149.0"
+      PROD_FOUNDATION_CERTIFICATION: ProdStage/invoicing-certification-foundation
+      PROD_FOUNDATION_PRODUCTION: ProdStage/invoicing-production-foundation
+    steps:
+      - name: Verify production enablement
+        env:
+          DEPLOY_ENABLED: ${{ vars.INVOICING_PROD_DEPLOY_ENABLED }}
+        run: test "$DEPLOY_ENABLED" = true
+      - name: Check out the approved dispatcher revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Fetch and verify the master build artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          assembly_directory="$RUNNER_TEMP/invoicing-release"
+          bash infra/deployment/fetch_prod_assembly.sh "$BUILD_RUN_ID" "$assembly_directory" "$GITHUB_SHA"
+          printf 'ASSEMBLY_DIRECTORY=%s\n' "$assembly_directory" >> "$GITHUB_ENV"
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Install the CDK CLI
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cdk-cli" --ignore-scripts --no-audit --no-fund "aws-cdk@$CDK_CLI_VERSION"
+          printf '%s\n' "$RUNNER_TEMP/cdk-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify production account and region in the assembly
+        id: deployment
+        env:
+          TARGETS: ${{ vars.INVOICING_CDK_TARGETS }}
+        run: |
+          account=$(jq -er '.prodAccount | select(test("^[0-9]{12}$"))' <<< "$TARGETS")
+          region=$(jq -er '.writeRegion | select(test("^[a-z]{2}-[a-z-]+-[0-9]+$"))' <<< "$TARGETS")
+          cdk list --json --long --no-notices --app "$ASSEMBLY_DIRECTORY/cdk.out" \
+            "$PROD_FOUNDATION_CERTIFICATION" "$PROD_FOUNDATION_PRODUCTION" |
+            jq -e --arg account "$account" --arg region "$region" '
+              length == 2 and all(.[]; .environment.account == $account and .environment.region == $region)
+            '
+          printf 'account=%s\nregion=%s\n' "$account" "$region" >> "$GITHUB_OUTPUT"
+      - name: Assume the production role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e
+        with:
+          aws-region: ${{ steps.deployment.outputs.region }}
+          allowed-account-ids: ${{ steps.deployment.outputs.account }}
+          role-to-assume: arn:aws:iam::${{ steps.deployment.outputs.account }}:role/GithubDeployProd
+          role-session-name: GithubDeployProd-${{ github.run_id }}
+      - name: Publish the CDK diff
+        run: |
+          cdk diff --app "$ASSEMBLY_DIRECTORY/cdk.out" --no-notices --exclusively --method template \
+            "$PROD_FOUNDATION_CERTIFICATION" "$PROD_FOUNDATION_PRODUCTION" 2>&1 |
+            tee "$RUNNER_TEMP/prod-cdk-diff.txt"
+          {
+            printf '%s\n\n' '## Production CDK diff'
+            printf '%s\n' '```text'
+            cat "$RUNNER_TEMP/prod-cdk-diff.txt"
+            printf '%s\n' '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Deploy the verified assembly
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROD_ACCOUNT: ${{ steps.deployment.outputs.account }}
+        run: |
+          current_master=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)
+          test "$current_master" = "$GITHUB_SHA"
+          execution_role="arn:aws:iam::$PROD_ACCOUNT:role/cdk-hnb659fds-cfn-exec-role-$PROD_ACCOUNT-$AWS_REGION"
+          cdk deploy --app "$ASSEMBLY_DIRECTORY/cdk.out" --no-notices --exclusively \
+            --role-arn "$execution_role" --require-approval never \
+            "$PROD_FOUNDATION_CERTIFICATION" "$PROD_FOUNDATION_PRODUCTION"

@@ -25,7 +25,7 @@
 | **T0.5** Spike del firmante XAdES | Comparar una librería Python y `xades4j` (Java) firmando una factura XML de ejemplo; verificador independiente; script local `tools/spike_sign_and_send.py` que Francisco ejecuta con **su** certificado contra `celcer` | Informe comparativo en el reporte; XML firmado que valida contra el XSD; **evidencia de Francisco**: `RECIBIDA` y `AUTORIZADO` en pruebas. El certificado nunca entra al repositorio. | §2.2, ADR 011 |
 | **T0.6** Simuladores | `simulators/sri`: recepción y autorización SOAP con escenarios configurables (`RECIBIDA`, `DEVUELTA` por código, código 70, timeout, respuesta perdida, sin coincidencias, latencia). `simulators/email`: aceptación, 5xx tras aceptación, eventos tardíos, quejas fuera de orden | Ambos simuladores usables desde las pruebas y desplegables en `dev`; escenarios documentados | §1.1, §5.1, §10 |
 
-**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco despliega `dev` y `evidence`.
+**Revisión de cierre de la etapa 0:** la hago yo sobre T0.1–T0.6. Francisco autoriza cada operación en AWS de `dev` y `evidence`. La ejecución usa su perfil SSO de la cuenta correspondiente.
 
 ### Etapa 2 · Factura individual de punta a punta
 
@@ -42,7 +42,14 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 | **T2.7** Feed | Escritura transaccional con `lastSeq`, lectura `BETWEEN`, cursor firmado, `410`, snapshot | P-11 completa | §6.1 |
 | **T2.8** Entrega y correo | RIDE PDF, `delivered/`, diario `deliveries/`, `GuardedEmailSender`, SES, circuit breaker, `email-events-ingress` con barrera, generaciones de ingreso | P-12 (a)(c)(d); P-13 | §10 |
 | **T2.9** Seguridad M2M | Cognito, bloqueo de cliente (`T0`), URLs de descarga sin caché, matriz de aislamiento | P-10; P-07 completa | §9 |
-| **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK; integración en `dev` (Francisco) | §3, §8, §11 |
+| **T2.10** Infraestructura de la etapa 2 | Stacks de funciones, colas con DLQ, fair queues, alarmas de §11 | Aserciones CDK. El timeout de la función de despacho debe ser menor que `SEND_LEASE` (90 s). Una aserción CDK compara el timeout sintetizado con la constante de `dispatch_settings.py`. Integración en `dev` (Francisco) | §3, §5.1, §8, §11 |
+| **T2.11** Capacidad y reputación de correo | Conciliación diaria del saldo del plan gratuito de Brevo con las reservas abiertas, capacidad en bandas por emisor, suspensión por reputación sin conmutación y alarmas operativas | P-13 (saldo); §10.1 (suspensión por emisor); aserciones CDK de programación, alarmas e IAM | §6.2, §9, §10.1, §10.2, §11, §13 |
+| **T2.13** Integración privada por cliente | Piloto Codelabs con el JSON canónico, selección por identidad y emisor autorizados y admisión existente | Replay incluso con fallo del adaptador, aislamiento y síntesis de IAM | §3, §4.1, §9 |
+| **T2.14** Generador privado de RIDE | Extraer generación y archivo, entregar referencias a `delivery-worker` y conservar la descarga | Reintentos conservan versión, rechazo de otro emisor o ambiente y permisos del generador | §3, §9, §10.5 |
+| **T2.15** Plantillas por emisor | Catálogo versionado de correo y RIDE, propiedad por cliente y publicación por ambiente | Aislamiento de dos emisores y reversión de versiones | §9, §10 |
+| **T2.12** Cierre de la etapa 2 | Pruebas de aceptación ejecutables con `pytest -m integration` contra `dev`, con evidencia sanitizada | P-01, P-02 (a)(b)(c), P-03, P-04, P-10, P-11 y P-12 (a)(c)(d) | §16, §17 |
+
+El cierre de T2.12 aplica a factura individual. La secuencia 1 de P-03 requiere reentrega en la etapa 3 y su prueba con restauración en la etapa 5. Las variantes de lotes de P-02 corresponden a la etapa 4. La conmutación y reapertura de P-12 se acreditan en la etapa 5. [Criterio aprobado de cierre](architecture/decisions/stage_two_acceptance.md).
 
 ### Etapas 3, 4 y 5 · Resumen (se detallan al cerrar la etapa 2)
 
@@ -50,7 +57,12 @@ La etapa 1 (tributación, ERP, asesor, LOPDP) corre en paralelo y no es código;
 |---|---|
 | **3 · Seis familias** | Adaptadores XML por tipo; correcciones, reentregas y anulaciones con clave de negocio; P-05 (sin restauración), P-06, P-09 completa |
 | **4 · Masivo** | Lotes en línea y por manifiesto, `batch-importer` con checkpoint, contadores transaccionales; P-02 en lotes, P-08, P-15 |
-| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-05, P-12 (b), ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
+| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-03 secuencia 1, P-05, P-12 completo, ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
+
+### Pendientes identificados en T0.3
+
+- **T2.1.** La respuesta ante `WriteConflict` previo a `COMMITTED` es `409 ADMISSION_IN_PROGRESS` con `Retry-After`. El valor inicial propuesto y el criterio de prueba están en el [dictamen de T2.1](reviews/T2.1.md).
+- **T2.8 o etapa 5.** Añadir el listado por prefijo a `ObjectStore` y su prueba de contrato en la primera tarea que lo necesite para enumerar supresiones (§10.4) o para restauración (§7.4).
 
 ## 3. Flujo por tarea
 

@@ -1,0 +1,90 @@
+from pathlib import Path
+
+from lxml import etree
+from lxml.builder import E
+
+from invoicing.adapters.signing.invoice_elements import invoice_info, invoice_line
+from invoicing.adapters.signing.sri_profile_signer import DS
+from invoicing.adapters.signing.sri_signature_verifier import verify_signature
+from invoicing.adapters.signing.xml_parser import parse_invoice
+from invoicing.application.signing.signing_error import SigningError
+from invoicing.application.signing.signing_error_code import SigningErrorCode
+from invoicing.domain.access_key import AccessKey
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.invoice.invoice_body import InvoiceBody
+from invoicing.ports.services.invoice_issuer import InvoiceIssuer
+from invoicing.ports.services.rimpe_profile import RimpeProfile
+
+INVOICE_ID = "comprobante"
+INVOICE_VERSION = "2.1.0"
+ENTREPRENEUR_LEGEND = "CONTRIBUYENTE RÉGIMEN RIMPE"
+INVOICE_SCHEMA = Path(__file__).parent / "schemas" / "factura_V2.1.0.xsd"
+
+
+class SriInvoiceXml:
+    def __init__(self) -> None:
+        parser = etree.XMLParser(no_network=True, resolve_entities=False)
+        self._schema = etree.XMLSchema(etree.parse(str(INVOICE_SCHEMA), parser))
+
+    def render(
+        self, issuer: InvoiceIssuer, access_key: str, payload: dict[str, JsonValue]
+    ) -> bytes:
+        if issuer.rimpe == RimpeProfile.POPULAR:
+            raise SigningError(SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED)
+        try:
+            key = AccessKey.decode(access_key)
+            invoice = InvoiceBody.read(payload)
+            if issuer.ruc != key.issuer_tax_id or key.document_type != "01":
+                raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+            root = E.factura(
+                _tax_information(issuer, key, access_key),
+                invoice_info(invoice, key, issuer),
+                E.detalles(*map(invoice_line, invoice.lines)),
+                E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre="RUC Proveedor")),
+                id=INVOICE_ID,
+                version=INVOICE_VERSION,
+            )
+            content = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
+        except SigningError:
+            raise
+        except (ValueError, ArithmeticError):
+            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+        self.validate(content)
+        return content
+
+    def validate(self, content: bytes) -> None:
+        try:
+            root = parse_invoice(content)
+            if root.get("version") != INVOICE_VERSION:
+                raise ValueError("Unexpected invoice schema version")
+            self._schema.assertValid(root)
+        except (etree.LxmlError, ValueError):
+            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+
+    def validate_signed(self, content: bytes, access_key: str) -> None:
+        self.validate(content)
+        root = parse_invoice(content)
+        if (
+            root.find(f"{DS}Signature") is None
+            or root.findtext("infoTributaria/claveAcceso") != access_key
+        ):
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        verify_signature(content)
+
+
+def _tax_information(issuer: InvoiceIssuer, key: AccessKey, access_key: str) -> etree._Element:
+    information = E.infoTributaria(
+        E.ambiente(key.fiscal_environment),
+        E.tipoEmision(key.emission_type),
+        E.razonSocial(issuer.business_name),
+        E.ruc(key.issuer_tax_id),
+        E.claveAcceso(access_key),
+        E.codDoc(key.document_type),
+        E.estab(key.establishment),
+        E.ptoEmi(key.emission_point),
+        E.secuencial(key.sequential),
+        E.dirMatriz(issuer.head_office),
+    )
+    if issuer.rimpe == RimpeProfile.ENTREPRENEUR:
+        information.append(E.contribuyenteRimpe(ENTREPRENEUR_LEGEND))
+    return information

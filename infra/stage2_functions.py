@@ -1,0 +1,106 @@
+from collections.abc import Mapping
+
+from aws_cdk import Duration, RemovalPolicy
+from aws_cdk import aws_iam as iam
+from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_logs as logs
+from constructs import Construct
+
+from infra.worker_spec import WorkerSpec
+
+DISPATCH_TIMEOUT = 60
+BATCH_WINDOW_SECONDS = 0
+DISPATCH_RESERVED_INTERACTIVE = 4
+DISPATCH_RESERVED_BULK = 2
+MAINTENANCE_TIMEOUT = 60
+CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
+RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
+TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
+WORKERS = (
+    WorkerSpec("api", "api.handler", 28),
+    WorkerSpec("signer", "signer.handler", 25),
+    WorkerSpec("initialize-series", "initialize_series.handler", 20),
+    WorkerSpec("outbox-publisher", "outbox.handler", 30),
+    WorkerSpec(
+        "issue-interactive",
+        "soap.dispatch_handler",
+        DISPATCH_TIMEOUT,
+        DISPATCH_RESERVED_INTERACTIVE,
+    ),
+    WorkerSpec("issue-bulk", "soap.dispatch_handler", DISPATCH_TIMEOUT, DISPATCH_RESERVED_BULK),
+    WorkerSpec("authorization-poller", "soap.authorization_handler", 45, 4),
+    WorkerSpec("delivery-worker", "mail.delivery_handler", 45, 2),
+    WorkerSpec("email-events-ingress", "mail.events_handler", 28),
+    WorkerSpec("brevo-reconciler", "brevo_reconcile.handler", 10),
+    WorkerSpec("reactivate-issuer-mail", "reactivate_issuer_mail.handler", 10),
+    WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, 4),
+    WorkerSpec("admission-activator", "admission.handler", 25),
+)
+
+
+def create_functions(
+    scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
+) -> dict[str, lambda_.Function]:
+    return {
+        spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
+    }
+
+
+def create_codelabs_mapper(scope: Construct, code: lambda_.Code) -> lambda_.Alias:
+    worker = _function(scope, "dev", code, {}, spec=CODELABS_MAPPER)
+    return lambda_.Alias(
+        scope, "CodelabsMapperAlias", alias_name="active", version=worker.current_version
+    )
+
+
+def create_ride_generator(
+    scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
+) -> lambda_.Function:
+    return _function(scope, deployment, code, variables, spec=RIDE_WORKER)
+
+
+def create_template_publisher(
+    scope: Construct, code: lambda_.Code, variables: Mapping[str, str]
+) -> lambda_.Function:
+    return _function(scope, "dev", code, variables, spec=TEMPLATE_PUBLISHER)
+
+
+def _function(
+    scope: Construct,
+    deployment: str,
+    code: lambda_.Code,
+    variables: Mapping[str, str],
+    *,
+    spec: WorkerSpec,
+) -> lambda_.Function:
+    name = f"invoicing-{deployment}-{spec.component}"
+    log = logs.LogGroup(
+        scope,
+        f"{spec.component}-logs",
+        log_group_name=f"/aws/lambda/{name}",
+        retention=logs.RetentionDays.ONE_WEEK,
+        removal_policy=RemovalPolicy.RETAIN,
+    )
+    role = iam.Role(
+        scope,
+        f"{spec.component}-role",
+        role_name=name,
+        assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+    )
+    log.grant_write(role)
+    return lambda_.Function(
+        scope,
+        spec.component,
+        function_name=name,
+        handler=f"invoicing.composition.{spec.entrypoint}",
+        code=code,
+        runtime=lambda_.Runtime.PYTHON_3_12,
+        architecture=lambda_.Architecture.ARM_64,
+        role=role,
+        timeout=Duration.seconds(spec.timeout),
+        memory_size=512,
+        log_group=log,
+        reserved_concurrent_executions=spec.reserved,
+        environment=dict(variables),
+        recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component == "reconciler" else None,
+    )

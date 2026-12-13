@@ -1,0 +1,2 @@
+class ControlUnavailable(RuntimeError):
+    pass

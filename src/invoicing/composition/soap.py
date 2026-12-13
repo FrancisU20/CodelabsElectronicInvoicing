@@ -1,0 +1,150 @@
+from collections.abc import Callable
+from functools import cache
+
+from invoicing.adapters.signing.lambda_xml_signer import LambdaXmlSigner
+from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
+from invoicing.adapters.sri_soap.dev_dispatcher_auth import DevDispatcherAuth
+from invoicing.adapters.sri_soap.soap_authorizer import AUTHORIZATION_PATH, SoapAuthorizer
+from invoicing.adapters.sri_soap.soap_protocol import SRI_HOSTS
+from invoicing.adapters.sri_soap.soap_receiver import RECEPTION_PATH, SoapReceiver
+from invoicing.application.admission.admission_journal import AdmissionJournal
+from invoicing.application.authorization.authorization_poller import AuthorizationPoller
+from invoicing.application.authorization.authorization_settings import AuthorizationSettings
+from invoicing.application.dispatch.attempt_journal import AttemptJournal
+from invoicing.application.dispatch.dispatch_completion import DispatchCompletion
+from invoicing.application.dispatch.dispatch_invoice import DispatchInvoice
+from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS
+from invoicing.application.dispatch.soap_limiter import SoapLimiter
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
+from invoicing.application.series.series_claims import SeriesClaims
+from invoicing.application.series.series_turn_worker import SeriesTurnWorker
+from invoicing.application.series.series_turns import SeriesTurns
+from invoicing.application.signing.sign_invoice import SignInvoice
+from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
+from invoicing.composition.intent_batch import consume
+from invoicing.composition.outbox import outbox
+from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.ports.state.state_key import StateKey
+
+
+def _destination(runtime: Runtime) -> tuple[str, DevDispatcherAuth | None]:
+    if not runtime.dev:
+        return f"https://{SRI_HOSTS[runtime.environment]}", None
+    url = runtime.settings["SRI_SIMULATOR_URL"]
+    credentials = runtime.session.get_credentials()
+    if credentials is None:
+        raise ValueError("AWS credentials required for synthetic SOAP")
+    auth = DevDispatcherAuth(url, runtime.settings["AWS_REGION"], credentials)
+    return url.rstrip("/"), auth
+
+
+def _limits(runtime: Runtime) -> SoapLimiter:
+    return SoapLimiter(runtime.store, runtime.clock, CERTIFICATION_LIMITS, runtime.observer)
+
+
+def _release(runtime: Runtime) -> ReleaseSeriesTurn:
+    return ReleaseSeriesTurn(runtime.store, runtime.clock, runtime.observer)
+
+
+@cache
+def _dispatch() -> tuple[Runtime, SeriesTurnWorker]:
+    runtime = Runtime()
+    objects = runtime.objects()
+    base, auth = _destination(runtime)
+    turns = SeriesTurns(runtime.store, SeriesClaims(objects), runtime.clock, runtime.observer)
+    journal = AttemptJournal(objects)
+    limiter = _limits(runtime)
+    completion = DispatchCompletion(
+        runtime.store,
+        journal,
+        limiter,
+        _release(runtime),
+        clock=runtime.clock,
+        observer=runtime.observer,
+    )
+    dispatch = DispatchInvoice(
+        runtime.store,
+        journal,
+        limiter,
+        SoapReceiver(runtime.environment, base + RECEPTION_PATH, auth=auth),
+        completion=completion,
+        clock=runtime.clock,
+        observer=runtime.observer,
+        faults=runtime.faults,
+    )
+    return runtime, SeriesTurnWorker(turns, outbox(runtime), _sign_invoice(runtime), dispatch)
+
+
+def _sign_invoice(runtime: Runtime) -> SignInvoice:
+    objects, renderer = runtime.objects(), SriInvoiceXml()
+    signer = LambdaXmlSigner(
+        runtime.session.client("lambda", config=SIDE_EFFECT_CONFIG), runtime.settings["SIGNER_ARN"]
+    )
+    return SignInvoice(
+        runtime.store,
+        AdmissionJournal(objects),
+        renderer,
+        signer,
+        archive=SignedInvoiceArchive(objects, renderer),
+        clock=runtime.clock,
+        observer=runtime.observer,
+        faults=runtime.faults,
+    )
+
+
+@cache
+def _poller() -> tuple[Runtime, AuthorizationPoller]:
+    runtime = Runtime()
+    base, auth = _destination(runtime)
+    poller = AuthorizationPoller(
+        runtime.store,
+        outbox(runtime),
+        runtime.objects(),
+        SoapAuthorizer(runtime.environment, base + AUTHORIZATION_PATH, auth=auth),
+        classifier=AuthorizationClassifier(),
+        limiter=_limits(runtime),
+        release=_release(runtime),
+        clock=runtime.clock,
+        observer=runtime.observer,
+        settings=AuthorizationSettings(),
+    )
+    return runtime, poller
+
+
+def dispatch_handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
+    runtime, worker = _dispatch()
+    lane = DispatchLane(runtime.settings["DISPATCH_LANE"])
+    return _process(
+        runtime,
+        event,
+        lambda key, revision: worker.process(key, runtime.environment, revision, lane=lane),
+        "DispatchLatency",
+    )
+
+
+def authorization_handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
+    runtime, worker = _poller()
+    return _process(
+        runtime,
+        event,
+        lambda key, revision: worker.process(key, runtime.environment, revision),
+        "AuthorizationLatency",
+    )
+
+
+def _process(
+    runtime: Runtime,
+    event: JsonValue,
+    call: Callable[[StateKey, int], OutboxEffectOutcome],
+    metric: str,
+) -> dict[str, JsonValue]:
+    def process(intent: OutboxIntent) -> OutboxEffectOutcome:
+        key = StateKey(f"DOC#{intent.message.resource_id}", f"INTENT#{intent.message.intent_id}")
+        return runtime.observer.timed(metric, lambda: call(key, intent.revision))
+
+    return consume(runtime, event, process)
