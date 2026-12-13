@@ -1,21 +1,21 @@
-# Protección de master para despliegues de producción
+# Barrera de despliegue de producción
 
-El repositorio privado sigue en GitHub Free. Francisco despliega producción mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso). `ProdStage/invoicing-prod-oidc` queda sin aprovisionar e `INVOICING_PROD_DEPLOY_ENABLED` queda sin definir.
+El repositorio privado sigue en GitHub Free. Francisco despliega mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso) mientras el rol OIDC y `INVOICING_PROD_DEPLOY_ENABLED` estén pendientes de habilitación.
 
-## Configurar el ruleset para una futura habilitación de OIDC
+## Comprobar la procedencia del build
 
-El flujo `GithubDeployProd` permanece deshabilitado hasta que exista protección efectiva de `master` y se completen estas comprobaciones. [Disponibilidad de la protección de ramas](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
-
-1. En **Settings → Rules → Rulesets**, crear un ruleset de rama activo cuyo único destino sea `refs/heads/master`.
-2. Activar **Require a pull request before merging** y **Block force pushes**. Mantener vacía la lista de excepciones, incluidos administradores, aplicaciones y llaves de despliegue.
-3. Verificar que las reglas efectivas incluyen `pull_request` y `non_fast_forward`. El despliegue comprueba ambos tipos antes de solicitar credenciales. [Rulesets de repositorio](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+1. Confirmar que solo Francisco tiene escritura en el repositorio. GitHub Free privado permite pushes directos y forzados.
+2. Fusionar el PR aprobado hacia `master` y elegir el build de `Quality` terminado con éxito por ese push. El SHA debe coincidir con el HEAD actual y con `merge_commit_sha` de un PR fusionado a `master` de este repositorio.
+3. Comprobar que el build publicó `cdk.out`. El verificador valida su origen y digest. En OIDC también exige que el dispatcher tenga el mismo SHA y vuelve a consultar `master` antes del despliegue.
 
 ```sh
-gh api repos/FrancisU20/CodelabsElectronicInvoicing/rules/branches/master
-gh api repos/FrancisU20/CodelabsElectronicInvoicing/actions/oidc/customization/sub
+repo=FrancisU20/CodelabsElectronicInvoicing
+master_sha=$(gh api "repos/$repo/git/ref/heads/master" --jq .object.sha)
+gh api --paginate "repos/$repo/commits/$master_sha/pulls" --jq '.[] | {number, base: .base.ref, merged_at, merge_commit_sha}'
+gh api "repos/$repo/actions/oidc/customization/sub"
 ```
 
-La segunda consulta debe mostrar `use_default: true`, `use_immutable_subject: true` y el prefijo `repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780`. La política usa `job_workflow_ref` como condición independiente de IAM. [Configuración OIDC de repositorios](https://docs.github.com/en/rest/actions/oidc) · [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
+La consulta OIDC debe mostrar `use_default: true`, `use_immutable_subject: true` y el prefijo `repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780`. La política usa `job_workflow_ref` como condición independiente de IAM. [Configuración OIDC de repositorios](https://docs.github.com/en/rest/actions/oidc) · [PR asociados a un commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit) · [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
 
 ## Preparar el ensamblado de producción
 

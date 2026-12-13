@@ -20,6 +20,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
       id-token: write
     with:
       build_run_id: ${{ inputs.build_run_id }}

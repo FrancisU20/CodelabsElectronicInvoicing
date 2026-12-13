@@ -16,6 +16,27 @@ invoicing_commit=$(jq -er \
     | .head_sha | select(test("^[a-f0-9]{40}$"))
   ' <<< "$invoicing_run")
 
+if [[ $# -ge 3 && "$invoicing_commit" != "$3" ]]; then
+  printf '%s\n' 'The build commit does not match the dispatcher revision.' >&2
+  exit 1
+fi
+
+invoicing_master=$(gh api "repos/$invoicing_repo/git/ref/heads/master" --jq .object.sha)
+if [[ "$invoicing_commit" != "$invoicing_master" ]]; then
+  printf '%s\n' 'The build commit is not the current master HEAD.' >&2
+  exit 1
+fi
+
+if ! gh api --paginate --slurp "repos/$invoicing_repo/commits/$invoicing_commit/pulls" |
+  jq -e --arg commit "$invoicing_commit" --argjson repo "$invoicing_repo_id" '
+    type == "array" and all(.[]; type == "array") and any(.[][];
+      .base.ref == "master" and .base.repo.id == $repo and .state == "closed"
+      and (.merged_at | strings | length > 0) and .merge_commit_sha == $commit)
+  ' >/dev/null; then
+  printf '%s\n' 'The build commit could not be verified as a pull request merge into master.' >&2
+  exit 1
+fi
+
 invoicing_artifact=$(gh api "repos/$invoicing_repo/actions/runs/$invoicing_run_id/artifacts?name=cdk.out" |
   jq -ce --arg commit "$invoicing_commit" --argjson run "$invoicing_run_id" \
     --argjson repo "$invoicing_repo_id" '
