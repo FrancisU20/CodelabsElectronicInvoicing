@@ -6,8 +6,8 @@ from aws_cdk import aws_s3 as s3
 from infra.certificate_access_target import CertificateAccessTarget
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
+from infra.state_access import QUERY, TRANSACTION_WRITES, worker_access
 from infra.storage_kind import StorageKind
-from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
@@ -19,13 +19,6 @@ GET_OBJECT = (
 )
 CREATE_TAGGED_OBJECT = ("s3:PutObject", "s3:PutObjectTagging")
 PUT_OBJECT = (*CREATE_TAGGED_OBJECT, "s3:PutObjectVersionTagging")
-READ_DYNAMO = ("dynamodb:GetItem", "dynamodb:Query")
-WRITE_DYNAMO = (
-    "dynamodb:PutItem",
-    "dynamodb:UpdateItem",
-    "dynamodb:DeleteItem",
-    "dynamodb:ConditionCheckItem",
-)
 
 
 def permit_data(
@@ -34,7 +27,7 @@ def permit_data(
     foundation: FoundationStack,
     fiscal: FiscalEnvironment,
 ) -> None:
-    tuple(map(lambda pair: _table(pair[1], foundation, pair[0]), functions.items()))
+    tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), functions.items()))
     tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), functions.items()))
     signer = functions["signer"]
     if signer.role is None:
@@ -89,58 +82,30 @@ def permit_template_publisher(
     _evidence(function, foundation, "template-publisher", template_prefix=prefix)
 
 
-def _table(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
+def _table(
+    function: lambda_.Function, foundation: FoundationStack, name: str, fiscal: FiscalEnvironment
+) -> None:
     table = foundation.table.table_arn
-    if name == "brevo-reconciler":
-        _brevo_ledger(function, table)
-        return
-    if name == "reactivate-issuer-mail":
-        _reputation_reactivation(function, table)
-        return
-    if name == "signer":
-        _allow(function, ("dynamodb:GetItem",), [table])
-        return
-    if name == "initialize-series":
-        _allow(function, ("dynamodb:GetItem", "dynamodb:PutItem"), [table])
-        return
-    _allow(function, (*READ_DYNAMO, *WRITE_DYNAMO), [table])
+    grants = worker_access(name, foundation.stack_name, fiscal)
+    tuple(map(lambda grant: _partition_access(function, table, *grant), grants.items()))
     if name == "reconciler":
-        _allow(function, ("dynamodb:Query",), [f"{table}/index/GSI_DUE"])
+        _allow(function, (QUERY,), [f"{table}/index/GSI_DUE"])
 
 
-def _brevo_ledger(function: lambda_.Function, table: str) -> None:
-    tuple(
-        map(
-            lambda grant: function.add_to_role_policy(
-                iam.PolicyStatement(
-                    actions=list(grant[0]),
-                    resources=[table],
-                    conditions={"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [grant[1]]}},
-                )
-            ),
-            (
-                (("dynamodb:GetItem", "dynamodb:UpdateItem"), BREVO_CREDITS.partition_key),
-                (("dynamodb:Query",), RESERVATION_PARTITION),
-            ),
-        )
-    )
-
-
-def _reputation_reactivation(function: lambda_.Function, table: str) -> None:
-    tuple(
-        map(
-            lambda grant: function.add_to_role_policy(
-                iam.PolicyStatement(
-                    actions=list(grant[0]),
-                    resources=[table],
-                    conditions={"ForAllValues:StringLike": {"dynamodb:LeadingKeys": [grant[1]]}},
-                )
-            ),
-            (
-                (("dynamodb:GetItem", "dynamodb:DeleteItem"), "EMAIL_SUSPENSION#*"),
-                (("dynamodb:PutItem",), "REPUTATION#*"),
-            ),
-        )
+def _partition_access(
+    function: lambda_.Function, table: str, action: str, partitions: tuple[str, ...]
+) -> None:
+    match = "StringLike" if any("*" in partition for partition in partitions) else "StringEquals"
+    conditions: dict[str, dict[str, str | list[str]]] = {
+        f"ForAllValues:{match}": {"dynamodb:LeadingKeys": list(partitions)},
+        "Null": {"dynamodb:LeadingKeys": "false"},
+    }
+    if action in TRANSACTION_WRITES:
+        conditions["ForAnyValue:StringEquals"] = {
+            "dynamodb:EnclosingOperation": ["TransactWriteItems"],
+        }
+    function.add_to_role_policy(
+        iam.PolicyStatement(actions=[action], resources=[table], conditions=conditions)
     )
 
 

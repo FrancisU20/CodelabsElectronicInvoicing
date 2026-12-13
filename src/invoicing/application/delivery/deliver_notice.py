@@ -4,8 +4,15 @@ from datetime import datetime, timedelta
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.delivery.defer_reason import DeferReason
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
+from invoicing.application.delivery.delivery_backlog import DeliveryBacklog
 from invoicing.application.delivery.delivery_journal import DeliveryJournal, delivery_key
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_retry import (
+    ATTEMPT_LEASE,
+    before_deadline,
+    deferral_deadline,
+    successor,
+)
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.delivery.mail_reputation import MailReputation
@@ -19,7 +26,6 @@ from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
-from invoicing.domain.ulid import derive_ulid
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.email_send_request import EmailSendRequest
 from invoicing.ports.services.email_send_result import EmailSendResult
@@ -27,18 +33,10 @@ from invoicing.ports.services.email_send_status import EmailSendStatus
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
-from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
-from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
-from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateStore
-
-ATTEMPT_LEASE = timedelta(seconds=90)
-QUOTA_RETRY = timedelta(minutes=5)
-SUSPENSION_RETRY = timedelta(hours=1)
-DEFERRED_PREFIX = "WAIT#"
 
 
 class DeliverNotice:
@@ -60,6 +58,7 @@ class DeliverNotice:
         self._clock = clock
         self._observer = observer
         self._store = store
+        self._backlog = DeliveryBacklog(store)
         self._attempts = attempts
         self._reputation = reputation
         self._email_template = email_template
@@ -98,7 +97,7 @@ class DeliverNotice:
                 return self._defer(notice)
             self._journal.result(notice, provider, None)
             return self._effect(notice, provider)
-        if self._earlier_deferred(notice):
+        if self._backlog.has_earlier(notice):
             return self._defer(notice)
         return self._submit(notice, provider, recipient)
 
@@ -166,7 +165,7 @@ class DeliverNotice:
         if status == DeliveryStatus.REJECTED and notice.retry_attempt_id is None:
             retry_at = self._journal.retry_at(notice)
             if retry_at is not None:
-                return self._retry_rejected(notice, retry_at)
+                return self._reschedule(notice, DeliveryStatus.REJECTED, retry_at)
         wait = self._reconcile_after
         if (
             status != DeliveryStatus.UNCERTAIN
@@ -177,15 +176,7 @@ class DeliverNotice:
         started = self._journal.started_at(notice)
         if started is None:
             raise ValueError("Uncertain delivery has no attempt")
-        prior = self._store.get_strong(delivery_key(notice))
-        if prior is None or prior.attributes.get("status") == DeliveryStatus.DEFERRED_QUOTA:
-            effect = self._effect(notice, status)
-            return replace(effect, retry_at=epoch_ms(started + wait))
-        if prior.attributes.get("status") != DeliveryStatus.UNCERTAIN:
-            return OutboxEffect()
-        if self._clock.now() < started + wait:
-            return OutboxEffect(retry_at=epoch_ms(started + wait))
-        return self.prepare(_successor(notice, started, confirmed=False))
+        return self._reschedule(notice, status, started + wait, started)
 
     def _count_sent(self, notice: DeliveryNotice) -> None:
         started = self._journal.started_at(notice)
@@ -194,18 +185,27 @@ class DeliverNotice:
                 notice.progress.target.issuer_id, notice.attempt_id, started, DeliveryStatus.SENT
             )
 
-    def _retry_rejected(self, notice: DeliveryNotice, retry_at: int) -> OutboxEffect:
+    def _reschedule(
+        self,
+        notice: DeliveryNotice,
+        status: DeliveryStatus,
+        deadline: datetime | int,
+        started: datetime | None = None,
+    ) -> OutboxEffect:
         prior = self._store.get_strong(delivery_key(notice))
+        retry_at = epoch_ms(deadline) if isinstance(deadline, datetime) else deadline
         if prior is None or prior.attributes.get("status") == DeliveryStatus.DEFERRED_QUOTA:
-            return replace(self._effect(notice, DeliveryStatus.REJECTED), retry_at=retry_at)
-        if prior.attributes.get("status") != DeliveryStatus.REJECTED:
+            return replace(self._effect(notice, status), retry_at=retry_at)
+        if prior.attributes.get("status") != status:
+            if status == DeliveryStatus.UNCERTAIN:
+                return OutboxEffect()
             raise ValueError("Rejected attempt conflicts with its recorded status")
-        if epoch_ms(self._clock.now()) < retry_at:
+        if before_deadline(self._clock.now(), deadline):
             return OutboxEffect(retry_at=retry_at)
-        started = self._journal.started_at(notice)
+        started = started if started is not None else self._journal.started_at(notice)
         if started is None:
             raise ValueError("Rejected delivery has no attempt")
-        return self.prepare(_successor(notice, started, confirmed=True))
+        return self.prepare(successor(notice, started, confirmed=status == DeliveryStatus.REJECTED))
 
     def _claim(self, notice: DeliveryNotice, provider: EmailProvider) -> bool:
         if notice.retry_attempt_id is not None:
@@ -224,23 +224,12 @@ class DeliverNotice:
 
     def remove_backlog(self, notice: DeliveryNotice) -> OutboxEffect:
         current = self._store.get_strong(delivery_key(notice))
-        return OutboxEffect(_deferred_update(notice, current, None))
-
-    def _earlier_deferred(self, notice: DeliveryNotice) -> bool:
-        waiting = self._store.query_strong(
-            StateRange(_deferred_partition(notice), DEFERRED_PREFIX, f"{DEFERRED_PREFIX}~"),
-            limit=1,
-        )
-        return bool(
-            waiting.items
-            and waiting.items[0].attributes.get("intentId") != notice.queued_attempt_id
-        )
+        return OutboxEffect(self._backlog.update(notice, current, None))
 
     def _defer(
         self, notice: DeliveryNotice, reason: DeferReason = DeferReason.QUOTA
     ) -> OutboxEffect:
-        delay = SUSPENSION_RETRY if reason == DeferReason.ISSUER_SUSPENDED else QUOTA_RETRY
-        deadline = epoch_ms(self._clock.now() + delay)
+        deadline = deferral_deadline(self._clock.now(), reason)
         current = self._store.get_strong(delivery_key(notice))
         if current is not None:
             return self._update_deferral(current, reason, deadline)
@@ -328,34 +317,5 @@ class DeliverNotice:
                 **({"deferReason": defer_reason} if defer_reason is not None else {}),
             },
         )
-        backlog = _deferred_update(notice, current, deferred_at)
+        backlog = self._backlog.update(notice, current, deferred_at)
         return OutboxEffect((StatePut(delivery, (condition,)), *backlog))
-
-
-def _deferred_partition(notice: DeliveryNotice) -> str:
-    target = notice.progress.target
-    return f"DEFERRED_EMAIL#{target.environment}#{target.issuer_id}"
-
-
-def _deferred_update(
-    notice: DeliveryNotice, current: StateItem | None, deferred_at: int | None
-) -> tuple[StatePut | StateDelete, ...]:
-    partition = _deferred_partition(notice)
-    if deferred_at is not None:
-        key = StateKey(partition, f"{DEFERRED_PREFIX}{deferred_at:020d}#{notice.queued_attempt_id}")
-        return (StatePut(StateItem(key, {"intentId": notice.queued_attempt_id}), (ABSENT,)),)
-    previous = current.attributes.get("deferredAt") if current is not None else None
-    if type(previous) is int:
-        key = StateKey(partition, f"{DEFERRED_PREFIX}{previous:020d}#{notice.queued_attempt_id}")
-        return (StateDelete(key, (StateCondition(equal={"intentId": notice.queued_attempt_id}),)),)
-    return ()
-
-
-def _successor(notice: DeliveryNotice, started: datetime, *, confirmed: bool) -> DeliveryNotice:
-    cause = "rejected/1" if confirmed else "possible-duplicate"
-    return replace(
-        notice,
-        retry_attempt_id=derive_ulid(started, f"{notice.intent_id}/{cause}"),
-        confirmed_rejection=confirmed,
-        resumed_attempt_id=None,
-    )

@@ -111,3 +111,4 @@
 | §9, §10.5 | Selección válida y archivo de candidatos con vínculo por revisión | `test_pin_rejects_invalid_evidence_before_writing`, `test_publish_recovers_from_an_orphaned_candidate_with_a_different_logo`, `test_rollback_preserves_an_inactive_legacy_revision_with_committed_evidence` | T2.15 · auditoría |
 | §9, §10.5 | Recuperación del RIDE con catálogo no disponible | `test_ride_catalog_failure_recovers_only_an_existing_selection` | T2.15 · auditoría |
 | §8, §10.5 | Margen de tiempo para reintentos y permiso de consulta histórica del publicador | `test_ride_invocation_leaves_the_delivery_time_to_retry`, `test_template_publisher_can_query_only_its_issuer_partition` | T2.15 · auditoría |
+| §7.1, §9, §10.2 | Permisos de estado por acción y familia de claves | `test_table_access_scopes_workers_by_action_and_partition`, `test_delivery_role_can_record_the_first_deferral_in_one_transaction` | T2.10, T2.15 |
