@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import timedelta
 from gzip import compress
 from hashlib import sha256
-from unittest.mock import Mock
+from unittest.mock import DEFAULT, Mock
 
 import httpx
 import pytest
@@ -34,6 +34,7 @@ from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
@@ -42,6 +43,7 @@ from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.m2m_handler import M2mHandler
 from invoicing.ports.objects.object_ref import ObjectRef
@@ -593,6 +595,39 @@ def _fiscal_artifacts(rig: GuardRig, *, digest: str | None = None) -> ObjectRef:
         )
     )
     return authorized
+
+
+@pytest.mark.arch("§10.5")
+def test_ride_generation_failure_sends_once_after_retry(guard_rig: GuardRig) -> None:
+    _fiscal_artifacts(guard_rig)
+    operation = DeliveryOperation.INITIAL
+    intent = enqueue_turn(PROGRESS, START, operation=operation).state_item
+    published = replace(intent, attributes={**intent.attributes, "state": IntentStatus.PUBLISHED})
+    guard_rig.state.transact((StatePut(published),))
+    renderer = Mock()
+    renderer.render.return_value = b"fixture-pdf"
+    generator = Mock(wraps=RideArchive(guard_rig.objects, renderer))
+    generator.generate.side_effect = (ValueError("fixture RIDE generation failure"), DEFAULT)
+    admission = Mock()
+    admission.payload.return_value = {"deliveryEmail": RECIPIENT}
+    source = DeliverySource(guard_rig.state, guard_rig.objects, admission, generator)
+    worker = _worker(guard_rig, source)
+    journal_notice = replace(NOTICE, intent_id=str(intent.attributes["intentId"]))
+
+    with pytest.raises(ValueError, match="fixture RIDE generation failure"):
+        worker.process(intent.key, ENVIRONMENT, PROGRESS.revision, operation)
+    guard_rig.sender.send.assert_not_called()
+    assert guard_rig.journal.started_at(journal_notice) is None
+
+    assert worker.process(intent.key, ENVIRONMENT, PROGRESS.revision, operation) == (
+        OutboxEffectOutcome.APPLIED
+    )
+    guard_rig.sender.send.assert_called_once()
+
+    assert worker.process(intent.key, ENVIRONMENT, PROGRESS.revision, operation) == (
+        OutboxEffectOutcome.ALREADY_DONE
+    )
+    guard_rig.sender.send.assert_called_once()
 
 
 @pytest.mark.arch("§10.5")
