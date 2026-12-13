@@ -21,7 +21,11 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.business_reservation import BusinessReservation
-from invoicing.application.admission.credit_note_reference import prepare_credit_note
+from invoicing.application.admission.credit_note_limit import CreditNoteLimit
+from invoicing.application.admission.credit_note_reference import (
+    credit_note_limit,
+    prepare_credit_note,
+)
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.domain.document_family import DocumentFamily
@@ -103,6 +107,7 @@ class AdmissionService:
     def _admit(
         self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> AdmissionOutcome:
+        limit = None
         anchor = self._journal.anchor(request.scope.target, request.admission_key)
         if anchor is None:
             existing = self._state.reservation(request.scope.target, request.external_id)
@@ -112,7 +117,7 @@ class AdmissionService:
                     return self._business_replay(request, existing)
         if anchor is None:
             if request.family is DocumentFamily.CREDIT_NOTE:
-                request = prepare_credit_note(self._store, self._journal, request)
+                request, limit = prepare_credit_note(self._store, request)
             if self._validate_size is not None:
                 self._validate_size(request)
             if before_anchor is not None:
@@ -125,16 +130,14 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return self._resolve(request, anchor, decision, replay=True)
-        return self._reserve_and_commit(request, anchor)
+        return self._reserve_and_commit(request, anchor, limit)
 
     def _reserve_and_commit(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor
+        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
     ) -> AdmissionOutcome:
         reservation = self._state.reservation(request.scope.target, request.external_id)
         if reservation is None:
-            with suppress(PreconditionFailed):
-                self._state.reserve(request, anchor, self._clock.now())
-            reservation = self._state.reservation(request.scope.target, request.external_id)
+            reservation = self._reserve(request, anchor, limit)
         if reservation is None:
             raise AdmissionError(IN_PROGRESS)
         if reservation.owner != request.admission_key:
@@ -158,6 +161,19 @@ class AdmissionService:
         if stored is decision:
             self._faults.hit(AFTER_COMMIT)
         return self._resolve(request, anchor, stored, replay=stored is not decision)
+
+    def _reserve(
+        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
+    ) -> BusinessReservation | None:
+        credit = request.family is DocumentFamily.CREDIT_NOTE
+        if credit and limit is None:
+            limit = credit_note_limit(self._store, request)
+        with suppress(PreconditionFailed):
+            self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
+        reservation = self._state.reservation(request.scope.target, request.external_id)
+        if reservation is None and credit:
+            credit_note_limit(self._store, request).require_capacity()
+        return reservation
 
     def _supersede(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, winner: BusinessReservation
