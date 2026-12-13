@@ -5,6 +5,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
 ACTIVATION_GENERATION = "activationGeneration"
+STALE_GENERATION_WORK = "StaleGenerationWork"
 
 
 def generation_can_process(store: StateStore, target: AdmissionTarget, document: StateItem) -> bool:

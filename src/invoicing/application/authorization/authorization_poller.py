@@ -26,6 +26,7 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
 from invoicing.application.series.turn_receipt import TurnReceipt
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
@@ -85,22 +86,25 @@ class AuthorizationPoller:
         *,
         lane: DispatchLane = DispatchLane.INTERACTIVE,
     ) -> OutboxEffectOutcome:
-        with ExitStack() as leases:
-            return self._outbox.apply_effect(
-                key,
-                environment,
-                revision,
-                lambda intent: self._prepare(
-                    intent, AdmissionTarget(intent.message.issuer_id, environment), lane, leases
-                ),
-                operation=AUTHORIZATION_OPERATION,
-            )
+        try:
+            with ExitStack() as leases:
+                return self._outbox.apply_effect(
+                    key,
+                    environment,
+                    revision,
+                    lambda intent: self._prepare(
+                        intent, AdmissionTarget(intent.message.issuer_id, environment), lane, leases
+                    ),
+                    operation=AUTHORIZATION_OPERATION,
+                )
+        except StaleFiscalGeneration:
+            return OutboxEffectOutcome.IGNORED
 
     def _prepare(
         self, intent: OutboxIntent, target: AdmissionTarget, lane: DispatchLane, leases: ExitStack
     ) -> OutboxEffect:
         progress = DocumentProgress(target, intent.message.resource_id, intent.revision)
-        state = AuthorizationState.load(self._store, progress)
+        state = AuthorizationState.load(self._store, progress, self._observer)
         if state is None:
             return OutboxEffect()
         if epoch_ms(self._clock.now()) < state.next_poll:

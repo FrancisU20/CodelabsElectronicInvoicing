@@ -1,0 +1,2 @@
+class StaleFiscalGeneration(RuntimeError):
+    pass

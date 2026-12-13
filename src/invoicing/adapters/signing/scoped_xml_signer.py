@@ -16,12 +16,13 @@ from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.fiscal_generation import generation_can_process
+from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.certificate_material_store import CertificateMaterialStore
 from invoicing.ports.services.certificate_scope import CertificateScope
 from invoicing.ports.services.clock import Clock
@@ -40,11 +41,14 @@ class ScopedXmlSigner:
         certificates: CertificateMaterialStore,
         clock: Clock,
         invoice_xml: SriInvoiceXml,
+        *,
+        observer: TransitionObserver,
     ) -> None:
         self._state = state
         self._certificates = certificates
         self._clock = clock
         self._invoice_xml = invoice_xml
+        self._observer = observer
         self._identity_cache: dict[
             tuple[CertificateScope, str], tuple[datetime, RSAPrivateKey, x509.Certificate]
         ] = {}
@@ -87,6 +91,7 @@ class ScopedXmlSigner:
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         target = AdmissionTarget(request.issuer_id, request.environment)
         if not generation_can_process(self._state, target, header):
+            self._observer.increment(STALE_GENERATION_WORK)
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         access_key = fields.get("accessKey")
         if not isinstance(access_key, str):

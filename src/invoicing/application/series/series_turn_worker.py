@@ -8,6 +8,7 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.series_turns import SeriesTurns
 from invoicing.application.signing.sign_invoice import SignInvoice
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -35,13 +36,16 @@ class SeriesTurnWorker:
         *,
         lane: DispatchLane = DispatchLane.INTERACTIVE,
     ) -> OutboxEffectOutcome:
-        return self._outbox.apply_effect(
-            key,
-            environment,
-            revision,
-            lambda intent: self._prepare(intent, environment, lane),
-            operation=INVOICE_OPERATION,
-        )
+        try:
+            return self._outbox.apply_effect(
+                key,
+                environment,
+                revision,
+                lambda intent: self._prepare(intent, environment, lane),
+                operation=INVOICE_OPERATION,
+            )
+        except StaleFiscalGeneration:
+            return OutboxEffectOutcome.IGNORED
 
     def _prepare(
         self, intent: OutboxIntent, environment: FiscalEnvironment, lane: DispatchLane

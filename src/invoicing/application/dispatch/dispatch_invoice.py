@@ -51,7 +51,7 @@ class DispatchInvoice:
         faults: FaultInjector,
     ) -> None:
         self._store = store
-        self._state = DispatchState(store)
+        self._state = DispatchState(store, observer)
         self._journal = journal
         self._limiter = limiter
         self._receiver = receiver
