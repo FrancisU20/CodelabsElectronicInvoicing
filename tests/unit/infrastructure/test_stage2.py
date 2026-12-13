@@ -501,15 +501,13 @@ def test_only_brevo_reconciler_can_read_brevo_api_key(stage2: Template) -> None:
     assert actions >= {"ssm:GetParameter", "kms:Decrypt", "dynamodb:UpdateItem"}
     dynamo = [statement for statement in statements if "dynamodb:" in dumps(statement["Action"])]
     assert {
-        tuple(
-            statement["Condition"]["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]
-        ): frozenset(
-            [statement["Action"]] if isinstance(statement["Action"], str) else statement["Action"]
-        )
+        (tuple(statement["Condition"]["ForAllValues:StringEquals"]["dynamodb:LeadingKeys"]), action)
         for statement in dynamo
+        for action in _actions(statement)
     } == {
-        ("CREDITS#BREVO",): frozenset({"dynamodb:GetItem", "dynamodb:UpdateItem"}),
-        ("CREDIT_RESERVATIONS#BREVO",): frozenset({"dynamodb:Query"}),
+        (("CREDITS#BREVO",), "dynamodb:GetItem"),
+        (("CREDITS#BREVO",), "dynamodb:UpdateItem"),
+        (("CREDIT_RESERVATIONS#BREVO",), "dynamodb:Query"),
     }
     decrypt = next(statement for statement in statements if statement["Action"] == "kms:Decrypt")
     assert "ssm.us-east-1." in dumps(decrypt["Condition"]["StringEquals"]["kms:ViaService"])
@@ -814,4 +812,64 @@ def test_template_publisher_can_query_only_its_issuer_partition(
                 )
             },
         },
+    )
+
+
+@pytest.mark.arch("§9")
+def test_table_access_scopes_workers_by_action_and_partition(stage2: Template) -> None:
+    statements = [
+        statement
+        for statement in _role_policies(stage2, "outbox-publisher")
+        if any(
+            action.startswith("dynamodb:")
+            and action
+            not in {
+                "dynamodb:DescribeStream",
+                "dynamodb:GetRecords",
+                "dynamodb:GetShardIterator",
+                "dynamodb:ListStreams",
+            }
+            for action in _actions(statement)
+        )
+    ]
+    assert {action for statement in statements for action in _actions(statement)} == {
+        "dynamodb:GetItem",
+        "dynamodb:UpdateItem",
+    }
+    assert all(
+        _matches_partition_access(statement, action, ["DOC#*"])
+        for statement in statements
+        for action in _actions(statement)
+    )
+
+
+@pytest.mark.arch("§9")
+def test_delivery_role_can_record_the_first_deferral_in_one_transaction(stage2: Template) -> None:
+    statements = _role_policies(stage2, "delivery-worker")
+    required = {
+        "dynamodb:ConditionCheckItem": ["DOC#*"],
+        "dynamodb:PutItem": ["DOC#*", "FEED#CERTIFICATION#*", "DEFERRED_EMAIL#CERTIFICATION#*"],
+        "dynamodb:UpdateItem": ["DOC#*", "FEED#CERTIFICATION#*"],
+    }
+    assert all(
+        any(_matches_partition_access(statement, action, partitions) for statement in statements)
+        for action, partitions in required.items()
+    )
+
+
+def _matches_partition_access(
+    statement: dict[str, JsonValue], action: str, partitions: list[str]
+) -> bool:
+    conditions: dict[str, object] = {
+        "ForAllValues:StringLike": {"dynamodb:LeadingKeys": Match.array_with(partitions)},
+        "Null": {"dynamodb:LeadingKeys": "false"},
+    }
+    if action != "dynamodb:GetItem":
+        conditions["ForAnyValue:StringEquals"] = {
+            "dynamodb:EnclosingOperation": ["TransactWriteItems"]
+        }
+    return (
+        not Match.object_like({"Action": action, "Condition": conditions})
+        .test(statement)
+        .has_failed()
     )
