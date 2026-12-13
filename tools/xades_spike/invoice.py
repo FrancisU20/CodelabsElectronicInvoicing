@@ -3,6 +3,7 @@ from pathlib import Path
 
 from lxml import etree
 
+from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.domain.access_key import AccessKey
 
 CERTIFICATION = "1"
@@ -19,15 +20,16 @@ def parse_xml(xml_bytes: bytes) -> etree._Element:
 
 def certification_key(xml_bytes: bytes) -> str:
     root = parse_xml(xml_bytes)
-    if (root.tag, root.get("id"), root.get("version")) != ("factura", DOCUMENT_ID, "2.1.0"):
-        raise ValueError("Expected factura 2.1.0 with id comprobante")
+    profile = DocumentXmlProfile.identify(root)
+    if root.get("id") != DOCUMENT_ID:
+        raise ValueError("Expected a fiscal document with id comprobante")
     tax_information = root.find("infoTributaria")
     if tax_information is None or tax_information.findtext("ambiente") != CERTIFICATION:
         raise ValueError("Only certification invoices are allowed")
     access_key = tax_information.findtext("claveAcceso", "")
     expected_key = AccessKey(
         issue_date=datetime.strptime(
-            root.findtext("infoFactura/fechaEmision", ""), "%d/%m/%Y"
+            root.findtext(f"{profile.information}/fechaEmision", ""), "%d/%m/%Y"
         ).date(),
         document_type=tax_information.findtext("codDoc", ""),
         issuer_tax_id=tax_information.findtext("ruc", ""),

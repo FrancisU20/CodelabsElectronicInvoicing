@@ -10,6 +10,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.templates.template_evidence import TemplateEvidence
 from invoicing.application.templates.template_pin import TemplatePin
 from invoicing.application.templates.template_snapshot import TemplateSnapshot
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.ulid import derive_ulid
@@ -32,6 +33,11 @@ class DeliveryJournal:
             "issuerId": notice.progress.target.issuer_id,
             "revision": notice.progress.revision,
             "origin": "system",
+            **(
+                {"documentType": notice.family}
+                if notice.family is not DocumentFamily.INVOICE
+                else {}
+            ),
             "recipientHmac": self._cipher.fingerprint(notice.recipient)
             if notice.recipient
             else None,
@@ -67,7 +73,13 @@ class DeliveryJournal:
                 started = self._read(f"{prefix}/{intent}.attempt.json")
                 attachments, authorized = _variant(started)
                 return DeliveryNotice(
-                    progress, request_id, intent, recipient, attachments, authorized
+                    progress,
+                    request_id,
+                    intent,
+                    recipient,
+                    attachments,
+                    authorized,
+                    family=_document_family(row.get("documentType", DocumentFamily.INVOICE)),
                 )
             case _:
                 raise ValueError("Delivery request is outside its scope")
@@ -223,3 +235,9 @@ def _variant(record: dict[str, JsonValue] | None) -> tuple[tuple[ObjectRef, ...]
             return tuple(map(_reference, attachments)), authorized
         case _:
             raise ValueError("Invalid immutable delivery variant")
+
+
+def _document_family(value: JsonValue) -> DocumentFamily:
+    if not isinstance(value, str):
+        raise ValueError("Invalid delivery document type")
+    return DocumentFamily(value)

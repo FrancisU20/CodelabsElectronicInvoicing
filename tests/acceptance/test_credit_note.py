@@ -1,0 +1,241 @@
+import json
+from dataclasses import replace
+from datetime import timedelta
+from hashlib import sha256
+from typing import cast
+
+import pytest
+
+from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
+from invoicing.adapters.ride.invoice_ride import InvoiceRide
+from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.application.admission.admission_journal import AdmissionJournal
+from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.credit_note_reference import CREDIT_NOTE_ENABLED
+from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.delivery.deliver_notice import DeliverNotice
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.delivery.delivery_source import DeliverySource
+from invoicing.application.delivery.delivery_worker import DeliveryWorker
+from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
+from invoicing.application.delivery.ride_archive import RideArchive
+from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.outbox.outbox_publisher import OutboxPublisher
+from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.access_key import AccessKey
+from invoicing.domain.document_family import DocumentFamily
+from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.handlers.http_request import HttpRequest
+from invoicing.handlers.http_response import HttpResponse
+from invoicing.ports.services.certificate_material import CertificateMaterial
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
+from tests.acceptance.test_delivery_guards import GuardRig
+from tests.acceptance.test_delivery_safety import RECIPIENT
+from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_series_turn import CUT, SERIES
+from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
+from tests.acceptance.test_sign_invoice import identity as identity
+from tests.fakes.memory_queue import MemoryQueue
+from tests.integration.acceptance_stores import AcceptanceStores
+
+SOURCE = "00000000000000000000000001"
+SEQUENCE = "000001042"
+CERTIFICATION_DATE = "10/12/2026"
+NUMERIC_CODE = "12345678"
+CREDIT_SCOPE = "credit-note"
+INVOICE_FIXTURE_HASH = (
+    "d58cb94d6b2bfe74473f964f23eeae5d4481d10038cbbe3aadedcb08aaf7dd5c",
+    "c14n-v1:16e21edba92503617cfcbbd8205292132d23d9b80e4acbe91bc385504885e9e7",
+    "7c2e888b7eb7e6c2ef5ec5723fde29eb3769f4e7e7cf0ea2336fce38705aa9b8",
+)
+
+
+@pytest.mark.arch("§4.1")
+def test_invoice_admission_key_digest_xml_and_replay_keep_original_contract(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    invoice = InvoiceRequest.from_payload(
+        SCOPE, "invoice-signing", cast("dict[str, PayloadValue]", PAYLOAD)
+    )
+    xml = SriInvoiceXml().render(ISSUER, invoice.number.access_key(NUMERIC_CODE), invoice.payload)
+    assert (invoice.admission_key, invoice.digest, sha256(xml).hexdigest()) == INVOICE_FIXTURE_HASH
+    rig = SigningTestRig(identity)
+    admitted, _ = rig.admit()
+    replay = rig.series.invoice.post(SCOPE, "invoice-signing", json.dumps(PAYLOAD))
+    assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
+    assert json.loads(replay.body)["id"] == admitted
+
+
+@pytest.mark.arch("§6 §9 P-07")
+@pytest.mark.parametrize(
+    ("variant", "status", "code"),
+    [
+        ("disabled", 403, "CREDIT_NOTE_DISABLED"),
+        ("missing", 404, "MODIFIED_DOCUMENT_NOT_FOUND"),
+        ("issuer", 404, "MODIFIED_DOCUMENT_NOT_FOUND"),
+        ("environment", 404, "MODIFIED_DOCUMENT_NOT_FOUND"),
+        ("unsigned", 422, "MODIFIED_DOCUMENT_NOT_AUTHORIZED"),
+    ],
+)
+def test_credit_note_rejects_disabled_or_ineligible_documents(
+    identity: tuple[CertificateMaterial, str], variant: str, status: int, code: str
+) -> None:
+    rig = SigningTestRig(identity)
+    if variant != "disabled":
+        rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
+    if variant != "missing":
+        _source(rig, variant)
+    response = _post_note(rig)
+    assert (response.status_code, json.loads(response.body)["code"]) == (status, code)
+    assert rig.series.objects.list_prefix("admissions/", limit=1).objects == ()
+
+
+@pytest.mark.arch("§4.1 §2.2 §10.5")
+def test_credit_note_admission_signs_and_delivers_through_shared_workers(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    delivery = GuardRig()
+    rig = SigningTestRig(identity, AcceptanceStores(delivery.state, delivery.objects))
+    rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
+    rig.series.initializer.execute(replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE), CUT)
+    _source(rig, "authorized")
+    response = _post_note(rig)
+    assert response.status_code == 202
+    document = json.loads(response.body)["id"]
+    (initial,) = rig.series.intents(document)
+    _process_fiscal(rig, initial)
+    signing = _intent_for(rig, document, "INVOICE", skip=initial)
+    _process_fiscal(rig, signing)
+    assert AccessKey.decode(rig.access_key(document)).document_type == DocumentFamily.CREDIT_NOTE
+    rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: False}))
+    replay = _post_note(rig)
+    assert (
+        json.loads(replay.body)["id"] == document and replay.headers["Idempotent-Replay"] == "true"
+    )
+
+    source = _delivery_source(rig)
+    progress = DocumentProgress(SCOPE.target, document, 1)
+    signed = source.signed_content(progress)
+    rig.xml.validate_signed(signed, rig.access_key(document))
+    assert b"<numDocModificado>001-001-000001042</numDocModificado>" in signed
+    assert signed_invoice_fields(signed).total == PAYLOAD["total"]
+    _deliver(rig, delivery, source, progress)
+
+
+def _source(rig: SigningTestRig, variant: str) -> None:
+    original = InvoiceRequest.from_payload(
+        SCOPE, "invoice-signing", cast("dict[str, PayloadValue]", PAYLOAD)
+    )
+    rig.series.state.transact(
+        (
+            StatePut(
+                StateItem(
+                    document_header_key(SOURCE),
+                    {
+                        "issuerId": "unrelated-issuer" if variant == "issuer" else SCOPE.issuer_id,
+                        "fiscalEnvironment": FiscalEnvironment.PRODUCTION
+                        if variant == "environment"
+                        else SCOPE.environment,
+                        "fiscalStatus": FiscalStatus.SIGNED
+                        if variant == "unsigned"
+                        else FiscalStatus.AUTHORIZED,
+                        "accessKey": original.number.access_key(NUMERIC_CODE),
+                    },
+                )
+            ),
+        )
+    )
+
+
+def _post_note(rig: SigningTestRig) -> HttpResponse:
+    payload: dict[str, JsonValue] = {
+        **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
+        "documentType": DocumentFamily.CREDIT_NOTE,
+        "externalId": CREDIT_SCOPE,
+        "secuencial": SEQUENCE,
+        "fechaEmision": CERTIFICATION_DATE,
+        "modifiedDocumentId": SOURCE,
+        "deliveryEmail": RECIPIENT,
+        "motivo": "Ajuste sintético",
+    }
+    return rig.series.invoice.handle(
+        SCOPE,
+        HttpRequest(
+            "POST",
+            f"/v1/issuers/{SCOPE.issuer_id}/credit-notes",
+            {"Idempotency-Key": CREDIT_SCOPE},
+            json.dumps(payload),
+        ),
+    )
+
+
+def _intent_for(
+    rig: SigningTestRig, document: str, operation: str, *, skip: StateKey | None = None
+) -> StateKey:
+    return next(
+        key
+        for key in rig.series.intents(document)
+        if key != skip and rig.series.attributes(key).get("operation") == operation
+    )
+
+
+def _process_fiscal(rig: SigningTestRig, intent: StateKey) -> None:
+    assert rig.series.outbox.publish_pending(intent, SCOPE.environment)
+    assert rig.series.process(intent) == OutboxEffectOutcome.APPLIED
+
+
+def _delivery_source(rig: SigningTestRig) -> DeliverySource:
+    return DeliverySource(
+        rig.series.state,
+        rig.series.objects,
+        AdmissionJournal(rig.series.objects),
+        RideArchive(rig.series.objects, InvoiceRide()),
+    )
+
+
+def _deliver(
+    rig: SigningTestRig, delivery: GuardRig, source: DeliverySource, progress: DocumentProgress
+) -> None:
+    guard = GuardedEmailSender(
+        delivery.state,
+        delivery.control,
+        delivery.suppressions,
+        delivery.factories,
+        dev=False,
+        allowlist={SCOPE.issuer_id: frozenset({RECIPIENT})},
+        environment=SCOPE.environment,
+        clock=delivery.clock,
+    )
+    outbox = OutboxPublisher(
+        delivery.state,
+        MemoryQueue(),
+        delivery.clock,
+        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
+        observer=delivery.observer,
+        delivery_queue=MemoryQueue(),
+    )
+    notice = DeliverNotice(
+        delivery.journal,
+        guard,
+        delivery.clock,
+        delivery.observer,
+        store=delivery.state,
+        attempts=delivery.index,
+    )
+    worker = DeliveryWorker(outbox, source, delivery.journal, notice, delivery.clock)
+    intent = _intent_for(rig, progress.identifier, DeliveryOperation.INITIAL)
+    assert outbox.publish_pending(intent, SCOPE.environment)
+    assert worker.process(intent, SCOPE.environment, 1, DeliveryOperation.INITIAL) == (
+        OutboxEffectOutcome.APPLIED
+    )
+    delivery.sender.send.assert_called_once()
+    archived = delivery.journal.restore(progress, "initial-rev1")
+    assert archived is not None and archived.family is DocumentFamily.CREDIT_NOTE
+    ride = delivery.objects.get(archived.attachments[1].key)
+    assert ride is not None and ride.content.startswith(b"%PDF-")

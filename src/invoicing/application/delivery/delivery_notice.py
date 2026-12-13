@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.objects.object_ref import ObjectRef
 
 
@@ -15,6 +16,7 @@ class DeliveryNotice:
     retry_attempt_id: str | None = None
     confirmed_rejection: bool = False
     resumed_attempt_id: str | None = None
+    family: DocumentFamily = DocumentFamily.INVOICE
 
     @property
     def possible_duplicate(self) -> bool:

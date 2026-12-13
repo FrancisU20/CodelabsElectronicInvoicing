@@ -4,6 +4,9 @@ from lxml import etree
 from lxml.builder import E
 
 from invoicing.domain.access_key import AccessKey
+from invoicing.domain.document_family import DocumentFamily
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.invoice.invoice_line import InvoiceLine
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
@@ -20,17 +23,7 @@ def invoice_info(body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer) 
         E.identificacionComprador(body.buyer_id),
         E.totalSinImpuestos(format(body.subtotal, ".2f")),
         E.totalDescuento(format(body.discount, ".2f")),
-        E.totalConImpuestos(
-            *(
-                E.totalImpuesto(
-                    E.codigo(code),
-                    E.codigoPorcentaje(percentage),
-                    E.baseImponible(format(base, ".2f")),
-                    E.valor(format(tax, ".2f")),
-                )
-                for (code, percentage), (base, tax) in body.taxes.items()
-            )
-        ),
+        _total_taxes(body),
         E.importeTotal(format(body.total, ".2f")),
         E.moneda("DOLAR"),
         *([E.placa(body.vehicle_plate)] if body.vehicle_plate is not None else []),
@@ -38,10 +31,56 @@ def invoice_info(body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer) 
     )
 
 
-def invoice_line(line: InvoiceLine) -> etree._Element:
+def credit_note_info(
+    body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer, payload: dict[str, JsonValue]
+) -> etree._Element:
+    number = optional_text(payload.get("numDocModificado"), 17)
+    date = optional_text(payload.get("fechaEmisionDocSustento"), 10)
+    reason = optional_text(payload.get("motivo"), 300)
+    if number is None or date is None or reason is None:
+        raise ValueError("Credit note requires a resolved invoice reference and reason")
+    return E.infoNotaCredito(
+        E.fechaEmision(identity.issue_date.strftime("%d/%m/%Y")),
+        E.tipoIdentificacionComprador(body.buyer_kind),
+        E.razonSocialComprador(body.buyer_name),
+        E.identificacionComprador(body.buyer_id),
+        E.obligadoContabilidad("SI" if issuer.accounting_required else "NO"),
+        E.codDocModificado(DocumentFamily.INVOICE),
+        E.numDocModificado(number),
+        E.fechaEmisionDocSustento(date),
+        E.totalSinImpuestos(format(body.subtotal, ".2f")),
+        E.valorModificacion(format(body.total, ".2f")),
+        E.moneda("DOLAR"),
+        _total_taxes(body),
+        E.motivo(reason),
+    )
+
+
+def _total_taxes(body: InvoiceBody) -> etree._Element:
+    return E.totalConImpuestos(
+        *(
+            E.totalImpuesto(
+                E.codigo(code),
+                E.codigoPorcentaje(percentage),
+                E.baseImponible(format(base, ".2f")),
+                E.valor(format(tax, ".2f")),
+            )
+            for (code, percentage), (base, tax) in body.taxes.items()
+        )
+    )
+
+
+def invoice_line(
+    line: InvoiceLine, *, family: DocumentFamily = DocumentFamily.INVOICE
+) -> etree._Element:
+    primary, auxiliary = (
+        ("codigoPrincipal", "codigoAuxiliar")
+        if family is DocumentFamily.INVOICE
+        else ("codigoInterno", "codigoAdicional")
+    )
     return E.detalle(
-        E.codigoPrincipal(line.code),
-        *([E.codigoAuxiliar(line.auxiliary_code)] if line.auxiliary_code is not None else []),
+        E(primary, line.code),
+        *([E(auxiliary, line.auxiliary_code)] if line.auxiliary_code is not None else []),
         E.descripcion(line.description),
         E.cantidad(format(line.quantity, "f")),
         E.precioUnitario(format(line.price, "f")),

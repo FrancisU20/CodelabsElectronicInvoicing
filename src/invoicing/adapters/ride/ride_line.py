@@ -15,7 +15,7 @@ class RideLine:
     @classmethod
     def read(cls, element: etree._Element) -> "RideLine":
         return cls(
-            element.findtext("codigoPrincipal", ""),
+            element.findtext("codigoPrincipal") or element.findtext("codigoInterno") or "",
             element.findtext("descripcion", ""),
             element.findtext("cantidad", ""),
             element.findtext("precioUnitario", ""),

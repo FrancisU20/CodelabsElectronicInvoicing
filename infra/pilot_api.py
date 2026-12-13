@@ -19,6 +19,7 @@ API_ROUTES = {
     "GET /v1/issuers/{issuerId}/changes": FEED,
     "GET /v1/issuers/{issuerId}/snapshot": FEED,
     "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": SERIES,
+    "POST /v1/issuers/{issuerId}/credit-notes": WRITE,
 }
 BREVO_ROUTE = "POST /webhooks/brevo"
 RESOURCE_SERVER = "invoicing"

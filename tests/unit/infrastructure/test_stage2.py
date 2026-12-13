@@ -104,6 +104,7 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
         if resource["Properties"]["AuthorizationType"] == "JWT"
     }
     assert matrix == API_ROUTES
+    assert matrix["POST /v1/issuers/{issuerId}/credit-notes"] == "invoicing/documents.write"
     stage2.has_resource_properties(
         "AWS::Cognito::UserPoolClient",
         {

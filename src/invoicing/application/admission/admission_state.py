@@ -14,7 +14,6 @@ from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.application.document_effects import (
     ABSENT,
-    INVOICE_OPERATION,
     append_feed,
     enqueue_turn,
 )
@@ -81,7 +80,7 @@ class AdmissionState:
                     {
                         "state": AdmissionRecordState.PENDING,
                         "resourceId": identifier,
-                        "operation": INVOICE_OPERATION,
+                        "operation": request.operation,
                         DUE_PARTITION: due_shard(request.scope.environment, key),
                         DUE_TIME: epoch_ms(at + ADMISSION_TIMEOUT),
                     },
