@@ -112,7 +112,7 @@ class AdmissionService:
                     return self._business_replay(request, existing)
         if anchor is None:
             if request.family is DocumentFamily.CREDIT_NOTE:
-                request = prepare_credit_note(self._store, request)
+                request = prepare_credit_note(self._store, self._journal, request)
             if self._validate_size is not None:
                 self._validate_size(request)
             if before_anchor is not None:

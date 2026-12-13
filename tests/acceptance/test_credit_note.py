@@ -35,6 +35,15 @@ from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
+from tests.acceptance.test_authorization_poller import (
+    _authorizer,
+    _entry,
+    _poller,
+    _ready,
+    _signed_xml,
+    _soap,
+    _start,
+)
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
@@ -96,16 +105,62 @@ def test_credit_note_rejects_disabled_or_ineligible_documents(
     assert rig.series.objects.list_prefix("admissions/", limit=1).objects == ()
 
 
+@pytest.mark.arch("§4.1 §6 §7.2")
+@pytest.mark.parametrize(
+    "buyer",
+    [
+        {"tipoIdentificacionComprador": "06"},
+        {"identificacionComprador": "TEST-BUYER-02"},
+    ],
+)
+def test_credit_note_rejects_a_buyer_different_from_the_modified_invoice(
+    identity: tuple[CertificateMaterial, str], buyer: dict[str, JsonValue]
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    _assert_note_rejected_before_reservation(
+        rig, original, "MODIFIED_DOCUMENT_BUYER_MISMATCH", buyer
+    )
+
+
+@pytest.mark.arch("§4.1 §6 §7.2")
+def test_credit_note_rejects_a_value_above_the_modified_invoice_total(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    details = PAYLOAD["detalles"]
+    assert isinstance(details, list) and isinstance(details[0], dict)
+    _assert_note_rejected_before_reservation(
+        rig,
+        original,
+        "MODIFIED_DOCUMENT_VALUE_EXCEEDED",
+        {"total": "2.30", "detalles": [{**details[0], "cantidad": "2.00"}]},
+    )
+
+
+@pytest.mark.arch("§6.2")
+def test_credit_note_reusing_an_invoice_external_id_conflicts(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    response = _post_note(rig, original, externalId=PAYLOAD["externalId"])
+    assert (response.status_code, json.loads(response.body)["code"]) == (
+        409,
+        "BUSINESS_KEY_CONFLICT",
+    )
+
+
 @pytest.mark.arch("§4.1 §2.2 §10.5")
 def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     identity: tuple[CertificateMaterial, str],
 ) -> None:
     delivery = GuardRig()
     rig = SigningTestRig(identity, AcceptanceStores(delivery.state, delivery.objects))
-    rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
+    original = _authorized_invoice(rig)
     rig.series.initializer.execute(replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE), CUT)
-    _source(rig, "authorized")
-    response = _post_note(rig)
+    response = _post_note(rig, original)
     assert response.status_code == 202
     document = json.loads(response.body)["id"]
     (initial,) = rig.series.intents(document)
@@ -114,7 +169,7 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     _process_fiscal(rig, signing)
     assert AccessKey.decode(rig.access_key(document)).document_type == DocumentFamily.CREDIT_NOTE
     rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: False}))
-    replay = _post_note(rig)
+    replay = _post_note(rig, original)
     assert (
         json.loads(replay.body)["id"] == document and replay.headers["Idempotent-Replay"] == "true"
     )
@@ -153,16 +208,52 @@ def _source(rig: SigningTestRig, variant: str) -> None:
     )
 
 
-def _post_note(rig: SigningTestRig) -> HttpResponse:
+def _authorized_invoice(rig: SigningTestRig) -> str:
+    rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
+    document, intent, _receiver = _start(rig, received=True)
+    reply = _soap(rig.access_key(document), _entry(_signed_xml(rig, document)))
+    _ready(rig, intent)
+    assert (
+        _poller(rig, _authorizer(reply)).process(intent, SCOPE.environment, 1)
+        == OutboxEffectOutcome.APPLIED
+    )
+    assert rig.series.attributes(document_header_key(document))["fiscalStatus"] == (
+        FiscalStatus.AUTHORIZED
+    )
+    return document
+
+
+def _assert_note_rejected_before_reservation(
+    rig: SigningTestRig, original: str, expected_code: str, note: dict[str, JsonValue]
+) -> None:
+    series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
+    rig.series.initializer.execute(series, CUT)
+    anchors = rig.series.objects.list_prefix("admissions/", limit=10).objects
+    counter = rig.series.state.get_strong(series.counter)
+    sequential = int(SEQUENCE)
+
+    response = _post_note(rig, original, **note)
+
+    assert (response.status_code, json.loads(response.body)["code"]) == (422, expected_code)
+    assert rig.series.objects.list_prefix("admissions/", limit=10).objects == anchors
+    assert rig.series.state.get_strong(series.counter) == counter
+    assert rig.series.state.get_strong(series.number(sequential)) is None
+    assert rig.series.objects.get(series.claim(sequential)) is None
+
+
+def _post_note(
+    rig: SigningTestRig, modified_document: str = SOURCE, **overrides: JsonValue
+) -> HttpResponse:
     payload: dict[str, JsonValue] = {
         **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
         "documentType": DocumentFamily.CREDIT_NOTE,
         "externalId": CREDIT_SCOPE,
         "secuencial": SEQUENCE,
         "fechaEmision": CERTIFICATION_DATE,
-        "modifiedDocumentId": SOURCE,
+        "modifiedDocumentId": modified_document,
         "deliveryEmail": RECIPIENT,
         "motivo": "Ajuste sintético",
+        **overrides,
     }
     return rig.series.invoice.handle(
         SCOPE,

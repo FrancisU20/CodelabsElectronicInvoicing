@@ -47,9 +47,7 @@ class InvoiceRequest:
         family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
         canonical = canonicalize_invoice(payload, family)
-        normalized = normalize_payload(canonical)
-        external_id = _validate_payload(normalized, family)
-        assert isinstance(normalized, dict)
+        normalized, external_id = _validate_payload(normalize_payload(canonical), family)
         number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()
@@ -67,7 +65,9 @@ class InvoiceRequest:
         )
 
 
-def _validate_payload(payload: JsonValue, family: DocumentFamily) -> str:
+def _validate_payload(
+    payload: JsonValue, family: DocumentFamily
+) -> tuple[dict[str, JsonValue], str]:
     if not isinstance(payload, dict) or payload.get("documentType") != family:
         raise ValueError("Document type does not match the admission route")
     external_id = payload.get("externalId")
@@ -77,7 +77,7 @@ def _validate_payload(payload: JsonValue, family: DocumentFamily) -> str:
     delivery_recipient(payload)
     if family is DocumentFamily.CREDIT_NOTE:
         _validate_credit_note(payload)
-    return external_id
+    return payload, external_id
 
 
 def _validate_credit_note(payload: dict[str, JsonValue]) -> None:

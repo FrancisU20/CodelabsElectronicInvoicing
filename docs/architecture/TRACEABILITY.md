@@ -103,6 +103,8 @@
 | §9, §10.5 | `LambdaRideGenerator`, `RideArchive` | `test_ride_retry_returns_the_same_archived_version`, `test_ride_decoder_rejects_another_environment_or_issuer`, `test_ride_generator_only_accesses_fiscal_artifacts` | T2.14 |
 | §4.1, §6.2 | `InvoiceRequest`, `AdmissionService` | `test_invoice_admission_key_digest_xml_and_replay_keep_original_contract` | T3.1 |
 | §6, §9, §17 P-07 | `InvoiceHandler`, `prepare_credit_note` | `test_credit_note_rejects_disabled_or_ineligible_documents`, `test_credit_note_route_uses_the_existing_m2m_write_scope` | T3.1 |
+| §4.1, §6, §7.2 | `prepare_credit_note`, `AdmissionJournal.payload`, `InvoiceHandler` | `test_credit_note_rejects_a_buyer_different_from_the_modified_invoice`, `test_credit_note_rejects_a_value_above_the_modified_invoice_total` | T3.1 · revisión |
+| §6.2 | Reserva de negocio compartida entre familias | `test_credit_note_reusing_an_invoice_external_id_conflicts` | T3.1 · revisión |
 | §2.2, §4.1, §7.2, §10.5 | `SriInvoiceXml`, `ScopedXmlSigner`, `InvoiceRide`, `DeliveryWorker` | `test_credit_note_admission_signs_and_delivers_through_shared_workers` | T3.1 |
 | §10.5 | `DeliveryWorker.process`, `RideArchive` | `test_ride_generation_failure_sends_once_after_retry` | Issue #27 · B3 |
 | §9, §10.5 | `TemplateCatalog` interno | `test_save_draft_rejects_a_different_tenant`, `test_publish_and_rollback_are_isolated_by_issuer_and_channel`, `test_publish_rejects_unauthorized_or_stale_changes`, `test_save_draft_cannot_overwrite_a_revision`, `test_replaying_publication_preserves_the_recorded_generation` | T2.15 parcial |
