@@ -3,6 +3,7 @@ from invoicing.application.dispatch.dispatch_attempt import DispatchAttempt
 from invoicing.application.dispatch.dispatch_context import DispatchContext
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.document_effects import ABSENT
+from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
@@ -46,6 +47,8 @@ class DispatchState:
             document.status == FiscalStatus.SUBMITTING
             and header.attributes.get("currentAttemptId") != permit.attempt_id
         ):
+            return None
+        if not generation_can_process(self._store, document.progress.target, header):
             return None
         revision = self._store.get_strong(
             StateKey(permit.header.partition_key, f"REV#{document.progress.revision}")

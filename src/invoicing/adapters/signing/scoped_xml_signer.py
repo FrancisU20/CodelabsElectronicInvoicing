@@ -16,6 +16,7 @@ from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
@@ -83,6 +84,9 @@ class ScopedXmlSigner:
             or fields.get("revision") != request.revision
             or fields.get("fiscalStatus") != FiscalStatus.NUMBER_CLAIMED
         ):
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        target = AdmissionTarget(request.issuer_id, request.environment)
+        if not generation_can_process(self._state, target, header):
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         access_key = fields.get("accessKey")
         if not isinstance(access_key, str):

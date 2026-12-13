@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.authorization.authorization_settings import BASE, HELD, NEXT_POLL
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.signing.signed_revision import SignedRevision
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -34,6 +35,8 @@ class AuthorizationState:
         header = store.get_strong(document_header_key(progress.identifier))
         document = SeriesDocument.read(header, progress) if header is not None else None
         if header is None or document is None or document.status not in POLLABLE:
+            return None
+        if not generation_can_process(store, progress.target, header):
             return None
         match header.attributes:
             case {

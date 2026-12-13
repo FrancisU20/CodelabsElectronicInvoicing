@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import timedelta
 from gzip import compress
 from hashlib import sha256
@@ -14,7 +15,9 @@ from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.turn_receipt import TurnReceipt
+from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.dispatch.return_code import ReturnCode
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -25,8 +28,10 @@ from invoicing.ports.services.signing_request import SigningRequest
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.services.transport_failure import TransportFailure
 from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import SERIES
@@ -75,6 +80,54 @@ def _evidence(rig: SigningTestRig, document: str, attempt: str, suffix: str) -> 
     assert stored is not None
     parsed: dict[str, object] = json.loads(stored.content)
     return parsed
+
+
+@pytest.mark.arch("§1.1 P-06")
+def test_certification_bulk_intent_stays_in_certification_after_promotion(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(
+        rig,
+        SriReception(ReceptionStatus.RECEIVED),
+        faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})),
+    )
+    production = FiscalEnvironment.PRODUCTION
+    rig.patch_profile(StateChanges(assign={"activationGeneration": SCOPE.activation_generation}))
+    document, dispatch = _signed(rig)
+    original_request = rig.signer_spy.sign.call_args.args[0]
+    with pytest.raises(InjectedFault):
+        rig.series.worker.process(dispatch, SCOPE.environment, 1, lane=DispatchLane.BULK)
+    receiver.receive.assert_not_called()
+
+    promoted = SCOPE.activation_generation + 1
+    rig.patch_profile(StateChanges(assign={"activationGeneration": promoted}))
+    rig.series.state.transact(
+        (
+            StatePut(
+                StateItem(
+                    StateKey(f"ISSUER#{SCOPE.issuer_id}", f"PROFILE#{production}"),
+                    {"activationGeneration": promoted},
+                )
+            ),
+        )
+    )
+
+    with pytest.raises(SigningError):
+        rig.signer.sign(replace(original_request, environment=production))
+    assert (
+        rig.series.worker.process(dispatch, production, 1, lane=DispatchLane.BULK)
+        == OutboxEffectOutcome.IGNORED
+    )
+    receiver.receive.assert_not_called()
+    assert (
+        rig.series.worker.process(dispatch, SCOPE.environment, 1, lane=DispatchLane.BULK)
+        == OutboxEffectOutcome.APPLIED
+    )
+    assert rig.series.attributes(document_header_key(document))["activationGeneration"] == (
+        SCOPE.activation_generation
+    )
+    assert receiver.receive.call_args.args[0] == SCOPE.environment
+    assert receiver.receive.call_count == 1
 
 
 @pytest.mark.arch("§4")
