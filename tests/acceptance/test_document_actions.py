@@ -5,12 +5,19 @@ from unittest.mock import patch
 
 import pytest
 
-from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_records import (
+    admission_state_key,
+    document_header_key,
+)
+from invoicing.application.admission.admission_service import AFTER_COMMIT, AFTER_RESERVATION
+from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.document_actions.action_admission import ActionAdmission
+from invoicing.application.document_actions.action_kind import ActionKind
+from invoicing.application.document_actions.action_request import ActionRequest
 from invoicing.application.document_actions.cancellation_state import (
     CANCELLATION_STATE,
     CancellationState,
@@ -27,11 +34,22 @@ from invoicing.handlers.m2m_route import CANCELLATIONS, REDELIVERIES, M2mRoute
 from invoicing.ports.services.certificate_material import CertificateMaterial
 from invoicing.ports.services.email_send_result import EmailSendResult
 from invoicing.ports.services.email_send_status import EmailSendStatus
+from invoicing.ports.services.fault_injector import FaultPoint
+from invoicing.ports.services.injected_fault import InjectedFault
+from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation
+from tests.acceptance.test_authorization_poller import (
+    _authorizer,
+    _entry,
+    _poller,
+    _ready,
+    _signed_xml,
+    _soap,
+    _start,
+)
 from tests.acceptance.test_credit_note import (
     CREDIT_SCOPE,
-    _authorized_invoice,
     _delivery_source,
     _intent_for,
     _post_note,
@@ -117,7 +135,7 @@ def test_cancellation_rejects_a_final_consumer_invoice(
     identity: tuple[CertificateMaterial, str],
 ) -> None:
     rig = SigningTestRig(identity)
-    document = _authorized_invoice(rig)
+    document = _invoice(rig, final_consumer=True)
 
     rejected = _post(rig, document, CANCELLATIONS, CANCEL)
 
@@ -195,10 +213,51 @@ def test_redelivery_uses_the_pinned_authorized_revision_and_sends_once(
     assert record is not None and json.loads(record.content)["revision"] == 1
 
 
-def _invoice(rig: SigningTestRig, *, recipient: str | None = None) -> str:
-    fields = {**IDENTIFIED, **({"deliveryEmail": recipient} if recipient else {})}
+@pytest.mark.arch("§4.1 §7.1")
+@pytest.mark.parametrize(("point", "committed"), [(AFTER_RESERVATION, False), (AFTER_COMMIT, True)])
+def test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_request(
+    identity: tuple[CertificateMaterial, str], point: FaultPoint, committed: bool
+) -> None:
+    rig = SigningTestRig(identity)
+    document = _invoice(rig)
+    series = rig.series
+    service = ActionAdmission(
+        series.state,
+        series.objects,
+        series.clock,
+        MemoryFaultInjector(frozenset({point})),
+    )
+    request = ActionRequest.read(
+        SCOPE, document, ActionKind.CANCELLATION, "transport", {"cancellationRef": "cancel-demo"}
+    )
+    with pytest.raises(InjectedFault):
+        service.admit(request)
+    assert CANCELLATION_STATE not in series.attributes(document_header_key(document))
+    series.clock.advance(ADMISSION_TIMEOUT + timedelta(seconds=1))
+
+    key = admission_state_key(request.admission_key)
+    assert service.reconcile(key, SCOPE.environment)
+    assert not service.reconcile(key, SCOPE.environment)
+    header = series.attributes(document_header_key(document))
+    assert "cancellationReservation" not in header
+    assert header.get(CANCELLATION_STATE) == (CancellationState.REQUESTED if committed else None)
+
+
+def _invoice(
+    rig: SigningTestRig, *, recipient: str | None = None, final_consumer: bool = False
+) -> str:
+    buyer = {} if final_consumer else IDENTIFIED
+    fields = {**buyer, **({"deliveryEmail": recipient} if recipient else {})}
     with patch.dict(PAYLOAD, fields):
-        return _authorized_invoice(rig)
+        document, intent, _receiver = _start(rig, received=True)
+    signed = _signed_xml(rig, document)
+    authority = _authorizer(_soap(rig.access_key(document), _entry(signed)))
+    _ready(rig, intent)
+    assert (
+        _poller(rig, authority).process(intent, SCOPE.environment, 1) is OutboxEffectOutcome.APPLIED
+    )
+    rig.patch_profile(StateChanges(assign={"creditNoteEnabled": True}))
+    return document
 
 
 def _post(

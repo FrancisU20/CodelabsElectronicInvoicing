@@ -8,7 +8,6 @@ from invoicing.application.admission.admission_error import (
     DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
-    MODIFIED_DOCUMENT_CANCELLATION_PENDING,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
     MODIFIED_DOCUMENT_NOT_FOUND,
@@ -23,6 +22,9 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.document_actions.cancellation_state import (
+    MODIFIED_DOCUMENT_CANCELLATION_PENDING,
+)
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue

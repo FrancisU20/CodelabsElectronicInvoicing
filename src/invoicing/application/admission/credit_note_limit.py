@@ -6,11 +6,6 @@ from invoicing.application.admission.admission_error import (
     AdmissionError,
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.document_actions.cancellation_state import (
-    CANCELLATION_RESERVATION,
-    CANCELLATION_STATE,
-    CancellationState,
-)
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition

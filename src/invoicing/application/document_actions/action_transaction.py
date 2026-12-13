@@ -6,7 +6,11 @@ from invoicing.application.admission.admission_records import (
     admission_state_key,
     document_header_key,
 )
-from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
+from invoicing.application.admission.admission_state import (
+    ADMISSION_TIMEOUT,
+    TRANSPORT_EXPIRY_ATTRIBUTE,
+    TRANSPORT_TTL,
+)
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.document_actions.action_kind import ActionKind
@@ -152,9 +156,12 @@ def _check_cancellation_source(fields: dict[str, StateValue], issued: date) -> N
     if (
         SeriesIdentity.read(partition).document_type == DocumentFamily.INVOICE
         and issued >= FINAL_CONSUMER_RESTRICTION
-        and fields.get("tipoIdentificacionComprador") == "07"
     ):
-        raise AdmissionError(DOCUMENT_NOT_CANCELLABLE)
+        buyer_type = fields.get("tipoIdentificacionComprador")
+        if not isinstance(buyer_type, str):
+            raise AdmissionError(UNAVAILABLE)
+        if buyer_type == "07":
+            raise AdmissionError(DOCUMENT_NOT_CANCELLABLE)
     if CANCELLATION_STATE in fields or CANCELLATION_RESERVATION in fields:
         raise AdmissionError(DOCUMENT_HAS_CREDIT_NOTES)
     _cancellation_credit_condition(fields)
@@ -213,7 +220,15 @@ def activate_operation(store: StateStore, state: ActionState, key: StateKey, now
     reservation = StatePatch(
         key, StateChanges(assign={"state": ReservationState.ACTIVE}), (condition,)
     )
-    store.transact((admission, reservation, *_effects(state, now)))
+    transport = _put(
+        StateKey(f"IDEM#{state.owner}", "REQUEST"),
+        {
+            "resourceId": state.document_id,
+            "payloadHash": state.digest,
+            TRANSPORT_EXPIRY_ATTRIBUTE: int((now + TRANSPORT_TTL).timestamp()),
+        },
+    )
+    store.transact((admission, reservation, transport, *_effects(state, now)))
 
 
 def _effects(state: ActionState, now: datetime) -> tuple[StateOperation, ...]:
