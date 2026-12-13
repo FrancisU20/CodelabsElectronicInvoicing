@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable, Mapping
+from functools import partial
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
@@ -38,9 +39,11 @@ class InvoiceHandler:
         self,
         service: AdmissionService,
         validate_invoice: Callable[[PayloadValue], dict[str, PayloadValue]],
+        prepare_invoice: Callable[[AdmissionScope, str], str] | None = None,
     ) -> None:
         self._service = service
         self._validate_invoice = validate_invoice
+        self._prepare_invoice = prepare_invoice
 
     def handle(self, scope: AdmissionScope, request: HttpRequest) -> HttpResponse:
         invoice_path = f"/v1/issuers/{quote(scope.issuer_id, safe='')}/invoices"
@@ -67,7 +70,12 @@ class InvoiceHandler:
         except (ValueError, RecursionError):
             return json_response(400, {"code": INVALID_REQUEST})
         try:
-            outcome = self._service.admit(request)
+            before_anchor = (
+                partial(self._verify_mapping, body, idempotency_key)
+                if self._prepare_invoice is not None
+                else None
+            )
+            outcome = self._service.admit(request, before_anchor=before_anchor)
         except AdmissionError as error:
             return _error(error)
         except SigningError as error:
@@ -76,6 +84,20 @@ class InvoiceHandler:
         if outcome.replay:
             headers["Idempotent-Replay"] = "true"
         return json_response(202, _document(outcome), headers)
+
+    def _verify_mapping(self, body: str, idempotency_key: str, original: InvoiceRequest) -> None:
+        if self._prepare_invoice is None:
+            return
+        mapped = self._prepare_invoice(original.scope, body)
+        if mapped == body:
+            return
+        try:
+            payload = self._validate_invoice(json.loads(mapped, object_pairs_hook=json_object))
+            prepared = InvoiceRequest.from_payload(original.scope, idempotency_key, payload)
+        except (ValueError, RecursionError):
+            raise AdmissionError(UNAVAILABLE) from None
+        if prepared.digest != original.digest:
+            raise AdmissionError(UNAVAILABLE)
 
     def get(self, scope: AdmissionScope, document_id: str) -> HttpResponse:
         try:

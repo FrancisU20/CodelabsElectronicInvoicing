@@ -13,6 +13,9 @@ BATCH_WINDOW_SECONDS = 0
 DISPATCH_RESERVED_INTERACTIVE = 4
 DISPATCH_RESERVED_BULK = 2
 MAINTENANCE_TIMEOUT = 60
+CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
+RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
+TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
 WORKERS = (
     WorkerSpec("api", "api.handler", 28),
     WorkerSpec("signer", "signer.handler", 25),
@@ -41,6 +44,25 @@ def create_functions(
     return {
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
+
+
+def create_codelabs_mapper(scope: Construct, code: lambda_.Code) -> lambda_.Alias:
+    worker = _function(scope, "dev", code, {}, spec=CODELABS_MAPPER)
+    return lambda_.Alias(
+        scope, "CodelabsMapperAlias", alias_name="active", version=worker.current_version
+    )
+
+
+def create_ride_generator(
+    scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
+) -> lambda_.Function:
+    return _function(scope, deployment, code, variables, spec=RIDE_WORKER)
+
+
+def create_template_publisher(
+    scope: Construct, code: lambda_.Code, variables: Mapping[str, str]
+) -> lambda_.Function:
+    return _function(scope, "dev", code, variables, spec=TEMPLATE_PUBLISHER)
 
 
 def _function(

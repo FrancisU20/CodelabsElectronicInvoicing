@@ -32,8 +32,8 @@ def create_pilot_api(
     environment: str,
     settings: Stage2Settings,
     alarm_topic: sns.ITopic,
-) -> None:
-    pool, audiences = _identity(scope, environment, settings, alarm_topic)
+) -> str | None:
+    pool, audiences, managed_client = _identity(scope, environment, settings, alarm_topic)
     api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{environment}")
     authorizer = gateway.CfnAuthorizer(
         scope,
@@ -73,11 +73,12 @@ def create_pilot_api(
     )
     CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
     CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
+    return managed_client
 
 
 def _identity(
     scope: Construct, environment: str, settings: Stage2Settings, alarm_topic: sns.ITopic
-) -> tuple[cognito.UserPool, tuple[str, ...]]:
+) -> tuple[cognito.UserPool, tuple[str, ...], str | None]:
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
     scopes = [
         cognito.ResourceServerScope(
@@ -92,7 +93,8 @@ def _identity(
     if environment != "dev":
         if MANAGED_DEV_CLIENT in audiences:
             raise ValueError("The managed M2M client is only available in dev")
-        return pool, audiences
+        return pool, audiences, None
+    managed_client = None
     if MANAGED_DEV_CLIENT in audiences:
         client = pool.add_client(
             "DevConnector",
@@ -103,10 +105,11 @@ def _identity(
                 scopes=[cognito.OAuthScope.resource_server(resource, item) for item in scopes],
             ),
         )
+        managed_client = client.user_pool_client_id
         audiences = tuple(
-            client.user_pool_client_id if item == MANAGED_DEV_CLIENT else item for item in audiences
+            managed_client if item == MANAGED_DEV_CLIENT else item for item in audiences
         )
-        CfnOutput(scope, "PilotClientId", value=client.user_pool_client_id)
+        CfnOutput(scope, "PilotClientId", value=managed_client)
     stack = Stack.of(scope)
     domain = pool.add_domain(
         "DevIssuerDomain",
@@ -123,7 +126,7 @@ def _identity(
         threshold=settings.token_alarm_threshold,
         alarm_topic=alarm_topic,
     )
-    return pool, audiences
+    return pool, audiences, managed_client
 
 
 def _target(

@@ -2,15 +2,20 @@ import json
 from dataclasses import dataclass, field
 from datetime import timedelta
 from hashlib import sha256
+from io import BytesIO
 from unittest.mock import Mock
 
 import pytest
 
+from invoicing.adapters.lambda_invoke.lambda_invoice_mapper import LambdaInvoiceMapper
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
+from invoicing.composition.codelabs_invoice_mapper import handler as map_codelabs_invoice
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_handler import M2mHandler
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -19,9 +24,10 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_value import StateValue
-from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_invoice_admission import BODY, BUSINESS_KEY, SCOPE, _validate_invoice
 from tests.acceptance.test_series_turn import START
 from tests.fakes.memory_clock import MemoryClock
+from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -479,3 +485,101 @@ def test_download_signer_failure_emits_metric_and_safe_structured_log(
     assert record.__dict__["error_type"] == "OSError"
     assert "fixture-private-key-or-url" not in str(record.__dict__)
     assert rig.reference.key not in str(record.__dict__)
+
+
+def _mapped_api(rig: SecurityRig, transport: Mock) -> M2mHandler:
+    mapper = LambdaInvoiceMapper(
+        transport, "mapper-fixture:active", SCOPE.client_id, SCOPE.issuer_id
+    )
+    service = AdmissionService(
+        rig.objects, rig.store, rig.clock, MemoryFaultInjector(frozenset()), observer=rig.observer
+    )
+    return M2mHandler(
+        ClientAccess(rig.store, rig.clock),
+        SCOPE.environment,
+        invoice=InvoiceHandler(service, _validate_invoice, mapper.prepare),
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+    )
+
+
+def _mapped_invoice_event(rig: SecurityRig, issuer: str) -> dict[str, JsonValue]:
+    event = rig.event("POST", f"/v1/issuers/{issuer}/invoices")
+    return {**event, "body": BODY, "headers": {"Idempotency-Key": "codelabs-test"}}
+
+
+def _invoke_mapper(**request: bytes) -> dict[str, int | BytesIO]:
+    envelope = map_codelabs_invoice(json.loads(request["Payload"]), None)
+    return {"StatusCode": 200, "Payload": BytesIO(json.dumps(envelope).encode())}
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_mapped_invoice_replay_survives_an_unavailable_mapper() -> None:
+    rig, transport = SecurityRig(), Mock()
+    transport.invoke.side_effect = _invoke_mapper
+    api = _mapped_api(rig, transport)
+    event = _mapped_invoice_event(rig, SCOPE.issuer_id)
+
+    first = api.handle(event)
+    transport.invoke.side_effect = ValueError("Unavailable fixture mapper")
+    replay = api.handle(event)
+
+    assert (first.status_code, replay.status_code) == (202, 202)
+    assert first.body == replay.body
+    assert first.headers["Location"] == replay.headers["Location"]
+    assert replay.headers["Idempotent-Replay"] == "true"
+    assert transport.invoke.call_count == 1
+
+
+@pytest.mark.arch("§4.1 §9")
+@pytest.mark.parametrize("issuer,status", [(OTHER, 403), (SCOPE.issuer_id, 503)])
+def test_invoice_mapper_failure_or_issuer_denial_cannot_admit(issuer: str, status: int) -> None:
+    rig, transport = SecurityRig(), Mock()
+    transport.invoke.return_value = {
+        "StatusCode": 200,
+        "FunctionError": "Unhandled",
+        "Payload": BytesIO(b"{}"),
+    }
+
+    reply = _mapped_api(rig, transport).handle(_mapped_invoice_event(rig, issuer))
+
+    assert reply.status_code == status
+    assert rig.store.get_strong(BUSINESS_KEY) is None
+    assert transport.invoke.call_count == int(status == 503)
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_authorized_second_client_uses_the_existing_invoice_path() -> None:
+    rig, transport = SecurityRig(), Mock()
+    client_id = "second-client"
+    profile = StateKey(f"CLIENT#{client_id}", "PROFILE")
+    permission = StateKey(profile.partition_key, f"ISSUER#{SCOPE.issuer_id}#{SCOPE.environment}")
+    rig.store.transact((StatePut(StateItem(profile, {})), StatePut(StateItem(permission, {}))))
+    event = rig.event("POST", f"/v1/issuers/{SCOPE.issuer_id}/invoices", client_id=client_id)
+    request: dict[str, JsonValue] = {
+        **event,
+        "body": BODY,
+        "headers": {"Idempotency-Key": "second-client-test"},
+    }
+
+    reply = _mapped_api(rig, transport).handle(request)
+
+    assert reply.status_code == 202
+    transport.invoke.assert_not_called()
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_canonical_mapper_cannot_change_the_invoice_business_identity() -> None:
+    rig, transport = SecurityRig(), Mock()
+    altered = BODY.replace("sale-test", "altered-sale")
+    transport.invoke.return_value = {
+        "StatusCode": 200,
+        "Payload": BytesIO(json.dumps({"body": altered}).encode()),
+    }
+
+    reply = _mapped_api(rig, transport).handle(_mapped_invoice_event(rig, SCOPE.issuer_id))
+
+    assert reply.status_code == 503
+    assert rig.store.get_strong(BUSINESS_KEY) is None
+    assert rig.store.get_strong(StateKey(BUSINESS_KEY.partition_key, "EXT#altered-sale")) is None

@@ -1,22 +1,22 @@
+from dataclasses import replace
 from gzip import decompress
 from hashlib import sha256
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
-from invoicing.application.delivery.ride_artifact import (
-    RIDE_DIGEST_TAG,
-    ride_key,
-    valid_ride_digest,
-)
+from invoicing.application.delivery.ride_generator import RideGenerator
+from invoicing.application.delivery.ride_request import RideRequest
+from invoicing.application.delivery.ride_selection_missing import RideSelectionMissing
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.signing.signed_revision import SignedRevision
+from invoicing.application.templates.template_catalog import TemplateCatalog
+from invoicing.application.templates.template_channel import TemplateChannel
+from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_store import ObjectStore
-from invoicing.ports.precondition_failed import PreconditionFailed
-from invoicing.ports.services.ride_renderer import RideRenderer
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
@@ -28,12 +28,14 @@ class DeliverySource:
         store: StateStore,
         objects: ObjectStore,
         admission: AdmissionJournal,
-        ride: RideRenderer,
+        ride: RideGenerator,
+        templates: TemplateCatalog | None = None,
     ) -> None:
         self._store = store
         self._objects = objects
         self._admission = admission
         self._ride = ride
+        self._templates = templates
 
     def load(
         self, progress: DocumentProgress, request_id: str, intent_id: str, *, authorized: bool
@@ -49,13 +51,21 @@ class DeliverySource:
         )
         if authorized and header.attributes.get("fiscalStatus") != FiscalStatus.AUTHORIZED:
             return None
+        return self._render(
+            progress, request_id, intent_id, header, self._signed(progress), recipient
+        )
+
+    def signed_content(self, progress: DocumentProgress) -> bytes:
+        return self._signed(progress).content(self._objects)
+
+    def _signed(self, progress: DocumentProgress) -> SignedRevision:
+        header = document_header_key(progress.identifier)
         revision = self._store.get_strong(
-            StateKey(header.key.partition_key, f"REV#{progress.revision}")
+            StateKey(header.partition_key, f"REV#{progress.revision}")
         )
         if revision is None:
             raise ValueError("Missing fiscal revision for delivery")
-        signed = SignedRevision.read(revision)
-        return self._render(progress, request_id, intent_id, header, signed, recipient)
+        return SignedRevision.read(revision)
 
     def header(self, progress: DocumentProgress) -> StateItem | None:
         header = self._store.get_strong(document_header_key(progress.identifier))
@@ -78,28 +88,33 @@ class DeliverySource:
     ) -> DeliveryNotice:
         authorized = header.attributes.get("fiscalStatus") == FiscalStatus.AUTHORIZED
         number = header.attributes.get("authorizationNumber")
+        timestamp = header.attributes.get("sriAuthorizedAt")
         fiscal = (
             self._authorization_ref(header) if authorized else ObjectRef(signed.key, signed.version)
         )
-        pdf = self._ride.render(
-            signed.content(self._objects),
-            authorization_number=number if authorized and isinstance(number, str) else None,
+        ride = self._generate_ride(
+            RideRequest(
+                progress,
+                signed,
+                authorized,
+                number if authorized and isinstance(number, str) else None,
+                timestamp if authorized and isinstance(timestamp, str) else None,
+            )
         )
-        ride = self._store_ride(ride_key(progress, authorized=authorized), pdf)
         return DeliveryNotice(
             progress, request_id, intent_id, recipient, (fiscal, ride), authorized
         )
 
-    def _store_ride(self, key: str, content: bytes) -> ObjectRef:
+    def _generate_ride(self, request: RideRequest) -> ObjectRef:
+        if self._templates is None:
+            return self._ride.generate(request)
         try:
-            return self._objects.put_if_absent(
-                key, content, tags={RIDE_DIGEST_TAG: sha256(content).hexdigest()}
-            )
-        except PreconditionFailed:
-            stored = self._objects.get(key)
-            if stored is None or not valid_ride_digest(stored):
-                raise
-            return stored.reference
+            return self._ride.generate(replace(request, recover_only=True))
+        except RideSelectionMissing:
+            target = request.progress.target
+            scope = TemplateScope(target.environment, target.issuer_id)
+            evidence = self._templates.evidence(scope, TemplateChannel.RIDE)
+            return self._ride.generate(replace(request, template=evidence))
 
     def _authorization_ref(self, header: StateItem) -> ObjectRef:
         match header.attributes:

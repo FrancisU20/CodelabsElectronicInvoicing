@@ -57,9 +57,14 @@ class AdmissionService:
         self._faults = faults
         self._validate_size = validate_size
 
-    def admit(self, request: InvoiceRequest) -> AdmissionOutcome:
+    def admit(
+        self,
+        request: InvoiceRequest,
+        *,
+        before_anchor: Callable[[InvoiceRequest], None] | None = None,
+    ) -> AdmissionOutcome:
         try:
-            return self._admit(request)
+            return self._admit(request, before_anchor)
         except WriteConflict:
             raise AdmissionError(IN_PROGRESS) from None
 
@@ -92,7 +97,9 @@ class AdmissionService:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def _admit(self, request: InvoiceRequest) -> AdmissionOutcome:
+    def _admit(
+        self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
+    ) -> AdmissionOutcome:
         anchor = self._journal.anchor(request.scope.target, request.admission_key)
         if anchor is None:
             existing = self._state.reservation(request.scope.target, request.external_id)
@@ -103,6 +110,8 @@ class AdmissionService:
         if anchor is None:
             if self._validate_size is not None:
                 self._validate_size(request)
+            if before_anchor is not None:
+                before_anchor(request)
             identifier = encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
             anchor = self._journal.create_anchor(request, identifier)
             self._faults.hit(AFTER_ANCHOR)

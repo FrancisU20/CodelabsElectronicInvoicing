@@ -1,0 +1,2 @@
+class RideSelectionMissing(Exception):
+    pass

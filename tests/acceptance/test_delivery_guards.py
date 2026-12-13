@@ -24,6 +24,7 @@ from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
+from invoicing.application.delivery.ride_archive import RideArchive
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )
@@ -562,7 +563,7 @@ def _source(rig: GuardRig, *, recipient: str | None = RECIPIENT) -> DeliverySour
     admission, renderer = Mock(), Mock()
     admission.payload.return_value = {"deliveryEmail": recipient}
     renderer.render.return_value = b"fixture-pdf"
-    return DeliverySource(rig.state, rig.objects, admission, renderer)
+    return DeliverySource(rig.state, rig.objects, admission, RideArchive(rig.objects, renderer))
 
 
 def _fiscal_artifacts(rig: GuardRig, *, digest: str | None = None) -> ObjectRef:

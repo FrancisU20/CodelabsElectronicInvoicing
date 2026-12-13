@@ -29,6 +29,7 @@ from invoicing.application.delivery.email_ingress import (
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
+from invoicing.application.delivery.ride_archive import RideArchive
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )
@@ -322,7 +323,10 @@ def test_signed_invoice_without_email_archives_a_physical_ride() -> None:
         clock=MemoryClock(START),
     )
     source = DeliverySource(
-        series.state, series.objects, AdmissionJournal(series.objects), InvoiceRide()
+        series.state,
+        series.objects,
+        AdmissionJournal(series.objects),
+        RideArchive(series.objects, InvoiceRide()),
     )
     delivery = DeliverNotice(journal, sender, series.clock, series.observer, store=series.state)
     worker = DeliveryWorker(publisher, source, journal, delivery, series.clock)
@@ -708,3 +712,31 @@ def test_ses_checks_suppression_again_after_loading_attachments() -> None:
 
     assert result == EmailSendResult(EmailSendStatus.SUPPRESSED)
     client.send_email.assert_not_called()
+
+
+@pytest.mark.arch("§1.1 §10.1")
+@pytest.mark.parametrize(
+    ("ses_enabled", "expected"),
+    [(True, EmailProvider.SES), (False, DeliveryStatus.DEFERRED_QUOTA)],
+)
+def test_dev_ses_uses_exact_issuer_recipient_and_does_not_fall_back_to_brevo(
+    ses_enabled: bool, expected: EmailProvider | DeliveryStatus
+) -> None:
+    state = MemoryStateStore()
+    state.transact((StatePut(StateItem(BREVO_CREDITS, {"remaining": 5})),))
+    control = Mock()
+    control.read_email_control.return_value = EmailControl(
+        EmailControlMode.OPEN, ses_enabled, True, 1, IngressMode.S3_THEN_TABLE
+    )
+    guard = GuardedEmailSender(
+        state,
+        control,
+        SuppressionStore(state, _cipher()),
+        {provider: Mock() for provider in EmailProvider},
+        dev=True,
+        allowlist={ISSUER: frozenset({RECIPIENT})},
+        environment=ENVIRONMENT,
+        clock=MemoryClock(START),
+    )
+    assert guard.select(ISSUER, RECIPIENT) == expected
+    assert guard.select("different-issuer", RECIPIENT) == EmailProvider.SIMULATOR
