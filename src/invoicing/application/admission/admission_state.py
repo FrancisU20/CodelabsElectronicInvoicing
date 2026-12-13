@@ -10,22 +10,16 @@ from invoicing.application.admission.admission_records import (
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.business_reservation import BusinessReservation
+from invoicing.application.admission.credit_invoice_snapshot import credit_invoice_snapshot
 from invoicing.application.admission.credit_note_limit import (
     CREDIT_NOTE_CENTS,
     RESERVED_CREDIT_CENTS,
     CreditNoteLimit,
-    release_credit,
 )
-from invoicing.application.admission.credit_note_reference import (
-    BUYER_IDENTITY_FIELDS,
-    INVOICE_TOTAL,
-)
+from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.credit_tax_bases import (
-    INVOICE_VAT_BASE,
     NOTE_VAT_BASE,
     RESERVED_VAT_BASE,
-    VAT_BASES_RECORDED,
-    vat_base_cents,
 )
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
@@ -43,7 +37,6 @@ from invoicing.application.due_index import (
     epoch_ms,
 )
 from invoicing.application.series.series_identity import SeriesIdentity
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
@@ -323,7 +316,7 @@ def _pending_header(
     return _create(
         document_header_key(anchor.document_id),
         {
-            **_invoice_reference(request),
+            **credit_invoice_snapshot(request.payload),
             **(_credit_reference(request, limit) if limit is not None else {}),
             "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
             "fiscalEnvironment": request.scope.environment,
@@ -338,23 +331,6 @@ def _pending_header(
             "issueDate": request.number.issue_date.isoformat(),
         },
     )
-
-
-def _invoice_reference(request: InvoiceRequest) -> dict[str, StateValue]:
-    if request.family is not DocumentFamily.INVOICE:
-        return {}
-    bases = vat_base_cents(request.payload, request.family)
-    return {
-        VAT_BASES_RECORDED: True,
-        RESERVED_CREDIT_CENTS: 0,
-        **{f"{INVOICE_VAT_BASE}{tariff}": base for tariff, base in bases.items()},
-        **{f"{RESERVED_VAT_BASE}{tariff}": 0 for tariff in bases},
-        **{
-            field: value
-            for field in (*BUYER_IDENTITY_FIELDS, INVOICE_TOTAL)
-            if isinstance(value := request.payload.get(field), str)
-        },
-    }
 
 
 def _credit_reference(request: InvoiceRequest, limit: CreditNoteLimit) -> dict[str, StateValue]:

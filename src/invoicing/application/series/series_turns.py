@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
-from invoicing.application.admission.credit_note_limit import release_credit
+from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
