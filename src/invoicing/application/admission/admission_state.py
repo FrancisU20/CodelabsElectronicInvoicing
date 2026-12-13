@@ -10,7 +10,16 @@ from invoicing.application.admission.admission_records import (
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.business_reservation import BusinessReservation
-from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.credit_note_limit import (
+    CREDIT_NOTE_CENTS,
+    RESERVED_CREDIT_CENTS,
+    CreditNoteLimit,
+)
+from invoicing.application.admission.credit_note_reference import (
+    BUYER_IDENTITY_FIELDS,
+    INVOICE_TOTAL,
+)
+from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.application.document_effects import (
     ABSENT,
@@ -26,6 +35,7 @@ from invoicing.application.due_index import (
     epoch_ms,
 )
 from invoicing.application.series.series_identity import SeriesIdentity
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
@@ -71,7 +81,14 @@ class AdmissionState:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def reserve(self, request: InvoiceRequest, anchor: AdmissionAnchor, at: datetime) -> None:
+    def reserve(
+        self,
+        request: InvoiceRequest,
+        anchor: AdmissionAnchor,
+        at: datetime,
+        *,
+        credit_limit: CreditNoteLimit | None = None,
+    ) -> None:
         key, identifier = request.admission_key, anchor.document_id
         self._store.transact(
             (
@@ -94,7 +111,12 @@ class AdmissionState:
                         "payloadHash": anchor.digest,
                     },
                 ),
-                _pending_header(request, anchor),
+                _pending_header(request, anchor, credit_limit),
+                *(
+                    (credit_limit.reserve(request.scope.target),)
+                    if credit_limit is not None
+                    else ()
+                ),
             )
         )
 
@@ -233,6 +255,7 @@ class AdmissionState:
             ),
             self._observer,
         )
+        release_credit = _release_abandoned_credit(self.header(identifier), pending.target)
         self._store.transact(
             (
                 _change(
@@ -265,6 +288,7 @@ class AdmissionState:
                         "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
                     },
                 ),
+                *release_credit,
             )
         )
 
@@ -285,10 +309,14 @@ def _change(
     )
 
 
-def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePut:
+def _pending_header(
+    request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
+) -> StatePut:
     return _create(
         document_header_key(anchor.document_id),
         {
+            **_invoice_reference(request),
+            **(_credit_reference(request, limit) if limit is not None else {}),
             "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
             "fiscalEnvironment": request.scope.environment,
             "issuerId": request.scope.issuer_id,
@@ -301,4 +329,52 @@ def _pending_header(request: InvoiceRequest, anchor: AdmissionAnchor) -> StatePu
             "sequential": request.number.sequential,
             "issueDate": request.number.issue_date.isoformat(),
         },
+    )
+
+
+def _invoice_reference(request: InvoiceRequest) -> dict[str, StateValue]:
+    if request.family is not DocumentFamily.INVOICE:
+        return {}
+    return {
+        RESERVED_CREDIT_CENTS: 0,
+        **{
+            field: value
+            for field in (*BUYER_IDENTITY_FIELDS, INVOICE_TOTAL)
+            if isinstance(value := request.payload.get(field), str)
+        },
+    }
+
+
+def _credit_reference(request: InvoiceRequest, limit: CreditNoteLimit) -> dict[str, StateValue]:
+    identifier = request.payload.get(MODIFIED_DOCUMENT_ID)
+    if not isinstance(identifier, str):
+        raise AdmissionError(UNAVAILABLE)
+    return {MODIFIED_DOCUMENT_ID: identifier, CREDIT_NOTE_CENTS: limit.note_cents}
+
+
+def _release_abandoned_credit(
+    header: StateItem | None, target: AdmissionTarget
+) -> tuple[StatePatch, ...]:
+    if header is None:
+        return ()
+    identifier = header.attributes.get(MODIFIED_DOCUMENT_ID)
+    cents = header.attributes.get(CREDIT_NOTE_CENTS)
+    if not isinstance(identifier, str) or type(cents) is not int or cents < 0:
+        return ()
+    return (_credit_release_patch(document_header_key(identifier), target, cents),)
+
+
+def _credit_release_patch(key: StateKey, target: AdmissionTarget, cents: int) -> StatePatch:
+    return StatePatch(
+        key,
+        StateChanges(increment={RESERVED_CREDIT_CENTS: -cents}),
+        (
+            StateCondition(
+                equal={
+                    "issuerId": target.issuer_id,
+                    "fiscalEnvironment": target.environment,
+                    "fiscalStatus": FiscalStatus.AUTHORIZED,
+                },
+            ),
+        ),
     )

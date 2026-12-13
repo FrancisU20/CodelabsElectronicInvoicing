@@ -10,9 +10,16 @@ from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_journal import AdmissionJournal
-from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_reconciler import AdmissionReconciler
+from invoicing.application.admission.admission_records import (
+    admission_state_key,
+    document_header_key,
+)
+from invoicing.application.admission.admission_service import AFTER_RESERVATION
+from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
+from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
 from invoicing.application.admission.credit_note_reference import CREDIT_NOTE_ENABLED
-from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.invoice_request import CREDIT_NOTE_OPERATION, InvoiceRequest
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_source import DeliverySource
@@ -25,16 +32,20 @@ from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
+from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.ports.services.certificate_material import CertificateMaterial
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_store import StateOperation
 from tests.acceptance.test_authorization_poller import (
     _authorizer,
     _entry,
@@ -46,11 +57,14 @@ from tests.acceptance.test_authorization_poller import (
 )
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
-from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_invoice_admission import SCOPE, _client
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
+from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.memory_state_store import MemoryStateStore
 from tests.integration.acceptance_stores import AcceptanceStores
 
 SOURCE = "00000000000000000000000001"
@@ -90,6 +104,7 @@ def test_invoice_admission_key_digest_xml_and_replay_keep_original_contract(
         ("issuer", 404, "MODIFIED_DOCUMENT_NOT_FOUND"),
         ("environment", 404, "MODIFIED_DOCUMENT_NOT_FOUND"),
         ("unsigned", 422, "MODIFIED_DOCUMENT_NOT_AUTHORIZED"),
+        ("legacy", 503, "ADMISSION_UNAVAILABLE"),
     ],
 )
 def test_credit_note_rejects_disabled_or_ineligible_documents(
@@ -137,6 +152,105 @@ def test_credit_note_rejects_a_value_above_the_modified_invoice_total(
         "MODIFIED_DOCUMENT_VALUE_EXCEEDED",
         {"total": "2.30", "detalles": [{**details[0], "cantidad": "2.00"}]},
     )
+
+
+@pytest.mark.arch("§4.1 §6 §7.5")
+def test_credit_note_validates_against_the_header_after_the_admission_anchor_expires(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    objects = MemoryObjectStore()
+    rig = SigningTestRig(identity, AcceptanceStores(MemoryStateStore(), objects))
+    original = _authorized_invoice(rig)
+    header = rig.series.attributes(document_header_key(original))
+    objects.expire(
+        f"admissions/{SCOPE.environment}/{SCOPE.issuer_id}/{header['admissionKey']}/anchor.json"
+    )
+
+    mismatch = _post_note(rig, original, identificacionComprador="TEST-BUYER-02")
+    assert (mismatch.status_code, json.loads(mismatch.body)["code"]) == (
+        422,
+        "MODIFIED_DOCUMENT_BUYER_MISMATCH",
+    )
+    accepted = _post_note(rig, original)
+    assert accepted.status_code == 202
+
+
+@pytest.mark.arch("§4.1 §6.2")
+def test_credit_note_limit_is_atomic_when_two_admissions_compete(
+    identity: tuple[CertificateMaterial, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    state = rig.series.state
+    transact = state.transact
+    competing: list[HttpResponse] = []
+
+    def interleave(operations: tuple[StateOperation, ...]) -> None:
+        if not competing and any(
+            isinstance(operation, StatePatch)
+            and RESERVED_CREDIT_CENTS in operation.changes.increment
+            for operation in operations
+        ):
+            monkeypatch.setattr(state, "transact", transact)
+            competing.append(
+                _post_note(
+                    rig,
+                    original,
+                    transport_key="second-note",
+                    externalId="second-note",
+                    secuencial="000001043",
+                )
+            )
+        transact(operations)
+
+    monkeypatch.setattr(state, "transact", interleave)
+    rejected = _post_note(rig, original)
+    assert len(competing) == 1 and competing[0].status_code == 202
+    assert (rejected.status_code, json.loads(rejected.body)["code"]) == (
+        422,
+        "MODIFIED_DOCUMENT_VALUE_EXCEEDED",
+    )
+    replay = _post_note(
+        rig,
+        original,
+        transport_key="replayed-note",
+        externalId="second-note",
+        secuencial="000001043",
+    )
+    assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
+    assert rig.series.attributes(document_header_key(original))[RESERVED_CREDIT_CENTS] == 115
+
+
+@pytest.mark.arch("§4.1")
+def test_credit_note_reconciler_releases_an_abandoned_reservation_once(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    series = rig.series
+    normal_handler = series.invoice
+    series.invoice = _client(
+        series.objects,
+        series.state,
+        MemoryFaultInjector(frozenset({AFTER_RESERVATION})),
+        series.clock,
+    )
+    with pytest.raises(InjectedFault):
+        _post_note(rig, original)
+    series.invoice = normal_handler
+    series.clock.advance(ADMISSION_TIMEOUT + timedelta(seconds=1))
+    reconciler = AdmissionReconciler(
+        series.state, series.objects, series.clock, MemoryFaultInjector(), observer=series.observer
+    )
+    admission = AdmissionKey(
+        SCOPE.environment, SCOPE.issuer_id, SCOPE.client_id, CREDIT_NOTE_OPERATION, CREDIT_SCOPE
+    )
+    key = admission_state_key(admission.encode())
+
+    assert reconciler.reconcile(key, SCOPE.environment)
+    assert not reconciler.reconcile(key, SCOPE.environment)
+    assert series.attributes(document_header_key(original))[RESERVED_CREDIT_CENTS] == 0
+    assert _post_note(rig, original, transport_key="new-admission").status_code == 202
 
 
 @pytest.mark.arch("§6.2")
@@ -232,7 +346,7 @@ def _assert_note_rejected_before_reservation(
     counter = rig.series.state.get_strong(series.counter)
     sequential = int(SEQUENCE)
 
-    response = _post_note(rig, original, **note)
+    response = _post_note(rig, original, transport_key=CREDIT_SCOPE, **note)
 
     assert (response.status_code, json.loads(response.body)["code"]) == (422, expected_code)
     assert rig.series.objects.list_prefix("admissions/", limit=10).objects == anchors
@@ -242,7 +356,11 @@ def _assert_note_rejected_before_reservation(
 
 
 def _post_note(
-    rig: SigningTestRig, modified_document: str = SOURCE, **overrides: JsonValue
+    rig: SigningTestRig,
+    modified_document: str = SOURCE,
+    *,
+    transport_key: str = CREDIT_SCOPE,
+    **overrides: JsonValue,
 ) -> HttpResponse:
     payload: dict[str, JsonValue] = {
         **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
@@ -260,7 +378,7 @@ def _post_note(
         HttpRequest(
             "POST",
             f"/v1/issuers/{SCOPE.issuer_id}/credit-notes",
-            {"Idempotency-Key": CREDIT_SCOPE},
+            {"Idempotency-Key": transport_key},
             json.dumps(payload),
         ),
     )

@@ -9,8 +9,12 @@ from invoicing.application.admission.admission_error import (
     UNAVAILABLE,
     AdmissionError,
 )
-from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.credit_note_limit import (
+    CENTS_PER_UNIT,
+    RESERVED_CREDIT_CENTS,
+    CreditNoteLimit,
+)
 from invoicing.application.admission.invoice_request import (
     MODIFIED_DATE,
     MODIFIED_DOCUMENT_ID,
@@ -23,18 +27,41 @@ from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.invoice.invoice_amount import amount
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
 CREDIT_NOTE_ENABLED = "creditNoteEnabled"
 BUYER_IDENTITY_FIELDS = ("tipoIdentificacionComprador", "identificacionComprador")
+INVOICE_TOTAL = "total"
 
 
 def prepare_credit_note(
-    store: StateStore, journal: AdmissionJournal, request: InvoiceRequest
-) -> InvoiceRequest:
+    store: StateStore, request: InvoiceRequest
+) -> tuple[InvoiceRequest, CreditNoteLimit]:
     profile = load_issuer_profile(store, request.scope.target)
     if profile is None or profile.attributes.get(CREDIT_NOTE_ENABLED) is not True:
         raise AdmissionError(CREDIT_NOTE_DISABLED)
+    source = _authorized_source(store, request)
+    source_key = _source_identity(request, source.attributes.get("accessKey"))
+    limit = _source_limit(request.payload, source)
+    number = f"{source_key.establishment}-{source_key.emission_point}-{source_key.sequential}"
+    return replace(
+        request,
+        payload={
+            **request.payload,
+            MODIFIED_NUMBER: number,
+            MODIFIED_DATE: source_key.issue_date.strftime("%d/%m/%Y"),
+        },
+    ), limit
+
+
+def credit_note_limit(store: StateStore, request: InvoiceRequest) -> CreditNoteLimit:
+    source = _authorized_source(store, request)
+    _source_identity(request, source.attributes.get("accessKey"))
+    return _source_limit(request.payload, source)
+
+
+def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
     identifier = request.payload.get(MODIFIED_DOCUMENT_ID)
     if not isinstance(identifier, str):
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_FOUND)
@@ -46,34 +73,29 @@ def prepare_credit_note(
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_FOUND)
     if source.attributes.get("fiscalStatus") != FiscalStatus.AUTHORIZED:
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_AUTHORIZED)
-    source_key = _source_identity(request, source.attributes.get("accessKey"))
-    admission_key = source.attributes.get("admissionKey")
-    if not isinstance(admission_key, str) or not admission_key:
+    return source
+
+
+def _source_limit(credit_note: dict[str, JsonValue], source: StateItem) -> CreditNoteLimit:
+    original = source.attributes
+    if any(not isinstance(original.get(field), str) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(UNAVAILABLE)
-    original = journal.payload(request.scope.target, admission_key, identifier)
-    _validate_source_payload(request.payload, original)
-    number = f"{source_key.establishment}-{source_key.emission_point}-{source_key.sequential}"
-    return replace(
-        request,
-        payload={
-            **request.payload,
-            MODIFIED_NUMBER: number,
-            MODIFIED_DATE: source_key.issue_date.strftime("%d/%m/%Y"),
-        },
-    )
-
-
-def _validate_source_payload(
-    credit_note: dict[str, JsonValue], original: dict[str, JsonValue]
-) -> None:
     if any(credit_note.get(field) != original.get(field) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(MODIFIED_DOCUMENT_BUYER_MISMATCH)
+    total = original.get(INVOICE_TOTAL)
     try:
-        original_total = amount(original.get("total"))
+        original_total = amount(total if isinstance(total, str) else None)
     except ValueError:
         raise AdmissionError(UNAVAILABLE) from None
-    if amount(credit_note.get("total")) > original_total:
+    note_total = amount(credit_note.get(INVOICE_TOTAL))
+    if note_total > original_total:
         raise AdmissionError(MODIFIED_DOCUMENT_VALUE_EXCEEDED)
+    reserved = original.get(RESERVED_CREDIT_CENTS)
+    if type(reserved) is not int or reserved < 0:
+        raise AdmissionError(UNAVAILABLE)
+    return CreditNoteLimit(
+        source.key, int(original_total * CENTS_PER_UNIT), int(note_total * CENTS_PER_UNIT), reserved
+    )
 
 
 def _source_identity(request: InvoiceRequest, access_key: object) -> AccessKey:

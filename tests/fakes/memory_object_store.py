@@ -21,6 +21,10 @@ class MemoryObjectStore:
         with self._lock:
             self._conflicts.arm(count)
 
+    def expire(self, key: str) -> None:
+        with self._lock:
+            del self._objects[key]
+
     def put_if_absent(
         self, key: str, content: bytes, *, tags: Mapping[str, str] | None = None
     ) -> ObjectRef:
