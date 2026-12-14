@@ -67,3 +67,5 @@ Se confirmó la importación de `intent_batch` desde la copia aislada, con `PYTH
 - `fab guard --target origin/dev` y el escaneo de secretos del diff staged pasaron.
 
 La aceptación de #59 queda pendiente de la verificación en dev. Se requieren tres facturas con los workers calientes, un replay y la correlación de `visibilityDelayS` con la segunda recepción de los mensajes cuya publicación siga pendiente en el primer consumo.
+
+**Hallazgo 6.** Las factorías cacheadas `_dispatch`, `_poller` y `_delivery` construyen el adaptador de visibilidad junto al worker. Cada handler reutiliza ese adaptador y su cliente SQS en las invocaciones siguientes.
