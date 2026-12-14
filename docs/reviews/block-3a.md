@@ -1,0 +1,99 @@
+# Revisión conjunta del bloque 3a · T3.2, T3.3 y T3.4
+
+**Dictamen:** Cambios requeridos.
+
+| PR | Entrega | Commit revisado | Dictamen |
+|---|---|---|---|
+| #49 | T3.2 · reglas de notas de crédito y RUC del proveedor | `046c87a` | Cambios menores |
+| #50 | T3.4 · aislamiento de generaciones y matriz P-09 | `f420c3c` | Cambios requeridos |
+| #51 | T3.3 · reentregas y expediente de anulación | `dfc276b` | Cambios requeridos |
+| #52 | T3.2 · corrección con turno con permiso | `116f4a6` | Cambios requeridos |
+
+El diseño de los cuatro PRs sigue la arquitectura, la decisión 2.A y el [criterio normativo de T3.2](T3.2-sri-criteria.md). La clasificación de códigos de #52 coincide fila por fila con la matriz de la sección 4 del criterio. Los cambios requeridos son tres defectos de comportamiento y dos pruebas que faltan para proteger invariantes.
+
+## Verificación ejecutada
+
+Cada rama se extrajo con `git archive` en un árbol aislado.
+
+| PR | Ruff | Formato | mypy (`src infra simulators tests`) | pytest `-m "not integration"` |
+|---|---|---|---|---|
+| #49 | OK | 584 archivos | OK, 499 | 716 passed, 26 deselected |
+| #50 | OK | 582 archivos | OK, 498 | 714 passed, 26 deselected |
+| #51 | OK | 590 archivos | OK, 506 | 719 passed, 26 deselected |
+| #52 | OK | 597 archivos | OK, 512 | 727 passed, 26 deselected |
+
+Las cifras coinciden con los reportes.
+
+**Combinación.** `git merge-tree` sobre `dev` (`46c5c81`) combina #49, #50 y #51 sin conflictos. Al agregar #52 hay conflictos en 11 archivos: `TRACEABILITY.md`, `reports/T3.2.md`, `pilot_api.py`, `scoped_xml_signer.py`, `admission_error.py`, `admission_state.py`, `due_reconciler.py`, `composition/reconcile.py`, `invoice_handler.py`, `m2m_handler.py` y `m2m_route.py`. #52 trae copias idénticas de `credit_invoice_snapshot.py`, `credit_release.py` y `credit_tax_bases.py`, tomadas del commit `046c87a` de #49, pero no sus cambios en `credit_note_limit.py` ni en `credit_note_reference.py`.
+
+**Mutaciones.** Se ejecutaron con `PYTHONPATH` apuntando al árbol mutado y sin `__pycache__`. Una mutación de control (lanzar un error en `ReleaseSeriesTurn.prepare`) hace fallar la suite.
+
+| PR | Mutación | Resultado |
+|---|---|---|
+| #49 | No liberar la nota en `CONFLICT` (`series_turns.py`) | Detectada por `test_credit_note_conflict_releases_its_reserved_amount_once` |
+| #49 | Quitar el rechazo a consumidor final | Detectada |
+| #49 | Quitar el límite por tarifa de `reserve` | Detectada por la prueba de concurrencia por tarifa |
+| #49 | No validar el RUC del proveedor | Detectada |
+| #50 | Desactivar `generation_can_process` en firmante, despacho y autorización | **Sobrevive: 714 passed** (hallazgo 4) |
+| #50 | Prueba P-06 sin la comprobación de generación | **Sobrevive** (hallazgo 4) |
+| #52 | Aceptar el claim de otro documento | Detectada |
+| #52 | Liberar el permiso como turno ordinario | Detectada por cuatro pruebas |
+| #52 | Firmar una corrección sin `grantedSigningRevision` | **Sobrevive: 727 passed** (hallazgo 3) |
+| #52 | Tomar el permiso con el contador ocupado | Sobrevive. La condición `idle_condition` de la transacción lo impide de todos modos (hallazgo 9) |
+
+## Hallazgos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| 1 | Mayor | #51 `src/invoicing/application/document_actions/action_transaction.py:271` | Registrar `CONFIRMED` sobre una nota de crédito (familia 04) solo cambia su estado y envía el aviso. El monto reservado en la factura de origen nunca se libera. Después de anular una nota, la factura pierde ese saldo para siempre y tampoco puede anularse, porque `_cancellation_credit_condition` exige `reservedCreditCents = 0`. | Rebasar #51 sobre `dev` con #49 fusionado. En `_effects`, cuando `state.outcome` es `CONFIRMED` y la serie del documento es `DocumentFamily.CREDIT_NOTE`, agregar `release_credit(<HEADER de la nota leído con lectura fuerte>, state.target)` a la misma transacción que registra el resultado. Usar la función de `credit_release.py`; no escribir otra. La condición `CANCELLATION_STATE = REQUESTED` del parche de resultado garantiza una sola liberación. | `test_confirmed_credit_note_cancellation_releases_the_invoice_balance_once`. Factura de 1,15 con una nota de 1,15 autorizada. Se registra la anulación `CONFIRMED` de la nota. La factura queda con `reservedCreditCents = 0` y `reservedVatBaseCents#…` en 0. Repetir el resultado no decrementa otra vez. Después, la anulación de la factura devuelve 202. |
+| 2 | Mayor | #52 `src/invoicing/application/admission/correction_reservation.py:109-118` | La activación de una factura corregida asigna la foto nueva (`credit_invoice_snapshot`), pero no elimina los atributos `invoiceVatBaseCents#<tarifa>` ni `reservedVatBaseCents#<tarifa>` de la revisión anterior. Supongamos que la corrección de un NAT 52 quita una tarifa, por ejemplo una línea mal gravada al 15 % que pasa al 0 %. La base vieja del 15 % sigue en el `HEADER`, y una nota posterior al 15 % pasa el control N2 contra una base que la factura autorizada ya no tiene. Esto viola el numeral 5 de la circular 24-00000002. | En `_activate_header`, agregar a `remove` cada atributo del `HEADER` actual que empiece por `INVOICE_VAT_BASE` o `RESERVED_VAT_BASE` y que no esté en `updates`. Una factura en `RETURNED` o `NOT_AUTHORIZED` no puede tener notas reservadas, porque la reserva exige `AUTHORIZED`, así que retirar esas claves no pierde saldo. | `test_invoice_correction_replaces_the_vat_bases_of_the_previous_revision`. Revisión 1 con una línea al 15 % y NAT 52. La corrección deja solo una línea al 0 % y la revisión 2 se autoriza. Una nota al 15 % devuelve 422 `MODIFIED_DOCUMENT_TAX_RATE_MISMATCH` y una nota al 0 % dentro de la base devuelve 202. |
+| 3 | Mayor | #52 `src/invoicing/adapters/signing/scoped_xml_signer.py:85` | La enmienda del Anexo 01 dice: "Solo el dueño del turno concedido por un permiso vigente puede firmarla". Ninguna prueba lo demuestra: con la condición `grantedSigningRevision == request.revision` reemplazada por `True`, pasan las 727 pruebas. El firmante es la frontera que impide que un worker defectuoso firme una revisión sin turno. | No cambia el código. Agregar la prueba. | `test_signer_rejects_a_correction_revision_before_its_grant_is_held`. Tras `_correct`, con el permiso en `PENDING` y el `HEADER` en revisión 2 `RETURNED` sin `grantedSigningRevision`, `rig.signer.sign` de la revisión 2 lanza `SigningError(SIGNING_SCOPE_MISMATCH)`. Después de tomar el turno con permiso, la misma solicitud firma. La mutación anterior debe hacer fallar esta prueba. |
+| 4 | Mayor | #50 `scoped_xml_signer.py:89`, `application/dispatch/dispatch_state.py:51`, `application/authorization/authorization_state.py:39` | Ninguna prueba ejercita las tres comprobaciones nuevas: desactivadas las tres, pasan las 714 pruebas. `test_certification_bulk_intent_stays_in_certification_after_promotion` también pasa sin ellas, porque el ambiente fijado al admitir (`SeriesDocument.read`) ya aísla el trabajo de certificación. La unitaria solo cubre la función. Lo que la comprobación agrega sobre el ambiente es frenar el trabajo de producción de una generación anterior (§1.1), y ese caso no tiene prueba. | Mantener el código. Agregar la prueba y conservar la de P-06 como evidencia del aislamiento por ambiente. | `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize`, parametrizada por etapa (firma, despacho, autorización). Un documento de producción se admite con la generación N, se retiene en la etapa y el perfil de producción pasa a N+1. El firmante lanza `SIGNING_SCOPE_MISMATCH`. El worker de despacho devuelve `IGNORED` sin llamar al receptor. El poller devuelve `IGNORED` sin consultar autorización. Desactivar la comprobación de cualquiera de los tres sitios debe hacer fallar su caso. |
+| 5 | Menor | #50 `src/invoicing/application/fiscal_generation.py` y sus tres llamadas | El trabajo de una generación anterior se descarta en silencio, sin métrica ni estado. §1.1 dice que ese trabajo "solo se procesa en `CERTIFICATION` o se cancela", y un turno retenido de esa forma no daría ninguna señal. Hoy no se alcanza, porque ningún código incrementa `activationGeneration`, pero la promoción lo hará. | En cada llamada que devuelva `False`, emitir `StaleGenerationWork` con el observador existente. En `docs/reports/T3.4.md`, dejar registrado que el procedimiento de promoción (doble aprobación, todavía no implementado) debe drenar o cancelar el trabajo de producción en curso antes de incrementar la generación. | Extender la prueba del hallazgo 4: cada etapa incrementa `StaleGenerationWork` una vez. |
+| 6 | Menor | #51 `action_transaction.py:166` | Si la factura ya tiene un expediente de anulación, la API responde `DOCUMENT_HAS_CREDIT_NOTES`, que describe otra causa. | Crear `CANCELLATION_ALREADY_RECORDED` (422) en `action_transaction.py`, mapearlo en `document_action_handler.py` y usarlo en la línea 166. La 177 conserva `DOCUMENT_HAS_CREDIT_NOTES`. | Caso nuevo en `test_document_actions.py`: un segundo `cancellationRef` sobre la misma factura devuelve 422 `CANCELLATION_ALREADY_RECORDED`. |
+| 7 | Menor | #51 `action_transaction.py` (337 líneas) | El archivo supera el umbral de unas 300 líneas y mezcla transacciones con reglas tributarias de anulación. | Mover `_check_cancellation_source`, `_cancellation_credit_condition`, `_require_expirable`, `_weekday_deadline` y `_nominal_deadline`, con sus constantes, a `document_actions/cancellation_rules.py`. | No cambia el comportamiento. La suite completa pasa. |
+| 8 | Menor | #52 `src/invoicing/application/admission/close_rejected_case.py:48` | §7 la define como "operación administrativa auditada", pero la fila `CLOSE#rev-<n>` no registra quién la ejecutó. Una invocación directa de Lambda no queda en los eventos de gestión de CloudTrail. | Exigir `operatorRef` en el evento de `composition/close_rejected_case.py`, con el mismo patrón de `EVIDENCE_REFERENCE` (sin datos personales). Guardarlo en la fila de auditoría. | Extender `test_closing_a_case_without_correction_releases_the_credit_note_reservation_once`: la fila guarda `operatorRef`, y un evento sin ese campo lanza `ValueError`. |
+| 9 | Menor | #52 `tests/acceptance/test_granted_series_turn.py` | Falta el orden inverso de la exclusión mutua: el número ordinario tiene el turno y luego llega el permiso. Hoy lo protege la condición de la transacción, pero ninguna prueba lo fija. | Agregar el caso. | `test_granted_turn_waits_while_the_next_number_holds_the_turn`. El 1043 toma el turno. `prepare` del permiso del 1042 no devuelve operaciones y programa un reintento. El permiso sigue en `PENDING`. |
+| 10 | Menor | #50 `docs/reports/T3.4.md:11-12` | En la matriz P-09, la fila de corrección dice "Pendiente de T3.2", aunque #52 la cubre. La celda de reentrega con contenido distinto queda como pendiente, pero ese caso no puede ocurrir: el cuerpo solo admite `deliveryRequestId` (`action_request.py`, `set(payload) != {reference_field}`). | Al rebasar #52 (el último en fusionarse), completar la fila de corrección con los nombres de sus pruebas. Cambiar la celda de reentrega a "No aplica: el cuerpo solo contiene `deliveryRequestId`". | No aplica. |
+| 11 | Menor | #49 `docs/reviews/T3.2-sri-criteria.md` y `docs/reports/T3.2.md` | La copia versionada del criterio no tiene la decisión de Francisco sobre los trámites legales. El reporte no declara sus desviaciones del prompt en N5: no abrió un issue propio, mantuvo `providerRuc` en el perfil y no implementó el nombre reservado ni el límite de 14 campos. Las tres decisiones son correctas: §7.1 fija `providerRuc` en `PROFILE#<env>`, y la API todavía no acepta campos adicionales del cliente. | Reemplazar la copia por la versión actual del checkout principal. En el reporte, sección N5, declarar las tres desviaciones con su razón. Agregar que el nombre reservado `RUC Proveedor` y el máximo de 14 campos del cliente se aplicarán cuando la API acepte campos adicionales. | No aplica. |
+
+## Respuestas a las preguntas de los reportes
+
+**#49. ¿Se aprueba el 503 para facturas históricas sin base por tarifa?** Sí. En producción no hay facturas emitidas antes de este cambio. En `dev`, el 503 solo afecta a facturas sintéticas anteriores a #49, así que no hace falta reconstruir las bases desde el diario. Antes de la salida a producción se confirma que ningún `HEADER` de producción carece de `vatBasesRecorded`.
+
+**#50. ¿Se aprueba la prueba con una intención bulk retenida como evidencia local, para repetirla sobre un lote importado en la etapa 4?** Sí, con el hallazgo 4. Esa prueba acredita el aislamiento por ambiente. El aislamiento por generación necesita su propia prueba.
+
+**#51, pregunta 1. ¿Se aprueba registrar el resultado del portal por la misma ruta, con identidad de negocio propia y la constancia del emisor como evidencia?** Sí. La Res. 25-00000014, art. 2, deja la anulación exclusivamente en el portal del SRI. La plataforma solo lleva el expediente, y `CANCELRESULT#` le da replay y conflicto propios.
+
+**#51, pregunta 2. ¿Se aprueba que `EXPIRED` requiera evidencia del portal y que el conteo de lunes a viernes solo descarte resultados prematuros?** Sí. Los feriados no se pueden calcular localmente, así que el portal es la fuente.
+
+**#52, pregunta 1. ¿Se aprueba identificar el cierre por la referencia de evidencia y dejarlo solo por invocación administrativa?** Sí, con el hallazgo 8.
+
+**#52, pregunta 2. ¿Se aprueban el aviso a las 22 horas y la incidencia a las 24, sin bloquear la rectificación?** Sí. El plazo del art. 9 de la Res. 233 corre desde el primer rechazo y la norma no prohíbe rectificar después. Bloquear empeoraría el incumplimiento.
+
+**#52, pregunta 3. ¿Se confirma que las notas corregidas conservan las bases por tarifa y la reserva entre revisiones?** Sí. Si una nota necesita cambiar su importe, se cierra el expediente, lo que libera la reserva una vez, y se emite una nota nueva.
+
+## Orden de fusión y resolución de conflictos
+
+1. **#49:** aplicar el hallazgo 11 y fusionar primero.
+2. **#50:** aplicar los hallazgos 4 y 5 y fusionar.
+3. **#51:** rebasar sobre `dev`, aplicar los hallazgos 1, 6 y 7 y fusionar.
+4. **#52:** rebasar al final sobre `dev` y aplicar los hallazgos 2, 3, 8, 9 y 10. Reglas para resolver los conflictos:
+   - Eliminar sus copias de `credit_invoice_snapshot.py`, `credit_release.py` y `credit_tax_bases.py`, que ya llegan idénticas con #49.
+   - En `admission_state.py`, conservar la foto y las bases de #49 junto con la corrección de #52.
+   - En `scoped_xml_signer.py`, conservar `generation_can_process` de #50 y la condición de permiso de #52. La comprobación de generación también rige para la firma de una corrección.
+   - En `pilot_api.py`, `m2m_route.py`, `m2m_handler.py`, `invoice_handler.py`, `admission_error.py`, `due_reconciler.py` y `composition/reconcile.py`, unir las rutas, los códigos y los reconciliadores de #51 y #52 sin perder ninguno.
+   - En `TRACEABILITY.md` y `docs/reports/T3.2.md`, conservar las filas y secciones de ambos.
+
+Cada PR corre la suite completa antes de fusionarse. La segunda revisión se hará sobre los cuatro commits finales y repetirá la tabla de mutaciones, más una por cada hallazgo corregido.
+
+## Propuestas de cambio de arquitectura
+
+Ninguna. La enmienda de #52 a ADR 014, §7.2 y el Anexo 01 es la decisión 2.A ya aprobada por Francisco.
+
+## Para Francisco
+
+- No hay nada que desplegar todavía. `creditNoteEnabled` y `correctionEnabled` siguen en `false`.
+- Fusiona solo en el orden de arriba y después de la segunda revisión.
+- Siguen pendientes las pruebas 5 y 7 del criterio en `celcer` con tu certificado (NAT 52 corregido y el 1042 después del 1044). Te doy los pasos cuando #52 esté aprobado.
+- Antes del próximo despliegue en `dev` siguen abiertos O3 (audiencia del segundo cliente) y #38 (demora del despacho `SIGNED`).

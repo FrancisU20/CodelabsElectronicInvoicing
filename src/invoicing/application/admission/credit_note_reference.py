@@ -1,19 +1,28 @@
 from dataclasses import replace
+from datetime import date
 
 from invoicing.application.admission.admission_error import (
     CREDIT_NOTE_DISABLED,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
+    MODIFIED_DOCUMENT_NOT_CREDITABLE,
     MODIFIED_DOCUMENT_NOT_FOUND,
+    MODIFIED_DOCUMENT_TAX_RATE_MISMATCH,
     MODIFIED_DOCUMENT_VALUE_EXCEEDED,
     UNAVAILABLE,
     AdmissionError,
 )
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.credit_note_limit import (
-    CENTS_PER_UNIT,
     RESERVED_CREDIT_CENTS,
     CreditNoteLimit,
+)
+from invoicing.application.admission.credit_tax_bases import (
+    CENTS_PER_UNIT,
+    INVOICE_VAT_BASE,
+    RESERVED_VAT_BASE,
+    VAT_BASES_RECORDED,
+    vat_base_cents,
 )
 from invoicing.application.admission.invoice_request import (
     MODIFIED_DATE,
@@ -33,6 +42,8 @@ from invoicing.ports.state.state_store import StateStore
 CREDIT_NOTE_ENABLED = "creditNoteEnabled"
 BUYER_IDENTITY_FIELDS = ("tipoIdentificacionComprador", "identificacionComprador")
 INVOICE_TOTAL = "total"
+FINAL_CONSUMER = "07"
+FINAL_CONSUMER_RESTRICTION_START = date(2026, 1, 1)
 
 
 def prepare_credit_note(
@@ -43,7 +54,7 @@ def prepare_credit_note(
         raise AdmissionError(CREDIT_NOTE_DISABLED)
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
-    limit = _source_limit(request.payload, source)
+    limit = _source_limit(request.payload, source, source_key.issue_date)
     number = f"{source_key.establishment}-{source_key.emission_point}-{source_key.sequential}"
     return replace(
         request,
@@ -57,8 +68,8 @@ def prepare_credit_note(
 
 def credit_note_limit(store: StateStore, request: InvoiceRequest) -> CreditNoteLimit:
     source = _authorized_source(store, request)
-    _source_identity(request, source.attributes.get("accessKey"))
-    return _source_limit(request.payload, source)
+    source_key = _source_identity(request, source.attributes.get("accessKey"))
+    return _source_limit(request.payload, source, source_key.issue_date)
 
 
 def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
@@ -76,10 +87,17 @@ def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
     return source
 
 
-def _source_limit(credit_note: dict[str, JsonValue], source: StateItem) -> CreditNoteLimit:
+def _source_limit(
+    credit_note: dict[str, JsonValue], source: StateItem, issue_date: date
+) -> CreditNoteLimit:
     original = source.attributes
     if any(not isinstance(original.get(field), str) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(UNAVAILABLE)
+    if (
+        original.get(BUYER_IDENTITY_FIELDS[0]) == FINAL_CONSUMER
+        and issue_date >= FINAL_CONSUMER_RESTRICTION_START
+    ):
+        raise AdmissionError(MODIFIED_DOCUMENT_NOT_CREDITABLE)
     if any(credit_note.get(field) != original.get(field) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(MODIFIED_DOCUMENT_BUYER_MISMATCH)
     total = original.get(INVOICE_TOTAL)
@@ -90,12 +108,31 @@ def _source_limit(credit_note: dict[str, JsonValue], source: StateItem) -> Credi
     note_total = amount(credit_note.get(INVOICE_TOTAL))
     if note_total > original_total:
         raise AdmissionError(MODIFIED_DOCUMENT_VALUE_EXCEEDED)
-    reserved = original.get(RESERVED_CREDIT_CENTS)
-    if type(reserved) is not int or reserved < 0:
-        raise AdmissionError(UNAVAILABLE)
+    ceilings, amounts = _vat_limits(credit_note, source)
     return CreditNoteLimit(
-        source.key, int(original_total * CENTS_PER_UNIT), int(note_total * CENTS_PER_UNIT), reserved
+        source,
+        {RESERVED_CREDIT_CENTS: int(original_total * CENTS_PER_UNIT), **ceilings},
+        {RESERVED_CREDIT_CENTS: int(note_total * CENTS_PER_UNIT), **amounts},
     )
+
+
+def _vat_limits(
+    credit_note: dict[str, JsonValue], source: StateItem
+) -> tuple[dict[str, int], dict[str, int]]:
+    if source.attributes.get(VAT_BASES_RECORDED) is not True:
+        raise AdmissionError(UNAVAILABLE)
+    bases = vat_base_cents(credit_note, DocumentFamily.CREDIT_NOTE)
+    return (
+        {f"{RESERVED_VAT_BASE}{tariff}": _original_base(source, tariff) for tariff in bases},
+        {f"{RESERVED_VAT_BASE}{tariff}": base for tariff, base in bases.items()},
+    )
+
+
+def _original_base(source: StateItem, tariff: str) -> int:
+    base = source.attributes.get(f"{INVOICE_VAT_BASE}{tariff}")
+    if type(base) is not int or base < 0:
+        raise AdmissionError(MODIFIED_DOCUMENT_TAX_RATE_MISMATCH)
+    return base
 
 
 def _source_identity(request: InvoiceRequest, access_key: object) -> AccessKey:

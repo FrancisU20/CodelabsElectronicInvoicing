@@ -3,8 +3,10 @@ from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 from typing import cast
+from unittest.mock import patch
 
 import pytest
+from lxml import etree
 
 from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
@@ -30,6 +32,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
@@ -69,6 +72,11 @@ from tests.integration.acceptance_stores import AcceptanceStores
 
 SOURCE = "00000000000000000000000001"
 SEQUENCE = "000001042"
+CREDIT_BUYER: dict[str, JsonValue] = {
+    "tipoIdentificacionComprador": "06",
+    "identificacionComprador": "TEST-BUYER-01",
+    "razonSocialComprador": "COMPRADOR SINTETICO",
+}
 CERTIFICATION_DATE = "10/12/2026"
 NUMERIC_CODE = "12345678"
 CREDIT_SCOPE = "credit-note"
@@ -88,11 +96,29 @@ def test_invoice_admission_key_digest_xml_and_replay_keep_original_contract(
     )
     xml = SriInvoiceXml().render(ISSUER, invoice.number.access_key(NUMERIC_CODE), invoice.payload)
     assert (invoice.admission_key, invoice.digest, sha256(xml).hexdigest()) == INVOICE_FIXTURE_HASH
+    assert _provider_rucs(xml) == [ISSUER.provider_ruc]
     rig = SigningTestRig(identity)
     admitted, _ = rig.admit()
     replay = rig.series.invoice.post(SCOPE, "invoice-signing", json.dumps(PAYLOAD))
     assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
     assert json.loads(replay.body)["id"] == admitted
+
+
+@pytest.mark.arch("§2.2 §7.3")
+@pytest.mark.parametrize("provider_ruc", ["", "123", "999999999900X"])
+def test_invoice_render_rejects_an_invalid_provider_ruc(provider_ruc: str) -> None:
+    invoice = InvoiceRequest.from_payload(
+        SCOPE, "invoice-signing", cast("dict[str, PayloadValue]", PAYLOAD)
+    )
+    issuer = replace(ISSUER, provider_ruc=provider_ruc)
+
+    with pytest.raises(SigningError):
+        SriInvoiceXml().render(issuer, invoice.number.access_key(NUMERIC_CODE), invoice.payload)
+
+
+def _provider_rucs(xml: bytes) -> list[str | None]:
+    fields = etree.fromstring(xml).findall('infoAdicional/campoAdicional[@nombre="RUC Proveedor"]')
+    return [field.text for field in fields]
 
 
 @pytest.mark.arch("§6 §9 P-07")
@@ -124,7 +150,7 @@ def test_credit_note_rejects_disabled_or_ineligible_documents(
 @pytest.mark.parametrize(
     "buyer",
     [
-        {"tipoIdentificacionComprador": "06"},
+        {"tipoIdentificacionComprador": "08"},
         {"identificacionComprador": "TEST-BUYER-02"},
     ],
 )
@@ -181,29 +207,7 @@ def test_credit_note_limit_is_atomic_when_two_admissions_compete(
 ) -> None:
     rig = SigningTestRig(identity)
     original = _authorized_invoice(rig)
-    state = rig.series.state
-    transact = state.transact
-    competing: list[HttpResponse] = []
-
-    def interleave(operations: tuple[StateOperation, ...]) -> None:
-        if not competing and any(
-            isinstance(operation, StatePatch)
-            and RESERVED_CREDIT_CENTS in operation.changes.increment
-            for operation in operations
-        ):
-            monkeypatch.setattr(state, "transact", transact)
-            competing.append(
-                _post_note(
-                    rig,
-                    original,
-                    transport_key="second-note",
-                    externalId="second-note",
-                    secuencial="000001043",
-                )
-            )
-        transact(operations)
-
-    monkeypatch.setattr(state, "transact", interleave)
+    competing = _competing_note(monkeypatch, rig, original, {})
     rejected = _post_note(rig, original)
     assert len(competing) == 1 and competing[0].status_code == 202
     assert (rejected.status_code, json.loads(rejected.body)["code"]) == (
@@ -266,6 +270,136 @@ def test_credit_note_reusing_an_invoice_external_id_conflicts(
     )
 
 
+@pytest.mark.arch("§4.1 §6")
+def test_credit_note_rejects_a_final_consumer_invoice(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(
+        rig,
+        {field: PAYLOAD[field] for field in CREDIT_BUYER},
+    )
+    _assert_note_rejected_before_reservation(rig, original, "MODIFIED_DOCUMENT_NOT_CREDITABLE", {})
+
+
+@pytest.mark.arch("§4.1 §6")
+def test_credit_note_rejects_a_tax_rate_absent_from_the_invoice(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig, _historical_invoice())
+    _assert_note_rejected_before_reservation(
+        rig,
+        original,
+        "MODIFIED_DOCUMENT_TAX_RATE_MISMATCH",
+        {"detalles": [{**_fifteen_percent_line(), "cantidad": "0.50"}], "total": "0.58"},
+    )
+    accepted = _post_note(rig, original, detalles=[_historical_line()], total="1.12")
+    assert accepted.status_code == 202
+
+
+@pytest.mark.arch("§4.1 §6.2")
+def test_credit_note_limit_is_enforced_per_tax_rate_under_concurrency(
+    identity: tuple[CertificateMaterial, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = SigningTestRig(identity)
+    invoice = _historical_invoice()
+    invoice.update(
+        detalles=[_historical_line(), _fifteen_percent_line()],
+        total="2.27",
+        pagos=[{"formaPago": "01", "total": "2.27"}],
+    )
+    original = _authorized_invoice(rig, invoice)
+    note: dict[str, JsonValue] = {"detalles": [_historical_line()], "total": "1.12"}
+    competing = _competing_note(monkeypatch, rig, original, note)
+
+    rejected = _post_note(rig, original, transport_key=CREDIT_SCOPE, **note)
+
+    assert [accepted.status_code for accepted in competing] == [202]
+    assert (rejected.status_code, json.loads(rejected.body)["code"]) == (
+        422,
+        "MODIFIED_DOCUMENT_VALUE_EXCEEDED",
+    )
+    assert rig.series.attributes(document_header_key(original))[RESERVED_CREDIT_CENTS] == 112
+
+
+@pytest.mark.arch("§4.1 §7.2")
+def test_credit_note_conflict_releases_its_reserved_amount_once(
+    identity: tuple[CertificateMaterial, str],
+) -> None:
+    rig = SigningTestRig(identity)
+    original = _authorized_invoice(rig)
+    series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
+    rig.series.initializer.execute(series, CUT)
+    rig.series.objects.put_if_absent(series.claim(int(SEQUENCE)), b'{"outcome":"VOIDED"}')
+    response = _post_note(rig, original)
+    assert response.status_code == 202
+    note = json.loads(response.body)["id"]
+    (intent,) = rig.series.intents(note)
+    _process_fiscal(rig, intent)
+
+    assert rig.series.attributes(document_header_key(note))["fiscalStatus"] == FiscalStatus.CONFLICT
+    assert rig.series.process(intent) is OutboxEffectOutcome.ALREADY_DONE
+    assert rig.series.attributes(document_header_key(original))[RESERVED_CREDIT_CENTS] == 0
+    assert (
+        _post_note(
+            rig, original, transport_key="new-note", externalId="new-note", secuencial="000001043"
+        ).status_code
+        == 202
+    )
+
+
+def _competing_note(
+    monkeypatch: pytest.MonkeyPatch, rig: SigningTestRig, original: str, note: dict[str, JsonValue]
+) -> list[HttpResponse]:
+    state = rig.series.state
+    transact = state.transact
+    competing: list[HttpResponse] = []
+
+    def interleave(operations: tuple[StateOperation, ...]) -> None:
+        if not competing and any(
+            isinstance(operation, StatePatch)
+            and RESERVED_CREDIT_CENTS in operation.changes.increment
+            for operation in operations
+        ):
+            monkeypatch.setattr(state, "transact", transact)
+            competing.append(
+                _post_note(
+                    rig,
+                    original,
+                    transport_key="second-note",
+                    externalId="second-note",
+                    secuencial="000001043",
+                    **note,
+                )
+            )
+        transact(operations)
+
+    monkeypatch.setattr(state, "transact", interleave)
+    return competing
+
+
+def _historical_invoice() -> dict[str, JsonValue]:
+    return {
+        "detalles": [_historical_line()],
+        "total": "1.12",
+        "pagos": [{"formaPago": "01", "total": "1.12"}],
+    }
+
+
+def _historical_line() -> dict[str, JsonValue]:
+    return {
+        **_fifteen_percent_line(),
+        "impuestos": [{"codigo": "2", "codigoPorcentaje": "2", "tarifa": "12"}],
+    }
+
+
+def _fifteen_percent_line() -> dict[str, JsonValue]:
+    details = PAYLOAD["detalles"]
+    assert isinstance(details, list) and isinstance(details[0], dict)
+    return details[0]
+
+
 @pytest.mark.arch("§4.1 §2.2 §10.5")
 def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     identity: tuple[CertificateMaterial, str],
@@ -294,6 +428,7 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     rig.xml.validate_signed(signed, rig.access_key(document))
     assert b"<numDocModificado>001-001-000001042</numDocModificado>" in signed
     assert signed_invoice_fields(signed).total == PAYLOAD["total"]
+    assert _provider_rucs(signed) == [ISSUER.provider_ruc]
     _deliver(rig, delivery, source, progress)
 
 
@@ -322,9 +457,10 @@ def _source(rig: SigningTestRig, variant: str) -> None:
     )
 
 
-def _authorized_invoice(rig: SigningTestRig) -> str:
+def _authorized_invoice(rig: SigningTestRig, overrides: dict[str, JsonValue] | None = None) -> str:
     rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
-    document, intent, _receiver = _start(rig, received=True)
+    with patch.dict(PAYLOAD, {**CREDIT_BUYER, **(overrides or {})}):
+        document, intent, _receiver = _start(rig, received=True)
     reply = _soap(rig.access_key(document), _entry(_signed_xml(rig, document)))
     _ready(rig, intent)
     assert (
@@ -364,6 +500,7 @@ def _post_note(
 ) -> HttpResponse:
     payload: dict[str, JsonValue] = {
         **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
+        **CREDIT_BUYER,
         "documentType": DocumentFamily.CREDIT_NOTE,
         "externalId": CREDIT_SCOPE,
         "secuencial": SEQUENCE,
