@@ -19,23 +19,18 @@ from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
-from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.ports.services.certificate_material import CertificateMaterial
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
-from invoicing.ports.services.reception_status import ReceptionStatus
-from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from tests.acceptance.test_credit_note import _intent_for, _process_fiscal
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import _submit_correction
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 
 RETENTION: dict[str, JsonValue] = {
@@ -243,12 +238,12 @@ def test_withholding_rejects_unsupported_or_invalid_inputs(
     assert rig.series.objects.list_prefix("admissions/", limit=1).objects == ()
 
 
-def _signed_withholding(rig: SigningTestRig) -> str:
+def _signed_withholding(rig: SigningTestRig, payload: dict[str, JsonValue] = PAYLOAD) -> str:
     rig.patch_profile(StateChanges(assign={"withholdingEnabled": True}))
     rig.series.initializer.execute(
         replace(SERIES, document_type=DocumentFamily.WITHHOLDING), replace(CUT, sequential=6)
     )
-    response = _post(rig, PAYLOAD)
+    response = _post(rig, payload)
     assert response.status_code == 202
     document = json.loads(response.body)["id"]
     assert isinstance(document, str)
@@ -267,9 +262,9 @@ def _signed_withholding(rig: SigningTestRig) -> str:
             "retenciones": [
                 {
                     **RETENTION,
-                    "baseImponible": "33.33",
+                    "baseImponible": "100.30",
                     "porcentajeRetener": "1.75",
-                    "valorRetenido": "0.58",
+                    "valorRetenido": "1.76",
                 }
             ]
         },
@@ -292,30 +287,3 @@ def test_withholding_accepts_the_continental_date_after_midnight(rig: SigningTes
     future = _post(rig, {**PAYLOAD, "fechaEmision": "12/12/2026"})
     assert (future.status_code, json.loads(future.body)) == (400, {"code": "INVALID_REQUEST"})
     assert _post(rig, {**PAYLOAD, "fechaEmision": "11/12/2026"}).status_code == 202
-
-
-@pytest.mark.arch("§4.1 §6.2")
-def test_withholding_correction_is_not_enabled(rig: SigningTestRig) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
-    document = _signed_withholding(rig)
-    dispatch = next(
-        key
-        for key in rig.series.intents(document)
-        if rig.series.attributes(key)["state"] == IntentStatus.PENDING
-        and rig.series.attributes(key)["operation"] == INVOICE_OPERATION
-    )
-    rig.series.clock.advance(timedelta(seconds=2))
-    _process_fiscal(rig, dispatch)
-    assert (
-        rig.series.attributes(StateKey(f"DOC#{document}", "HEADER"))["fiscalStatus"]
-        == FiscalStatus.RETURNED
-    )
-    rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
-    admissions = rig.series.objects.list_prefix("admissions/", limit=20).objects
-    assert admissions
-    rejected = _submit_correction(rig, document, "correct-withholding", PAYLOAD)
-    assert (rejected.status_code, json.loads(rejected.body)) == (
-        422,
-        {"code": "CORRECTION_NOT_ENABLED"},
-    )
-    assert rig.series.objects.list_prefix("admissions/", limit=20).objects == admissions

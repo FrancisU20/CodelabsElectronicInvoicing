@@ -9,10 +9,10 @@ def signed_invoice_fields(invoice: bytes) -> InvoiceTemplateFields:
     serial = "-".join(
         root.findtext(f"infoTributaria/{name}") or "" for name in ("estab", "ptoEmi", "secuencial")
     )
-    total = root.findtext(f"{profile.information}/{profile.total}") if profile.total else None
     return InvoiceTemplateFields(
-        root.findtext(f"{profile.information}/razonSocialComprador") or "",
+        root.findtext(f"{profile.information}/{profile.recipient_name}") or "",
         serial,
         root.findtext(f"{profile.information}/fechaEmision") or "",
-        total or "",
+        profile.total_text(root),
+        profile.title,
     )

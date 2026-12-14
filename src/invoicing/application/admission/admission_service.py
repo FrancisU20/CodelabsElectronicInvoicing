@@ -137,7 +137,7 @@ class AdmissionService:
             request = prepare_correction(self._store, self._journal, request)
         elif request.family is DocumentFamily.CREDIT_NOTE:
             request, limit = prepare_credit_note(self._store, request)
-        elif request.family is DocumentFamily.WITHHOLDING:
+        if request.family is DocumentFamily.WITHHOLDING:
             self._prepare_withholding(request)
         if self._validate_size is not None:
             self._validate_size(request)

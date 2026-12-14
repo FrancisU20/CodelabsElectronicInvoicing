@@ -14,6 +14,7 @@ from invoicing.adapters.ride.ride_fiscal_data import RideFiscalData
 from invoicing.adapters.ride.ride_line import RideLine
 from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.xml_parser import parse_invoice
+from invoicing.domain.document_family import DocumentFamily
 
 BLUE = colors.HexColor("#173851")
 LIGHT = colors.HexColor("#E8F0F5")
@@ -63,15 +64,49 @@ def _generic_story(
     issuer, invoice = root.find("infoTributaria"), root.find(profile.information)
     if issuer is None or invoice is None:
         raise ValueError("Incomplete invoice for RIDE")
-    fiscal = RideFiscalData.read(root, invoice)
     return [
         _paragraph(f"<b>{profile.title.upper()}</b>"),
         *_identity(issuer, invoice, authorization),
         barcode,
         Spacer(1, 10),
-        _detail(fiscal.lines),
-        *_summary(root, fiscal),
+        *_fiscal_sections(root, invoice, profile),
+        *(
+            _paragraph(f"<b>{escape(field.get('nombre', ''))}</b> {escape(field.text or '')}")
+            for field in root.findall("infoAdicional/campoAdicional")
+        ),
     ]
+
+
+def _fiscal_sections(
+    root: etree._Element, information: etree._Element, profile: DocumentXmlProfile
+) -> tuple[Flowable, ...]:
+    if root.findtext("infoTributaria/codDoc") == DocumentFamily.WITHHOLDING:
+        return (
+            *(_support_table(support) for support in root.findall("docsSustento/docSustento")),
+            Spacer(1, 10),
+            _table([["Total retenido", profile.total_text(root)]], [407, 110]),
+        )
+    fiscal = RideFiscalData.read(root, information)
+    return (_detail(fiscal.lines), *_summary(fiscal))
+
+
+def _support_table(support: etree._Element) -> Table:
+    number = support.findtext("numDocSustento", "")
+    kind = support.findtext("codDocSustento", "")
+    issued = support.findtext("fechaEmisionDocSustento", "")
+    columns = ("codigo", "codigoRetencion", "baseImponible", "porcentajeRetener", "valorRetenido")
+    rows = [
+        [f"Sustento {kind}   |   N.º {number}   |   Fecha de emisión {issued}", "", "", "", ""],
+        ["Impuesto", "Código", "Base imponible", "Porcentaje (%)", "Valor retenido"],
+        *(
+            [entry.findtext(field, "") for field in columns]
+            for entry in support.findall("retenciones/retencion")
+        ),
+    ]
+    table = _table(rows, [78, 80, 130, 110, 119], header_rows=2)
+    table.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0))]))
+    table.spaceBefore = 8
+    return table
 
 
 def _identity(
@@ -84,26 +119,39 @@ def _identity(
         _fields(
             issuer,
             (
-                ("Emisor", "razonSocial"),
+                (
+                    "Agente de retención"
+                    if issuer.findtext("codDoc") == DocumentFamily.WITHHOLDING
+                    else "Emisor",
+                    "razonSocial",
+                ),
                 ("RUC", "ruc"),
                 ("Dirección matriz", "dirMatriz"),
                 ("Nombre comercial", "nombreComercial"),
             ),
         ),
-        _fields(
-            info,
-            (
-                ("Receptor", "razonSocialComprador"),
-                ("Identificación", "identificacionComprador"),
-                ("Fecha de emisión", "fechaEmision"),
-                ("Documento modificado", "numDocModificado"),
-                ("Emisión del documento modificado", "fechaEmisionDocSustento"),
-                ("Motivo", "motivo"),
-                ("Obligado a llevar contabilidad", "obligadoContabilidad"),
-            ),
-        ),
+        _recipient(info),
         _paragraph(f"<b>Autorización:</b> {escape(authorization or 'Pendiente')}"),
         Spacer(1, 8),
+    )
+
+
+def _recipient(info: etree._Element) -> Table:
+    return _fields(
+        info,
+        (
+            ("Receptor", "razonSocialComprador"),
+            ("Identificación", "identificacionComprador"),
+            ("Sujeto retenido", "razonSocialSujetoRetenido"),
+            ("Identificación", "identificacionSujetoRetenido"),
+            ("Parte relacionada", "parteRel"),
+            ("Período fiscal", "periodoFiscal"),
+            ("Fecha de emisión", "fechaEmision"),
+            ("Documento modificado", "numDocModificado"),
+            ("Emisión del documento modificado", "fechaEmisionDocSustento"),
+            ("Motivo", "motivo"),
+            ("Obligado a llevar contabilidad", "obligadoContabilidad"),
+        ),
     )
 
 
@@ -112,11 +160,10 @@ def _detail(lines: tuple[RideLine, ...]) -> Table:
         ["Código", "Descripción", "Cantidad", "P. unitario", "Descuento", "Subtotal"],
         *([line.code, line.description, *line.amounts] for line in lines),
     ]
-    return _table(rows, [60, 177, 62, 68, 70, 80], header=True)
+    return _table(rows, [60, 177, 62, 68, 70, 80], header_rows=1)
 
 
-def _summary(root: etree._Element, fiscal: RideFiscalData) -> tuple[Flowable, ...]:
-    information = root.findall("infoAdicional/campoAdicional")
+def _summary(fiscal: RideFiscalData) -> tuple[Flowable, ...]:
     taxes = tuple(
         f"Tributo {tax.code}/{tax.category} | Base {tax.base} | Valor {tax.amount}"
         for tax in fiscal.taxes
@@ -134,10 +181,6 @@ def _summary(root: etree._Element, fiscal: RideFiscalData) -> tuple[Flowable, ..
         Spacer(1, 10),
         _table([[label, value] for label, value in amounts if value], [150, 367]),
         *(_paragraph(escape(line)) for line in (*taxes, *payments)),
-        *(
-            _paragraph(f"<b>{escape(field.get('nombre', ''))}</b> {escape(field.text or '')}")
-            for field in information
-        ),
     )
 
 
@@ -150,11 +193,11 @@ def _paragraph(text: str) -> Paragraph:
     return Paragraph(text, BODY)
 
 
-def _table(rows: list[list[str]], widths: list[int], *, header: bool = False) -> Table:
+def _table(rows: list[list[str]], widths: list[int], *, header_rows: int = 0) -> Table:
     table = Table(
         [[_paragraph(escape(value)) for value in row] for row in rows],
         colWidths=widths,
-        repeatRows=int(header),
+        repeatRows=header_rows,
     )
     table.setStyle(
         TableStyle(

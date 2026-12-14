@@ -27,6 +27,7 @@ from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_source import DeliverySource
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
+from invoicing.application.delivery.notice_email_template import NoticeEmailTemplate
 from invoicing.application.delivery.ride_archive import RideArchive
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -551,33 +552,7 @@ def _delivery_source(rig: SigningTestRig) -> DeliverySource:
 def _deliver(
     rig: SigningTestRig, delivery: GuardRig, source: DeliverySource, progress: DocumentProgress
 ) -> None:
-    guard = GuardedEmailSender(
-        delivery.state,
-        delivery.control,
-        delivery.suppressions,
-        delivery.factories,
-        dev=False,
-        allowlist={SCOPE.issuer_id: frozenset({RECIPIENT})},
-        environment=SCOPE.environment,
-        clock=delivery.clock,
-    )
-    outbox = OutboxPublisher(
-        delivery.state,
-        MemoryQueue(),
-        delivery.clock,
-        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
-        observer=delivery.observer,
-        delivery_queue=MemoryQueue(),
-    )
-    notice = DeliverNotice(
-        delivery.journal,
-        guard,
-        delivery.clock,
-        delivery.observer,
-        store=delivery.state,
-        attempts=delivery.index,
-    )
-    worker = DeliveryWorker(outbox, source, delivery.journal, notice, delivery.clock)
+    outbox, worker = _delivery_worker(delivery, source)
     intent = _intent_for(rig, progress.identifier, DeliveryOperation.INITIAL)
     assert outbox.publish_pending(intent, SCOPE.environment)
     assert worker.process(intent, SCOPE.environment, 1, DeliveryOperation.INITIAL) == (
@@ -625,3 +600,37 @@ def test_credit_note_family_gate_preserves_its_disabled_code(
         403,
         {"code": "CREDIT_NOTE_DISABLED"},
     )
+
+
+def _delivery_worker(
+    delivery: GuardRig, source: DeliverySource, template: NoticeEmailTemplate | None = None
+) -> tuple[OutboxPublisher, DeliveryWorker]:
+    guard = GuardedEmailSender(
+        delivery.state,
+        delivery.control,
+        delivery.suppressions,
+        delivery.factories,
+        dev=False,
+        allowlist={SCOPE.issuer_id: frozenset({RECIPIENT})},
+        environment=SCOPE.environment,
+        clock=delivery.clock,
+    )
+    outbox = OutboxPublisher(
+        delivery.state,
+        MemoryQueue(),
+        delivery.clock,
+        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
+        observer=delivery.observer,
+        delivery_queue=MemoryQueue(),
+    )
+    notice = DeliverNotice(
+        delivery.journal,
+        guard,
+        delivery.clock,
+        delivery.observer,
+        store=delivery.state,
+        attempts=delivery.index,
+        email_template=template,
+    )
+    worker = DeliveryWorker(outbox, source, delivery.journal, notice, delivery.clock)
+    return outbox, worker
