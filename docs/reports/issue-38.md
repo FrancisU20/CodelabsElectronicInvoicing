@@ -62,3 +62,20 @@ Entre `createdAt` y el START del simulador transcurrieron **50.044 s**. La recep
 La solicitud quedó archivada. `_register` puede pasar el encabezado a `SUBMITTING` y dejar el intento esperando un slot. Si la primera ejecución termina con un diferimiento antes de adquirir el lease, la intención queda pendiente de su próximo procesamiento. Una ejecución posterior puede tomar el slot y producir la primera recepción. La evidencia ubica los dos extremos de esta ventana, pero no distingue un slot no concedido, otro diferimiento del outbox ni cuál ejecución consumió el mensaje. La prueba determinista necesita fijar esa diferencia con evidencia de la decisión de adquisición y el ID de intención en cada transición.
 
 #38 sigue abierto. Este reporte no modifica código, perfiles ni configuración.
+
+## Lecturas adicionales del dictamen
+
+| Evidencia de dev | Resultado |
+|---|---|
+| `SoapLimiterSaturated`, 14/12/2026 00:06:00–00:07:00 | Sin muestras con la dimensión `Environment=dev`. No se observó un incremento por falta de slot disponible o por el caso de cupo local que devuelve `None` antes de la transacción. |
+| START de reconciliador, 00:06:00–00:07:40 | 66 invocaciones. Las 33 iniciales van de 00:06:33.063 a 00:06:38.786. Las 33 siguientes van de 00:07:31.386 a 00:07:34.212, con un START a las 00:07:32.346, inmediatamente antes del START del worker de despacho a las 00:07:32.360. |
+| Intención fiscal de despacho | Huella `6c2fbb43e798`, `DONE`, `publishCount=2`. La segunda publicación coincide temporalmente con la pasada siguiente del reconciliador. |
+| Slots de limitador `SOAP_LIMIT#CERTIFICATION#…/SLOT#…` | Lectura fuerte de seis ítems: dos de ambiente y cuatro de emisor. En los seis, `holder` y `leaseUntil` estaban ausentes al consultar. La lectura no reconstruye el estado de los slots en el minuto del incidente. |
+
+El resultado confirma dos publicaciones y es consistente con la secuencia diferir, confirmar la versión del intento, esperar la pasada del reconciliador y recuperar el envío. No se puede identificar la condición exacta de la primera transacción. `SoapLimiter.acquire` convierte `PreconditionFailed` y `WriteConflict` en un retorno vacío sin registrar cuál condición falló. El límite por segundo, el breaker, el turno, el encabezado y la fase del intento son condiciones distintas de esa transacción. `DispatchInvoice.prepare` también puede diferir antes de invocar `acquire`. La ausencia de la métrica no permite escoger entre esos caminos con evidencia histórica. El defecto que sí se puede verificar en la revisión desplegada es que `OutboxPublisher._defer_effect` guarda `retry_at` y permite confirmar el mensaje consumido sin programar otro para ese plazo.
+
+## Retiro autorizado del mensaje D1
+
+La lectura con visibilidad de 30 segundos devolvió un solo mensaje. Su `SentTimestamp` era **12/12/2026 16:39:23.229**, con `RetriesExhausted` y `Suppression requires a 256-bit matching key` en el sobre. Se borró exclusivamente ese mensaje con el recibo de la misma lectura. `DeleteMessage` devolvió HTTP 200 el **14/12/2026 a las 00:31:48.577**, hora de Ecuador. Huella corta de `MessageId`: `6d18b6e2824e`. No se reprocesó ni se purgó la cola.
+
+La verificación final de SQS devolvió **0 mensajes visibles y 0 no visibles**. La alarma `ReconcilerFailures` volvió a **OK**. CloudWatch registró `Errors=0` en cada minuto completo entre las 00:32 y las 00:37.
