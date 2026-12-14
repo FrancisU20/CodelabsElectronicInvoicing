@@ -83,6 +83,8 @@ def _fiscal_sections(
     root: etree._Element, information: etree._Element, profile: DocumentXmlProfile
 ) -> tuple[Flowable, ...]:
     family = root.findtext("infoTributaria/codDoc")
+    if family == DocumentFamily.DEBIT_NOTE:
+        return _debit_sections(root, information)
     if family == DocumentFamily.REMISSION_GUIDE:
         return _transport(root, information, profile)
     if family == DocumentFamily.WITHHOLDING:
@@ -297,3 +299,44 @@ def _table(rows: list[list[str]], widths: list[int], *, header_rows: int = 0) ->
         )
     )
     return table
+
+
+def _debit_sections(root: etree._Element, info: etree._Element) -> tuple[Flowable, ...]:
+    return (
+        _table(
+            [
+                ["Motivo", "Valor"],
+                *[
+                    [reason.findtext("razon", ""), reason.findtext("valor", "")]
+                    for reason in root.findall("motivos/motivo")
+                ],
+            ],
+            [407, 110],
+            header_rows=1,
+        ),
+        _fields(info, (("Subtotal", "totalSinImpuestos"),)),
+        *(
+            _fields(
+                tax,
+                (
+                    ("Base imponible", "baseImponible"),
+                    ("Tarifa IVA (%)", "tarifa"),
+                    ("IVA", "valor"),
+                ),
+            )
+            for tax in info.findall("impuestos/impuesto")
+        ),
+        _fields(info, (("Total", "valorTotal"),)),
+        *(
+            _fields(
+                payment,
+                (
+                    ("Forma de pago", "formaPago"),
+                    ("Importe", "total"),
+                    ("Plazo", "plazo"),
+                    ("Unidad", "unidadTiempo"),
+                ),
+            )
+            for payment in info.findall("pagos/pago")
+        ),
+    )

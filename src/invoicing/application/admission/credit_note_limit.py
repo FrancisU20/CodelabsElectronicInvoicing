@@ -15,7 +15,9 @@ from invoicing.ports.state.state_patch import StatePatch
 
 RESERVED_CREDIT_CENTS = "reservedCreditCents"
 CREDIT_NOTE_CENTS = "creditNoteCents"
-NOTE_FIELDS = {RESERVED_CREDIT_CENTS: CREDIT_NOTE_CENTS}
+RESERVED_DEBIT_CENTS = "reservedDebitCents"
+DEBIT_NOTE_CENTS = "debitNoteCents"
+NOTE_FIELDS = {RESERVED_DEBIT_CENTS: DEBIT_NOTE_CENTS, RESERVED_CREDIT_CENTS: CREDIT_NOTE_CENTS}
 
 
 @dataclass(frozen=True, slots=True)

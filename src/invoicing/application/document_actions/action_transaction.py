@@ -229,7 +229,10 @@ def _confirmed_credit_release(
     series = header.attributes.get("seriesKey") if header is not None else None
     if not isinstance(series, str):
         raise AdmissionError(UNAVAILABLE)
-    if SeriesIdentity.read(series).document_type != DocumentFamily.CREDIT_NOTE:
+    if SeriesIdentity.read(series).document_type not in (
+        DocumentFamily.CREDIT_NOTE,
+        DocumentFamily.DEBIT_NOTE,
+    ):
         return ()
     return release_credit(header, state.target)
 

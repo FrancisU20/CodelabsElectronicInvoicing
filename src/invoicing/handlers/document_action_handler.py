@@ -17,6 +17,7 @@ from invoicing.application.document_actions.action_transaction import (
 from invoicing.application.document_actions.cancellation_rules import (
     CANCELLATION_RESULT_CONFLICT,
     DOCUMENT_HAS_CREDIT_NOTES,
+    DOCUMENT_HAS_DEBIT_NOTES,
     DOCUMENT_NOT_CANCELLABLE,
 )
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -30,6 +31,7 @@ STATUSES = {
     NOT_FOUND: 404,
     UNAVAILABLE: 503,
     DOCUMENT_HAS_CREDIT_NOTES: 422,
+    DOCUMENT_HAS_DEBIT_NOTES: 422,
     CANCELLATION_ALREADY_RECORDED: 422,
     DOCUMENT_NOT_CANCELLABLE: 422,
     DOCUMENT_NOT_AUTHORIZED: 422,

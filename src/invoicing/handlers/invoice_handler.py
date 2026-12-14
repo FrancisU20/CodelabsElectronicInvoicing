@@ -6,6 +6,8 @@ from urllib.parse import quote
 from invoicing.application.admission.admission_error import (
     CORRECTION_NOT_ENABLED,
     CREDIT_NOTE_DISABLED,
+    DEBIT_NOTE_DISABLED,
+    DEBIT_NOTE_FINAL_CONSUMER_NOT_SUPPORTED,
     DOCUMENT_NOT_CORRECTABLE,
     DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
@@ -43,7 +45,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
-from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE, WAYBILL, WITHHOLDING
+from invoicing.handlers.m2m_route import CREDIT_NOTE, DEBIT_NOTE, INVOICE, WAYBILL, WITHHOLDING
 
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -54,6 +56,8 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     NOT_FOUND: (404, {}),
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
+    DEBIT_NOTE_DISABLED: (403, {}),
+    DEBIT_NOTE_FINAL_CONSUMER_NOT_SUPPORTED: (422, {}),
     CREDIT_NOTE_DISABLED: (403, {}),
     REMISSION_GUIDE_DISABLED: (403, {}),
     REMISSION_SUPPORT_NOT_SUPPORTED: (422, {}),
@@ -92,6 +96,7 @@ class InvoiceHandler:
         family = {
             f"{issuer_path}/{INVOICE}": DocumentFamily.INVOICE,
             f"{issuer_path}/{CREDIT_NOTE}": DocumentFamily.CREDIT_NOTE,
+            f"{issuer_path}/{DEBIT_NOTE}": DocumentFamily.DEBIT_NOTE,
             f"{issuer_path}/{WAYBILL}": DocumentFamily.REMISSION_GUIDE,
             f"{issuer_path}/{WITHHOLDING}": DocumentFamily.WITHHOLDING,
         }.get(request.path)

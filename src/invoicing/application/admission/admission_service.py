@@ -135,7 +135,12 @@ class AdmissionService:
         limit = None
         if request.correction is not None:
             request = prepare_correction(self._store, self._journal, request)
-        elif request.family is DocumentFamily.CREDIT_NOTE:
+        if request.family is DocumentFamily.DEBIT_NOTE:
+            self._require_enabled_and_not_future(request)
+            request, reservation = prepare_note(self._store, request)
+            if request.correction is None:
+                limit = reservation
+        elif request.family is DocumentFamily.CREDIT_NOTE and request.correction is None:
             request, limit = prepare_note(self._store, request)
         if request.family in (DocumentFamily.WITHHOLDING, DocumentFamily.REMISSION_GUIDE):
             self._require_enabled_and_not_future(request)
@@ -191,13 +196,16 @@ class AdmissionService:
     def _reserve(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
     ) -> BusinessReservation | None:
-        credit = request.family is DocumentFamily.CREDIT_NOTE and request.correction is None
-        if credit and limit is None:
+        new_note = (
+            request.family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
+            and request.correction is None
+        )
+        if new_note and limit is None:
             limit = note_reservation(self._store, request)
         with suppress(PreconditionFailed):
             self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
         reservation = self._state.reservation_for(request.reservation_key)
-        if reservation is None and credit:
+        if reservation is None and new_note:
             note_reservation(self._store, request).require_capacity()
         return reservation
 

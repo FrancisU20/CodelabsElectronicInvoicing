@@ -418,7 +418,8 @@ class SeriesTurns:
         )
         credit_release = (
             release_credit(self._store.get_strong(patch.key), document.progress.target)
-            if document.series.document_type == DocumentFamily.CREDIT_NOTE
+            if document.series.document_type
+            in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
             else ()
         )
         return OutboxEffect(

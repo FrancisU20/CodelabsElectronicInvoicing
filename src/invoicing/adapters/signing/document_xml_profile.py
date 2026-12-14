@@ -5,6 +5,7 @@ from functools import partial
 
 from lxml import etree
 
+from invoicing.adapters.signing.debit_note_elements import debit_note_elements
 from invoicing.adapters.signing.invoice_elements import invoice_elements
 from invoicing.adapters.signing.remission_guide_elements import remission_guide_elements
 from invoicing.adapters.signing.withholding_elements import withholding_elements
@@ -76,6 +77,15 @@ XML_PROFILES = {
         "NotaCredito_V1.1.0.xsd",
         "Nota de crédito electrónica",
         partial(invoice_elements, family=DocumentFamily.CREDIT_NOTE),
+    ),
+    DocumentFamily.DEBIT_NOTE: DocumentXmlProfile(
+        "notaDebito",
+        "1.0.0",
+        "infoNotaDebito",
+        "valorTotal",
+        "NotaDebito_V1.0.0.xsd",
+        "Nota de débito electrónica",
+        debit_note_elements,
     ),
     DocumentFamily.REMISSION_GUIDE: DocumentXmlProfile(
         "guiaRemision",

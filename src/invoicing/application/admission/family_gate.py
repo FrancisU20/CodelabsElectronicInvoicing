@@ -1,5 +1,6 @@
 from invoicing.application.admission.admission_error import (
     CREDIT_NOTE_DISABLED,
+    DEBIT_NOTE_DISABLED,
     REMISSION_GUIDE_DISABLED,
     WITHHOLDING_DISABLED,
     AdmissionError,
@@ -7,11 +8,14 @@ from invoicing.application.admission.admission_error import (
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.state.state_item import StateItem
 
+REMISSION_GUIDE_ENABLED = "remissionGuideEnabled"
 CREDIT_NOTE_ENABLED = "creditNoteEnabled"
+DEBIT_NOTE_ENABLED = "debitNoteEnabled"
 WITHHOLDING_ENABLED = "withholdingEnabled"
 FAMILY_GATES: dict[DocumentFamily, tuple[str, str]] = {
     DocumentFamily.CREDIT_NOTE: (CREDIT_NOTE_ENABLED, CREDIT_NOTE_DISABLED),
-    DocumentFamily.REMISSION_GUIDE: ("remissionGuideEnabled", REMISSION_GUIDE_DISABLED),
+    DocumentFamily.DEBIT_NOTE: (DEBIT_NOTE_ENABLED, DEBIT_NOTE_DISABLED),
+    DocumentFamily.REMISSION_GUIDE: (REMISSION_GUIDE_ENABLED, REMISSION_GUIDE_DISABLED),
     DocumentFamily.WITHHOLDING: (WITHHOLDING_ENABLED, WITHHOLDING_DISABLED),
 }
 

@@ -26,5 +26,9 @@ class InvoiceTax:
             case _:
                 raise ValueError("Invalid invoice tax")
 
+    @property
+    def tariff_key(self) -> str:
+        return f"{self.percentage_code}#{self.rate.normalize():f}"
+
     def total(self, base: Decimal) -> Decimal:
         return currency(base * self.rate / 100)

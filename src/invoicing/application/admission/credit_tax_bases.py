@@ -15,7 +15,7 @@ VAT_BASES_RECORDED = "vatBasesRecorded"
 def vat_base_cents(payload: dict[str, JsonValue], family: DocumentFamily) -> dict[str, int]:
     body = InvoiceBody.read(payload, family)
     bases = sorted(
-        (f"{tax.percentage_code}#{tax.rate.normalize():f}", int(line.base * CENTS_PER_UNIT))
+        (tax.tariff_key, int(line.base * CENTS_PER_UNIT))
         for line in body.lines
         for tax in line.taxes
         if tax.code == VAT
