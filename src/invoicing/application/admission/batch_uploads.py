@@ -1,3 +1,4 @@
+import logging
 import re
 from datetime import datetime
 from hashlib import sha256
@@ -11,6 +12,7 @@ from invoicing.domain.hashing.canonical_json import canonical_json_bytes
 from invoicing.ports.objects.upload_url_signer import UploadUrlSigner
 from invoicing.ports.services.clock import Clock
 
+LOGGER = logging.getLogger(__name__)
 NONCE_BYTES = 16
 NONCE_LENGTH = NONCE_BYTES * 2
 UPLOAD_ID = re.compile(r"[0-9a-f]{64}")
@@ -51,5 +53,6 @@ class BatchUploads:
         expires = remaining_url_seconds(checked_at, self._clock.now())
         try:
             return upload_id, self._signer.sign(key, expires)
-        except Exception:
+        except Exception as error:
+            LOGGER.warning("upload_url_unavailable", extra={"error_type": type(error).__name__})
             raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE) from None
