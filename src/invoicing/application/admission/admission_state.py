@@ -179,6 +179,9 @@ class AdmissionState:
         correction = reservation.correction
         revision = correction.revision if correction is not None else INITIAL_REVISION
         document = DocumentProgress(target, identifier, revision)
+        reference_key = batch_reference_key if batch else business_key
+        reference = correction.reservation_key if correction else reference_key(target, external_id)
+        controls = self._activation_controls(reference, reservation, at)
         effects = (
             self._activate_resource(document, key, at, batch=batch)
             if correction is None
@@ -190,9 +193,6 @@ class AdmissionState:
                 updates=credit_invoice_snapshot(corrected_payload or {}),
             )
         )
-        reference_key = batch_reference_key if batch else business_key
-        reference = correction.reservation_key if correction else reference_key(target, external_id)
-        controls = self._activation_controls(reference, reservation, at)
         self._store.transact((*controls, *effects))
         return True
 
