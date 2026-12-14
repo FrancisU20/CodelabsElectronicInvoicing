@@ -69,6 +69,16 @@ XML_PROFILES = {
         "Factura electrónica",
         partial(invoice_elements, family=DocumentFamily.INVOICE),
     ),
+    DocumentFamily.PURCHASE_SETTLEMENT: DocumentXmlProfile(
+        "liquidacionCompra",
+        "1.1.0",
+        "infoLiquidacionCompra",
+        "importeTotal",
+        "LiquidacionCompra_V1.1.0.xsd",
+        "Liquidación de compra electrónica",
+        partial(invoice_elements, family=DocumentFamily.PURCHASE_SETTLEMENT),
+        recipient_name="razonSocialProveedor",
+    ),
     DocumentFamily.CREDIT_NOTE: DocumentXmlProfile(
         "notaCredito",
         "1.1.0",

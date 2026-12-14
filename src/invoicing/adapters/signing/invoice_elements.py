@@ -20,20 +20,27 @@ def invoice_elements(
 ) -> tuple[etree._Element, ...]:
     invoice = InvoiceBody.read(payload, family)
     information = (
-        invoice_info(invoice, key, issuer)
-        if family is DocumentFamily.INVOICE
+        invoice_info(invoice, key, issuer, payload)
+        if family is not DocumentFamily.CREDIT_NOTE
         else credit_note_info(invoice, key, issuer, payload)
     )
     return information, E.detalles(*map(partial(invoice_line, family=family), invoice.lines))
 
 
-def invoice_info(body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer) -> etree._Element:
-    return E.infoFactura(
+def invoice_info(
+    body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer, payload: dict[str, JsonValue]
+) -> etree._Element:
+    settlement = identity.document_type == DocumentFamily.PURCHASE_SETTLEMENT
+    party = "Proveedor" if settlement else "Comprador"
+    address = optional_text(payload.get("direccionProveedor"), 300) if settlement else None
+    return E(
+        "infoLiquidacionCompra" if settlement else "infoFactura",
         E.fechaEmision(identity.issue_date.strftime("%d/%m/%Y")),
         E.obligadoContabilidad("SI" if issuer.accounting_required else "NO"),
-        E.tipoIdentificacionComprador(body.buyer_kind),
-        E.razonSocialComprador(body.buyer_name),
-        E.identificacionComprador(body.buyer_id),
+        E(f"tipoIdentificacion{party}", body.buyer_kind),
+        E(f"razonSocial{party}", body.buyer_name),
+        E(f"identificacion{party}", body.buyer_id),
+        *([E.direccionProveedor(address)] if address else []),
         E.totalSinImpuestos(format(body.subtotal, ".2f")),
         E.totalDescuento(format(body.discount, ".2f")),
         _total_taxes(body),
@@ -88,7 +95,7 @@ def invoice_line(
 ) -> etree._Element:
     primary, auxiliary = (
         ("codigoPrincipal", "codigoAuxiliar")
-        if family is DocumentFamily.INVOICE
+        if family is not DocumentFamily.CREDIT_NOTE
         else ("codigoInterno", "codigoAdicional")
     )
     return E.detalle(

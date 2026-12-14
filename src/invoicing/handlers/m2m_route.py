@@ -14,6 +14,7 @@ CANCELLATIONS = "cancellation-requests"
 INVOICE = "invoices"
 CREDIT_NOTE = "credit-notes"
 DEBIT_NOTE = "debit-notes"
+PURCHASE_SETTLEMENT = "purchase-settlements"
 WAYBILL = "waybills"
 WITHHOLDING = "withholding-certificates"
 CORRECTIONS = "corrections"
@@ -25,7 +26,7 @@ BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/items)?")
 SERIES_PATH = re.compile(r"series/[^/]+/gap-resolutions")
 ISSUER_ROUTES = {
     ("POST", INVOICE): WRITE,
-    ("POST", "purchase-settlements"): WRITE,
+    ("POST", PURCHASE_SETTLEMENT): WRITE,
     ("POST", CREDIT_NOTE): WRITE,
     ("POST", DEBIT_NOTE): WRITE,
     ("POST", WAYBILL): WRITE,

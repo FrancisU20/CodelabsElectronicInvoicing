@@ -30,6 +30,7 @@ from invoicing.handlers.m2m_route import (
     DOWNLOAD,
     FEED,
     INVOICE,
+    PURCHASE_SETTLEMENT,
     REDELIVERIES,
     SERIES,
     WAYBILL,
@@ -138,7 +139,15 @@ class M2mHandler:
             return self._document_actions.handle(self._scope(client_id, target), route, request)
         if route.action == CORRECTIONS:
             return self._invoice.correct(self._scope(client_id, target), route.resource_id, request)
-        if route.action in {INVOICE, CREDIT_NOTE, DEBIT_NOTE, WAYBILL, WITHHOLDING, DOCUMENT}:
+        if route.action in {
+            INVOICE,
+            CREDIT_NOTE,
+            DEBIT_NOTE,
+            PURCHASE_SETTLEMENT,
+            WAYBILL,
+            WITHHOLDING,
+            DOCUMENT,
+        }:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
             return self._feed.handle(self._scope(client_id, target), request)

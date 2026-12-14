@@ -21,6 +21,7 @@ API_ROUTES = {
     "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": SERIES,
     "POST /v1/issuers/{issuerId}/credit-notes": WRITE,
     "POST /v1/issuers/{issuerId}/debit-notes": WRITE,
+    "POST /v1/issuers/{issuerId}/purchase-settlements": WRITE,
     "POST /v1/issuers/{issuerId}/waybills": WRITE,
     "POST /v1/issuers/{issuerId}/withholding-certificates": WRITE,
     "POST /v1/documents/{documentId}/deliveries": WRITE,

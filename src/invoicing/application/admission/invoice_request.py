@@ -7,6 +7,7 @@ from invoicing.application.admission.correction_identity import (
     CORRECTION_OPERATION,
     CorrectionIdentity,
 )
+from invoicing.application.admission.purchase_settlement_policy import validate_settlement
 from invoicing.application.admission.remission_policy import (
     canonicalize_guide,
     validate_transport_dates,
@@ -32,11 +33,13 @@ from invoicing.ports.state.state_key import StateKey
 REMISSION_GUIDE_OPERATION = "REMISSION_GUIDE"
 CREDIT_NOTE_OPERATION = "CREDIT_NOTE"
 DEBIT_NOTE_OPERATION = "DEBIT_NOTE"
+PURCHASE_SETTLEMENT_OPERATION = "PURCHASE_SETTLEMENT"
 WITHHOLDING_OPERATION = "WITHHOLDING"
 OPERATIONS = {
     DocumentFamily.INVOICE: INVOICE_OPERATION,
     DocumentFamily.CREDIT_NOTE: CREDIT_NOTE_OPERATION,
     DocumentFamily.DEBIT_NOTE: DEBIT_NOTE_OPERATION,
+    DocumentFamily.PURCHASE_SETTLEMENT: PURCHASE_SETTLEMENT_OPERATION,
     DocumentFamily.WITHHOLDING: WITHHOLDING_OPERATION,
     DocumentFamily.REMISSION_GUIDE: REMISSION_GUIDE_OPERATION,
 }
@@ -114,7 +117,11 @@ def _validate_payload(
     external_id = payload.get("externalId")
     if not isinstance(external_id, str) or not external_id:
         raise ValueError("External ID is required")
-    if family in (DocumentFamily.INVOICE, DocumentFamily.CREDIT_NOTE):
+    if family in (
+        DocumentFamily.INVOICE,
+        DocumentFamily.PURCHASE_SETTLEMENT,
+        DocumentFamily.CREDIT_NOTE,
+    ):
         InvoiceBody.read(payload, family)
     delivery_recipient(payload)
     if family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE):
@@ -146,4 +153,6 @@ def _canonicalize(
         return canonicalize_guide(payload)
     if family is DocumentFamily.DEBIT_NOTE:
         return canonicalize_debit(payload)
+    if family is DocumentFamily.PURCHASE_SETTLEMENT:
+        validate_settlement(payload)
     return canonicalize_invoice(payload, family)
