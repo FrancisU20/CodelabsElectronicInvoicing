@@ -1,6 +1,11 @@
 import json
 
-from invoicing.application.admission.admission_error import NOT_FOUND, UNAVAILABLE, AdmissionError
+from invoicing.application.admission.admission_error import (
+    INVALID_REQUEST,
+    NOT_FOUND,
+    UNAVAILABLE,
+    AdmissionError,
+)
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.document_actions.action_kind import ActionKind
@@ -18,7 +23,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
-from invoicing.handlers.invoice_handler import IDEMPOTENCY_HEADER, INVALID_REQUEST
+from invoicing.handlers.invoice_handler import IDEMPOTENCY_HEADER
 from invoicing.handlers.m2m_route import CANCELLATIONS, REDELIVERIES, M2mRoute
 
 STATUSES = {

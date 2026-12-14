@@ -9,8 +9,8 @@ from lxml import etree
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
-from invoicing.application.admission.credit_note_reference import CREDIT_NOTE_ENABLED
 from invoicing.application.admission.credit_tax_bases import INVOICE_VAT_BASE, RESERVED_VAT_BASE
+from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_worker import DeliveryWorker

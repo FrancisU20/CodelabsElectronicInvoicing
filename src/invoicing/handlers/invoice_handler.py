@@ -9,6 +9,7 @@ from invoicing.application.admission.admission_error import (
     DOCUMENT_NOT_CORRECTABLE,
     DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
+    INVALID_REQUEST,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
@@ -24,7 +25,6 @@ from invoicing.application.admission.admission_error import (
     WITHHOLDING_SUPPORT_NOT_SUPPORTED,
     AdmissionError,
 )
-from invoicing.application.admission.admission_error import INVALID_REQUEST as INVALID_REQUEST
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
