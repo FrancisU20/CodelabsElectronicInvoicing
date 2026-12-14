@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 
+from invoicing.application.series.grant_reason import GrantReason
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
@@ -21,6 +22,8 @@ class SeriesCounter:
     document_id: str | None
     open_gap: int | None
     gap_document: str | None
+    grant_reason: GrantReason | None
+    granted_revision: int | None
 
     @property
     def status(self) -> SeriesTurnState:
@@ -40,6 +43,9 @@ class SeriesCounter:
         in_flight = fields.get("inFlightSeq")
         attempt = fields.get("inFlightAttemptId")
         document = fields.get("inFlightDocumentId")
+        kind = fields.get("inFlightKind")
+        revision = fields.get("inFlightRevision")
+        reason = GrantReason(kind) if isinstance(kind, str) else None
         gap = fields.get("openGap")
         gap_document = fields.get("gapDocumentId")
         if not (
@@ -54,9 +60,23 @@ class SeriesCounter:
             and (gap_document is None or isinstance(gap_document, str))
             and ((in_flight is None) == (attempt is None) == (document is None))
             and ((gap is None) == (gap_document is None))
-            and (in_flight is None or in_flight == next_number)
+            and (kind is None or reason is not None)
+            and (
+                (
+                    reason is None
+                    and revision is None
+                    and (in_flight is None or in_flight == next_number)
+                )
+                or (
+                    reason is not None
+                    and type(revision) is int
+                    and revision > 0
+                    and in_flight is not None
+                    and in_flight < next_number
+                )
+            )
             and (gap is None or gap == next_number)
-            and not (in_flight is not None and gap is not None)
+            and not (reason is None and in_flight is not None and gap is not None)
         ):
             raise ValueError("Invalid series counter")
         return cls(
@@ -70,6 +90,8 @@ class SeriesCounter:
             document,
             gap,
             gap_document,
+            reason,
+            revision if type(revision) is int else None,
         )
 
     def idle_condition(self) -> StateCondition:
@@ -94,11 +116,18 @@ class SeriesCounter:
         )
 
     def held_condition(self) -> StateCondition:
+        grant = (
+            {"inFlightKind": self.grant_reason, "inFlightRevision": self.granted_revision}
+            if self.grant_reason is not None
+            else {}
+        )
         return StateCondition(
             equal={
+                **grant,
                 "inFlightSeq": self.in_flight,
                 "inFlightAttemptId": self.attempt_id,
                 "turnVersion": self.version,
                 "frozen": False,
-            }
+            },
+            absent=frozenset() if grant else frozenset({"inFlightKind", "inFlightRevision"}),
         )

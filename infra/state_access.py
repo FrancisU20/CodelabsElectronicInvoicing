@@ -72,6 +72,7 @@ WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
     "outbox-publisher": {GET: (DOCUMENT,), UPDATE: (DOCUMENT,)},
     "signer": {GET: (DOCUMENT, ISSUER)},
     "initialize-series": {GET: (SERIES,), PUT: (SERIES,)},
+    "close-rejected-case": {GET: (DOCUMENT,), PUT: (DOCUMENT,), UPDATE: (DOCUMENT,)},
     "delivery-worker": {
         GET: (
             DOCUMENT,

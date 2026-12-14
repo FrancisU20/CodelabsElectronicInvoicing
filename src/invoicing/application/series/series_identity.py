@@ -44,6 +44,9 @@ class SeriesIdentity:
     def number(self, sequential: int) -> StateKey:
         return StateKey(self.partition, f"NUMBER#{sequential:09d}")
 
+    def grant(self, sequential: int, revision: int) -> StateKey:
+        return StateKey(self.partition, f"GRANT#{sequential:09d}#rev-{revision}")
+
     def claim(self, sequential: int) -> str:
         suffix = self.partition.removeprefix("SERIES#").replace("#", "/")
         return f"claim/{suffix}/{sequential:09d}"

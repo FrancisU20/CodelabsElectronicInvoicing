@@ -28,6 +28,7 @@ from invoicing.application.admission.credit_note_reference import (
 )
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.prepare_correction import prepare_correction
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
@@ -110,21 +111,13 @@ class AdmissionService:
         limit = None
         anchor = self._journal.anchor(request.scope.target, request.admission_key)
         if anchor is None:
-            existing = self._state.reservation(request.scope.target, request.external_id)
+            existing = self._state.reservation_for(request.reservation_key)
             if existing is not None:
                 anchor = self._journal.anchor(request.scope.target, request.admission_key)
                 if anchor is None:
                     return self._business_replay(request, existing)
         if anchor is None:
-            if request.family is DocumentFamily.CREDIT_NOTE:
-                request, limit = prepare_credit_note(self._store, request)
-            if self._validate_size is not None:
-                self._validate_size(request)
-            if before_anchor is not None:
-                before_anchor(request)
-            identifier = encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
-            anchor = self._journal.create_anchor(request, identifier)
-            self._faults.hit(AFTER_ANCHOR)
+            anchor, limit = self._create_anchor(request, before_anchor)
         if request.digest != anchor.digest:
             raise AdmissionError(KEY_REUSED)
         decision = self._journal.decision(request.scope.target, request.admission_key)
@@ -132,10 +125,31 @@ class AdmissionService:
             return self._resolve(request, anchor, decision, replay=True)
         return self._reserve_and_commit(request, anchor, limit)
 
+    def _create_anchor(
+        self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
+    ) -> tuple[AdmissionAnchor, CreditNoteLimit | None]:
+        limit = None
+        if request.correction is not None:
+            request = prepare_correction(self._store, self._journal, request)
+        elif request.family is DocumentFamily.CREDIT_NOTE:
+            request, limit = prepare_credit_note(self._store, request)
+        if self._validate_size is not None:
+            self._validate_size(request)
+        if before_anchor is not None:
+            before_anchor(request)
+        identifier = (
+            request.correction.document_id
+            if request.correction is not None
+            else encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
+        )
+        anchor = self._journal.create_anchor(request, identifier)
+        self._faults.hit(AFTER_ANCHOR)
+        return anchor, limit
+
     def _reserve_and_commit(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
     ) -> AdmissionOutcome:
-        reservation = self._state.reservation(request.scope.target, request.external_id)
+        reservation = self._state.reservation_for(request.reservation_key)
         if reservation is None:
             reservation = self._reserve(request, anchor, limit)
         if reservation is None:
@@ -148,7 +162,7 @@ class AdmissionService:
         existing = self._journal.decision(request.scope.target, request.admission_key)
         if existing is not None:
             return self._resolve(request, anchor, existing, replay=True)
-        latest = self._state.reservation(request.scope.target, request.external_id)
+        latest = self._state.reservation_for(request.reservation_key)
         if latest is None or latest != reservation or latest.state != ReservationState.RESERVED:
             concurrent = self._journal.decision(request.scope.target, request.admission_key)
             if concurrent is None:
@@ -165,12 +179,12 @@ class AdmissionService:
     def _reserve(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
     ) -> BusinessReservation | None:
-        credit = request.family is DocumentFamily.CREDIT_NOTE
+        credit = request.family is DocumentFamily.CREDIT_NOTE and request.correction is None
         if credit and limit is None:
             limit = credit_note_limit(self._store, request)
         with suppress(PreconditionFailed):
             self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
-        reservation = self._state.reservation(request.scope.target, request.external_id)
+        reservation = self._state.reservation_for(request.reservation_key)
         if reservation is None and credit:
             credit_note_limit(self._store, request).require_capacity()
         return reservation
@@ -191,16 +205,29 @@ class AdmissionService:
         replay: bool,
     ) -> AdmissionOutcome:
         if decision.outcome == DecisionOutcome.SUPERSEDED:
+            if request.correction is not None:
+                winner = self._state.reservation_for(request.reservation_key)
+                if winner is None or winner.document_id != decision.document_id:
+                    raise AdmissionError(IN_PROGRESS)
+                return self._business_replay(request, winner)
             return self._resolve_superseded(request, decision.document_id)
         if decision.outcome == DecisionOutcome.ABANDONED:
             raise AdmissionError(ABANDONED)
         if decision.document_id != anchor.document_id or decision.digest != anchor.digest:
             raise AdmissionError(UNAVAILABLE)
         identity = BusinessReservation(
-            request.admission_key, anchor.document_id, anchor.digest, ReservationState.RESERVED
+            request.admission_key,
+            anchor.document_id,
+            anchor.digest,
+            ReservationState.RESERVED,
+            request.correction,
         )
-        self._activator.apply(request.scope.target, request.external_id, identity, decision)
-        return self._accepted(anchor.document_id, replay=replay)
+        self._activator.apply(request.scope.target, request.business_reference, identity, decision)
+        return self._accepted(
+            anchor.document_id,
+            replay=replay,
+            revision=identity.correction.revision if identity.correction else None,
+        )
 
     def _resolve_superseded(
         self, request: InvoiceRequest, winner_id: str | None
@@ -222,7 +249,7 @@ class AdmissionService:
             decision = self._journal.decision(request.scope.target, owner)
             if decision is not None and decision.outcome == DecisionOutcome.ABANDONED:
                 raise AdmissionError(ABANDONED)
-        current = self._state.reservation(request.scope.target, request.external_id)
+        current = self._state.reservation_for(request.reservation_key)
         if current is None:
             raise AdmissionError(IN_PROGRESS)
         same_owner = current.owner == owner
@@ -238,11 +265,17 @@ class AdmissionService:
             raise AdmissionError(BUSINESS_CONFLICT)
         if reservation.state == ReservationState.RESERVED:
             raise AdmissionError(IN_PROGRESS)
-        return self._accepted(reservation.document_id, replay=True)
+        return self._accepted(
+            reservation.document_id,
+            replay=True,
+            revision=reservation.correction.revision if reservation.correction else None,
+        )
 
-    def _accepted(self, document_id: str, *, replay: bool = False) -> AdmissionOutcome:
+    def _accepted(
+        self, document_id: str, *, replay: bool = False, revision: int | None = None
+    ) -> AdmissionOutcome:
         header = self._state.header(document_id)
         status = header.attributes.get("fiscalStatus") if header is not None else None
         if not isinstance(status, str) or status == FiscalStatus.ADMISSION_PENDING:
-            return AdmissionOutcome(document_id, FiscalStatus.ACCEPTED, replay)
-        return AdmissionOutcome(document_id, FiscalStatus(status), replay)
+            return AdmissionOutcome(document_id, FiscalStatus.ACCEPTED, replay, revision)
+        return AdmissionOutcome(document_id, FiscalStatus(status), replay, revision)

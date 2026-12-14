@@ -90,6 +90,9 @@ class Stage2Stack(Stack):
         )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
+            self, "CloseRejectedCaseName", value=functions["close-rejected-case"].function_name
+        )
+        CfnOutput(
             self, "AdmissionActivatorName", value=functions["admission-activator"].function_name
         )
         CfnOutput(self, "SignerName", value=functions["signer"].function_name)

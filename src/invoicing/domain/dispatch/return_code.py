@@ -1,5 +1,6 @@
 from enum import StrEnum
 
+from invoicing.domain.dispatch.correction_class import CorrectionClass
 from invoicing.domain.dispatch.return_classification import ReturnClassification
 
 
@@ -30,3 +31,17 @@ class ReturnCode(StrEnum):
         }:
             return ReturnClassification.RECONCILE
         return ReturnClassification.RETURNED
+
+    @property
+    def correction_class(self) -> CorrectionClass:
+        if self.classification is ReturnClassification.RECONCILE:
+            return CorrectionClass.RECONCILE
+        match self:
+            case self.MISSING_WEB_SERVICE_ARGUMENTS:
+                return CorrectionClass.PLATFORM_DEFECT
+            case self.UNKNOWN_DOCUMENT_TYPE:
+                return CorrectionClass.ESCALATE
+            case self.LATE_ISSUE_DATE:
+                return CorrectionClass.NOT_CORRECTABLE
+            case _:
+                return CorrectionClass.CORRECTABLE

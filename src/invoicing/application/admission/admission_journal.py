@@ -63,11 +63,13 @@ class AdmissionJournal:
     def create_anchor(
         self, request: InvoiceRequest | ActionRequest, identifier: str
     ) -> AdmissionAnchor:
+        correction = request.correction if isinstance(request, InvoiceRequest) else None
         generation = request.scope.activation_generation
         record: JsonValue = {
             "id": identifier,
             "operation": request.operation,
-            "businessKey": request.external_id,
+            "businessKey": request.business_reference,
+            **({"baseRevision": correction.base_revision} if correction is not None else {}),
             "hash": request.digest,
             "payload": request.payload,
             "fiscalEnvironment": request.scope.environment,

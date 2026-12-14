@@ -20,6 +20,7 @@ WORKERS = (
     WorkerSpec("api", "api.handler", 28),
     WorkerSpec("signer", "signer.handler", 25),
     WorkerSpec("initialize-series", "initialize_series.handler", 20),
+    WorkerSpec("close-rejected-case", "close_rejected_case.handler", 20),
     WorkerSpec("outbox-publisher", "outbox.handler", 30),
     WorkerSpec(
         "issue-interactive",

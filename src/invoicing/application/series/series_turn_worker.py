@@ -57,7 +57,9 @@ class SeriesTurnWorker:
                 intent.revision,
             )
         )
-        if document is not None and document.status == FiscalStatus.NUMBER_CLAIMED:
+        if document is not None and (
+            document.status == FiscalStatus.NUMBER_CLAIMED or document.granted_signing
+        ):
             return self._signing.prepare(document)
         if document is not None and document.status in {
             FiscalStatus.SIGNED,

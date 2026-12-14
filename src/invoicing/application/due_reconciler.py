@@ -3,6 +3,7 @@ from logging import getLogger
 
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
 from invoicing.application.admission.admission_records import admission_key_from_state
+from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
@@ -26,6 +27,7 @@ class DueReconciler:
         *,
         suppressions: Callable[[StateKey], bool] | None = None,
         document_actions: ActionAdmission | None = None,
+        rejections: RejectionMonitor | None = None,
     ) -> None:
         self._store = store
         self._admissions = admissions
@@ -33,6 +35,7 @@ class DueReconciler:
         self._clock = clock
         self._suppressions = suppressions
         self._document_actions = document_actions
+        self._rejections = rejections
 
     def reconcile_shard(
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
@@ -52,5 +55,7 @@ class DueReconciler:
             return self._outbox.reconcile(key, environment)
         if key.partition_key.startswith("SUPPRESSION#") and self._suppressions is not None:
             return self._suppressions(key)
+        if key.sort_key.startswith(CORRECTION_DEADLINE) and self._rejections is not None:
+            return self._rejections.reconcile(key, environment)
         LOGGER.warning("unknown_due_record")
         return False

@@ -4,7 +4,9 @@ from functools import partial
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
+    CORRECTION_NOT_ENABLED,
     CREDIT_NOTE_DISABLED,
+    DOCUMENT_NOT_CORRECTABLE,
     DOCUMENT_TOO_LARGE,
     IN_PROGRESS,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
@@ -15,6 +17,7 @@ from invoicing.application.admission.admission_error import (
     MODIFIED_DOCUMENT_VALUE_EXCEEDED,
     NOT_CONFIRMED,
     NOT_FOUND,
+    REVISION_CONFLICT,
     UNAVAILABLE,
     AdmissionError,
 )
@@ -22,12 +25,13 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.prepare_correction import correction_request
 from invoicing.application.document_actions.cancellation_state import (
     MODIFIED_DOCUMENT_CANCELLATION_PENDING,
 )
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
-from invoicing.domain.hashing.canonical_json import PayloadValue
+from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
@@ -44,6 +48,9 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
     CREDIT_NOTE_DISABLED: (403, {}),
+    CORRECTION_NOT_ENABLED: (422, {}),
+    DOCUMENT_NOT_CORRECTABLE: (422, {}),
+    REVISION_CONFLICT: (409, {}),
     MODIFIED_DOCUMENT_NOT_FOUND: (404, {}),
     MODIFIED_DOCUMENT_NOT_AUTHORIZED: (422, {}),
     MODIFIED_DOCUMENT_BUYER_MISMATCH: (422, {}),
@@ -110,10 +117,27 @@ class InvoiceHandler:
             return _error(error)
         except SigningError as error:
             return json_response(422, {"code": error.code})
-        headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
-        if outcome.replay:
-            headers["Idempotent-Replay"] = "true"
-        return json_response(202, _document(outcome), headers)
+        return _accepted(outcome)
+
+    def correct(self, scope: AdmissionScope, identifier: str, request: HttpRequest) -> HttpResponse:
+        keys = [
+            value
+            for name, value in request.headers.items()
+            if name.casefold() == IDEMPOTENCY_HEADER.casefold()
+        ]
+        if len(keys) != 1:
+            return json_response(400, {"code": INVALID_REQUEST})
+        try:
+            payload: PayloadValue = json.loads(request.body, object_pairs_hook=json_object)
+            admission = correction_request(scope, identifier, keys[0], payload)
+            outcome = self._service.admit(admission)
+        except (ValueError, RecursionError):
+            return json_response(400, {"code": INVALID_REQUEST})
+        except AdmissionError as error:
+            return _error(error)
+        except SigningError as error:
+            return json_response(422, {"code": error.code})
+        return _accepted(outcome)
 
     def _verify_mapping(self, body: str, idempotency_key: str, original: InvoiceRequest) -> None:
         if self._prepare_invoice is None:
@@ -137,8 +161,21 @@ class InvoiceHandler:
         return json_response(200, _document(outcome))
 
 
-def _document(outcome: AdmissionOutcome) -> dict[str, str]:
-    return {"id": outcome.document_id, "fiscalStatus": outcome.fiscal_status}
+def _accepted(outcome: AdmissionOutcome) -> HttpResponse:
+    headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
+    if outcome.replay:
+        headers["Idempotent-Replay"] = "true"
+    return json_response(202, _document(outcome), headers)
+
+
+def _document(outcome: AdmissionOutcome) -> dict[str, JsonValue]:
+    document: dict[str, JsonValue] = {
+        "id": outcome.document_id,
+        "fiscalStatus": outcome.fiscal_status,
+    }
+    if outcome.revision is not None:
+        document["revision"] = outcome.revision
+    return document
 
 
 def _error(error: AdmissionError) -> HttpResponse:

@@ -60,12 +60,21 @@ Ante una transición ausente de las tablas se emite la métrica `InvalidTransiti
 | `RECONCILING` | `SUBMITTING` solo por R1 o R3, `SRI_RECEIVED`, `RETURNED`, `AUTH_PENDING`, `AUTHORIZED`, `NOT_AUTHORIZED`. |
 | `SRI_RECEIVED` | `AUTH_PENDING`, `AUTHORIZED`, `NOT_AUTHORIZED`, `RECONCILING`. |
 | `AUTH_PENDING` | `AUTHORIZED`, `NOT_AUTHORIZED`, `RECONCILING`. |
-| `RETURNED`, `NOT_AUTHORIZED` | `SIGNED` en la revisión n+1, únicamente mediante la operación de corrección con causal corregible. Son terminales mientras no exista esa corrección. |
+| `RETURNED`, `NOT_AUTHORIZED` | `SIGNED` en la revisión n+1, únicamente mediante la operación de corrección con causal corregible. La corrección admite y activa la revisión mediante §4.1. Solo el dueño del turno concedido por un permiso vigente puede firmarla. Son terminales mientras no exista esa corrección. |
 | `AUTHORIZED`, `CONFLICT`, `ABANDONED` | Terminales. |
 
 ### Turno de serie
 
 El estado se deriva de los campos de `COUNTER`. `IDLE` puede pasar a `GAP_OPEN` al detectar el hueco o a `HELD` al tomar el turno. `GAP_OPEN` pasa a `HELD` si llega el número faltante y obtiene turno, o a `IDLE` por `SKIP_AND_CONTINUE`. `HELD` pasa a `IDLE` al registrar un resultado de recepción habilitante del intento vigente. `WAIT` conserva `GAP_OPEN` y reinicia la ventana en el documento. La resolución de salto pasa de `PREPARING` a `RECORDED` al confirmar el avance y la nueva intención. La preparación reserva el hash del ID antes del claim inmutable.
+
+### Permiso de turno
+
+| Origen | Destino | Condición |
+|---|---|---|
+| `PENDING` | `HELD` | Versión vigente del contador, turno libre, `HEADER` en la revisión del permiso y claim inmutable del mismo documento. |
+| `HELD` | `DONE` | Resultado habilitante del intento vigente y aplicación del cerco por revisión, versión e intento. El cursor y la última fecha se conservan. |
+
+R1 conserva el permiso en `HELD` y renueva el intento. La incertidumbre conserva el turno conforme a §7.2. El permiso comparte `COUNTER` y la exclusión mutua con el turno ordinario.
 
 ### Estado de entrega por intento
 

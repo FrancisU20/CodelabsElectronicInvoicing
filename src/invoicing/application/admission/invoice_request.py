@@ -1,7 +1,12 @@
 import re
 from dataclasses import dataclass
 
+from invoicing.application.admission.admission_records import business_key
 from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.correction_identity import (
+    CORRECTION_OPERATION,
+    CorrectionIdentity,
+)
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.document_family import DocumentFamily
@@ -12,6 +17,7 @@ from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.invoice.invoice_payload import canonicalize_invoice
+from invoicing.ports.state.state_key import StateKey
 
 CREDIT_NOTE_OPERATION = "CREDIT_NOTE"
 MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
@@ -29,6 +35,7 @@ class InvoiceRequest:
     digest: str
     payload: dict[str, JsonValue]
     number: InvoiceNumber
+    correction: CorrectionIdentity | None = None
 
     @property
     def family(self) -> DocumentFamily:
@@ -36,7 +43,17 @@ class InvoiceRequest:
 
     @property
     def operation(self) -> str:
-        return _operation(self.family)
+        return CORRECTION_OPERATION if self.correction is not None else _operation(self.family)
+
+    @property
+    def business_reference(self) -> str:
+        return self.external_id if self.correction is None else self.correction.reference
+
+    @property
+    def reservation_key(self) -> StateKey:
+        if self.correction is not None:
+            return self.correction.reservation_key
+        return business_key(self.scope.target, self.external_id)
 
     @classmethod
     def from_payload(

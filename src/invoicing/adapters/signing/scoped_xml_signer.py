@@ -14,8 +14,8 @@ from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
 from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
-from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.application.signing.signing_error import SigningError
@@ -78,18 +78,19 @@ class ScopedXmlSigner:
         return content
 
     def _check_document(self, request: SigningRequest) -> etree._Element:
-        header = self._state.get_strong(document_header_key(request.document_id))
+        target = AdmissionTarget(request.issuer_id, request.environment)
+        progress = DocumentProgress(target, request.document_id, request.revision)
+        header = progress.current_header(self._state)
         if header is None:
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         fields = header.attributes
-        if (
-            fields.get("issuerId") != request.issuer_id
-            or fields.get("fiscalEnvironment") != request.environment
-            or fields.get("revision") != request.revision
-            or fields.get("fiscalStatus") != FiscalStatus.NUMBER_CLAIMED
-        ):
+        status = fields.get("fiscalStatus")
+        can_sign_correction = (
+            status in {FiscalStatus.RETURNED, FiscalStatus.NOT_AUTHORIZED}
+            and fields.get("grantedSigningRevision") == request.revision
+        )
+        if status != FiscalStatus.NUMBER_CLAIMED and not can_sign_correction:
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
-        target = AdmissionTarget(request.issuer_id, request.environment)
         if not generation_can_process(self._state, target, header):
             self._observer.increment(STALE_GENERATION_WORK)
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)

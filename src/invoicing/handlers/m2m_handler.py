@@ -22,6 +22,7 @@ from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
     CANCELLATIONS,
+    CORRECTIONS,
     CREDIT_NOTE,
     DELIVERY_CAPACITY,
     DOCUMENT,
@@ -132,6 +133,8 @@ class M2mHandler:
             return self._delivery_capacity(target)
         if route.action in {CANCELLATIONS, REDELIVERIES} and self._document_actions is not None:
             return self._document_actions.handle(self._scope(client_id, target), route, request)
+        if route.action == CORRECTIONS:
+            return self._invoice.correct(self._scope(client_id, target), route.resource_id, request)
         if route.action in {INVOICE, CREDIT_NOTE, DOCUMENT}:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
