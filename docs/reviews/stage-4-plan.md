@@ -197,3 +197,14 @@ Ninguna que cambie el diseño. Las respuestas 2 y 5 aclaran §4.1 paso 4 y §6.1
 
 - **#84:** se puede fusionar cuando Codex aplique el hallazgo 6 en T4.16 y registre esta segunda revisión en el PR, con Quality en verde.
 - **Implementación:** después del merge, la etapa 4 empieza por T4.1.
+
+## Verificación del hallazgo 6 (`9f557fc`)
+
+**Dictamen final:** Aprobado.
+
+- T4.16 enlaza la respuesta 6 corregida.
+- La tabla de 13N + 2, 14N + 2 y 15N + 2 está fuera de la tabla de tareas, en su propia subsección, con +1 por manifiesto y las partidas separadas.
+- La prueba cuenta los PUT de origen por configuración y comprueba que el pin se reutiliza.
+- La copia de la segunda revisión (`0cf8f37`) coincide byte a byte con la del checkout principal.
+- Quality está en SUCCESS.
+- Esta sección se registra en el primer commit de T4.1.
