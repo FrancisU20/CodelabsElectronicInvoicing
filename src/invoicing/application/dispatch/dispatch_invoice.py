@@ -65,7 +65,6 @@ class DispatchInvoice:
         self._faults = faults
 
     def prepare(self, document: SeriesDocument, lane: DispatchLane) -> OutboxEffect:
-        now = self._clock.now()
         context = self._state.context(document, lane)
         if context is None:
             return self._retry(DispatchDeferralReason.CONTEXT)
@@ -88,7 +87,7 @@ class DispatchInvoice:
                 self._completion.prepare(context, result, confirmed.lease),
                 DispatchDeferralReason.NOT_BEFORE,
             )
-        now_ms = epoch_ms(now)
+        now_ms = epoch_ms(self._clock.now())
         if state.phase == AttemptPhase.SENDING:
             return self._recover_sending(context, state, now_ms)
         if state.not_before > now_ms:

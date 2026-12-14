@@ -10,6 +10,7 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -29,7 +30,9 @@ def runtime() -> Runtime:
     return Mock(spec=Runtime, store=store, environment=ENVIRONMENT, observer=observer)
 
 
-def _save_intent(store: MemoryStateStore, version: int) -> None:
+def _save_intent(
+    store: MemoryStateStore, version: int, state: IntentStatus = IntentStatus.PUBLISHED
+) -> None:
     store.transact(
         (
             StatePut(
@@ -40,7 +43,7 @@ def _save_intent(store: MemoryStateStore, version: int) -> None:
                         "resourceId": "document",
                         "intentId": "intent",
                         "fiscalEnvironment": ENVIRONMENT,
-                        "state": "PUBLISHED",
+                        "state": state,
                         "revision": 1,
                         "version": version,
                     },
@@ -104,3 +107,38 @@ def test_consume_reports_exception_as_a_batch_failure(runtime: Runtime) -> None:
     }
     assert isinstance(runtime.observer, RecordingTransitionObserver)
     assert runtime.observer.metrics == ["IntentConsumerFailure"]
+
+
+@pytest.mark.arch("§7.1 §8 §11")
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "pending"])
+def test_consume_reprocesses_a_message_delivered_before_publication_was_confirmed(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch, confirmed: bool
+) -> None:
+    assert isinstance(runtime.store, MemoryStateStore)
+    store = runtime.store
+    _save_intent(store, 1, IntentStatus.CLAIMED)
+    logger = Mock()
+    monkeypatch.setattr("invoicing.composition.intent_batch.LOGGER", logger)
+
+    def receive(intent: OutboxIntent) -> OutboxEffectOutcome:
+        if intent.state == IntentStatus.CLAIMED:
+            if confirmed:
+                _save_intent(store, 2)
+            return OutboxEffectOutcome.PUBLICATION_PENDING
+        assert intent.state == IntentStatus.PUBLISHED and intent.version == 2
+        return OutboxEffectOutcome.APPLIED
+
+    process = Mock(side_effect=receive)
+    response = consume(runtime, _batch(), process)
+
+    expected_failure = [] if confirmed else [{"itemIdentifier": "message"}]
+    assert response == {"batchItemFailures": expected_failure}
+    assert process.call_count == (2 if confirmed else 1)
+    logger.info.assert_called_once()
+    assert logger.info.call_args.args == ("intent_processed",)
+    expected_outcome = (
+        OutboxEffectOutcome.APPLIED if confirmed else OutboxEffectOutcome.PUBLICATION_PENDING
+    )
+    assert logger.info.call_args.kwargs["extra"]["result"] == expected_outcome
+    assert isinstance(runtime.observer, RecordingTransitionObserver)
+    assert runtime.observer.metrics == ["IntentPublicationPending"]

@@ -8,6 +8,7 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.state.state_key import StateKey
 
 LOGGER = Logger(service="invoicing")
@@ -82,9 +83,40 @@ def _apply(
     if intent is None or intent.message.issuer_id != issuer:
         return OutboxEffectOutcome.IGNORED, True
     fields["operation"] = intent.operation
-    outcome = process(intent)
+    outcome = _process(runtime, intent, process)
+    if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
+        confirmed = _confirmed_publication(runtime, key, intent)
+        if confirmed is None:
+            return outcome, False
+        intent = confirmed
+        outcome = _process(runtime, intent, process)
+    if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
+        return outcome, False
     if outcome != OutboxEffectOutcome.RETRY:
         return outcome, True
     latest = runtime.store.get_strong(key)
     saved = OutboxIntent.read(latest, runtime.environment) if latest is not None else None
     return outcome, saved is not None and saved.version != intent.version
+
+
+def _confirmed_publication(
+    runtime: Runtime, key: StateKey, intent: OutboxIntent
+) -> OutboxIntent | None:
+    row = runtime.store.get_strong(key)
+    confirmed = OutboxIntent.read(row, runtime.environment) if row is not None else None
+    if (
+        confirmed is not None
+        and confirmed.state == IntentStatus.PUBLISHED
+        and confirmed.message.issuer_id == intent.message.issuer_id
+    ):
+        return confirmed
+    return None
+
+
+def _process(
+    runtime: Runtime, intent: OutboxIntent, process: Callable[[OutboxIntent], OutboxEffectOutcome]
+) -> OutboxEffectOutcome:
+    outcome = process(intent)
+    if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
+        runtime.observer.increment("IntentPublicationPending")
+    return outcome

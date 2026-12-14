@@ -164,6 +164,26 @@ def test_signed_document_enqueues_dispatch_in_the_signing_transaction(rig: Signi
     )
 
 
+@pytest.mark.arch("§7.3 §8")
+def test_signed_document_is_sent_in_the_same_pass_that_registers_the_attempt(
+    rig: SigningTestRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    receiver = _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    document, dispatch = _signed(rig)
+    rig.series.clock.advance_on_read = timedelta(milliseconds=1)
+    caplog.clear()
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    receiver.receive.assert_called_once()
+    assert rig.series.attributes(dispatch)["publishCount"] == 1
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SRI_RECEIVED
+    )
+    assert all("dispatch_deferred" not in record.getMessage() for record in caplog.records)
+
+
 @pytest.mark.arch("§7.2")
 def test_received_result_releases_the_turn_and_wakes_the_next_number_atomically(
     rig: SigningTestRig,
