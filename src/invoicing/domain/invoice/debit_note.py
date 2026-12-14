@@ -11,7 +11,7 @@ from invoicing.domain.invoice.invoice_payload import (
     payload_entries,
 )
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
-from invoicing.domain.invoice.invoice_tax import InvoiceTax
+from invoicing.domain.invoice.invoice_tax import VAT, InvoiceTax
 from invoicing.domain.payload_rows import rows
 
 
@@ -60,7 +60,7 @@ def validate_debit(payload: dict[str, JsonValue]) -> None:
 def _tax(entry: dict[str, JsonValue]) -> Decimal:
     tax = InvoiceTax.read(entry)
     value = amount(entry["valor"])
-    if tax.code != "2" or tax.total(amount(entry["baseImponible"])) != value:
+    if tax.code != VAT or tax.total(amount(entry["baseImponible"])) != value:
         raise ValueError("Invalid debit VAT")
     return value
 

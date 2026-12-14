@@ -8,6 +8,7 @@ from invoicing.application.admission.admission_error import (
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
+    MODIFIED_DOCUMENT_NOT_DEBITABLE,
     MODIFIED_DOCUMENT_NOT_FOUND,
     MODIFIED_DOCUMENT_TAX_RATE_MISMATCH,
     MODIFIED_DOCUMENT_VALUE_EXCEEDED,
@@ -189,7 +190,7 @@ def _debit_reservation(request: InvoiceRequest, source: StateItem, issued: date)
     if request.number.issue_date < issued:
         raise AdmissionError(INVALID_REQUEST)
     if BUYER_NAME_HASH not in source.attributes or RESERVED_DEBIT_CENTS not in source.attributes:
-        raise AdmissionError(UNAVAILABLE)
+        raise AdmissionError(MODIFIED_DOCUMENT_NOT_DEBITABLE)
     if buyer_hash(request.payload) != source.attributes[BUYER_NAME_HASH]:
         raise AdmissionError(MODIFIED_DOCUMENT_BUYER_MISMATCH)
     rates = map(InvoiceTax.read, rows(request.payload["impuestos"]))

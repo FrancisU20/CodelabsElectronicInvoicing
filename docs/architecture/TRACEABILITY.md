@@ -157,3 +157,5 @@
 | §4.1, §6 | Reserva y cierre | `test_debit_rejects_cancellation_pending`, `test_debit_blocks_cancellation_until_closed`, `test_debit_reserved_during_cancellation_prevents_commit` |
 | §2, §7.2, §7.3 P-05 | Firma, serie y corrección | `test_debit_signs_schema_and_series`, `test_debit_correction_keeps_key_and_checks_gate`, `test_guide_bytes_stay_unchanged` |
 | §10 | Impresión y correo | `test_debit_ride_lists_reasons`, `test_debit_delivery_shows_total` |
+| §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
+| §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |

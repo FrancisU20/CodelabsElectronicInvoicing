@@ -7,6 +7,8 @@ from decimal import Decimal
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.invoice.invoice_amount import amount, currency
 
+VAT = "2"
+
 
 @dataclass(frozen=True, slots=True)
 class InvoiceTax:
@@ -21,7 +23,7 @@ class InvoiceTax:
                 "codigo": str(code),
                 "codigoPorcentaje": str(percentage),
                 "tarifa": str(rate),
-            } if code in {"2", "3", "5"} and re.fullmatch(r"[0-9]{1,4}", percentage):
+            } if code in {VAT, "3", "5"} and re.fullmatch(r"[0-9]{1,4}", percentage):
                 return cls(code, percentage, amount(rate, 4))
             case _:
                 raise ValueError("Invalid invoice tax")

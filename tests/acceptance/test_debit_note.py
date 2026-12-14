@@ -15,6 +15,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.close_rejected_case import CloseRejectedCase
 from invoicing.application.admission.family_gate import DEBIT_NOTE_ENABLED
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.document_actions.cancellation_state import CancellationState
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.access_key import AccessKey
@@ -40,6 +41,7 @@ from tests.acceptance.test_credit_note import (
     _delivery_source,
     _delivery_worker,
     _intent_for,
+    _process_fiscal,
     _source,
 )
 from tests.acceptance.test_delivery_guards import GuardRig
@@ -283,25 +285,22 @@ def test_debit_delivery_shows_total(rig: SigningTestRig, delivery: GuardRig, deb
 
 
 @pytest.mark.arch("§4.1 §7.2 §9 P-05")
-@pytest.mark.parametrize("enabled", [True, False], ids=["corrected", "disabled"])
+@pytest.mark.parametrize("variant", ["corrected", "disabled", "amount", "invoice"])
 def test_debit_correction_keeps_key_and_checks_gate(
-    rig: SigningTestRig, invoice: str, debit_id: str, enabled: bool
+    rig: SigningTestRig, invoice: str, debit_id: str, variant: str
 ) -> None:
     key = rig.access_key(debit_id)
     _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, debit_id)
+    enabled = variant != "disabled"
     rig.patch_profile(StateChanges(assign={"correctionEnabled": True, DEBIT_NOTE_ENABLED: enabled}))
     before = rig.series.objects.list_prefix("admissions/", limit=20).objects
-    corrected = _submit_correction(
-        rig,
-        debit_id,
-        "debit-fix",
-        {**NOTE, "modifiedDocumentId": invoice, "motivos": [{"razon": "AJUSTE", "valor": "2.00"}]},
-    )
-    if not enabled:
+    corrected = _submit_correction(rig, debit_id, "debit-fix", _revision(invoice, variant))
+    if variant != "corrected":
+        expected = (422, "DOCUMENT_NOT_CORRECTABLE") if enabled else (403, "DEBIT_NOTE_DISABLED")
         assert (corrected.status_code, json.loads(corrected.body)) == (
-            403,
-            {"code": "DEBIT_NOTE_DISABLED"},
+            expected[0],
+            {"code": expected[1]},
         )
         assert rig.series.objects.list_prefix("admissions/", limit=20).objects == before
         return
@@ -353,3 +352,112 @@ def test_debit_reserved_during_cancellation_prevents_commit(
         422,
         "DOCUMENT_HAS_DEBIT_NOTES",
     )
+
+
+def _revision(invoice: str, variant: str) -> dict[str, JsonValue]:
+    corrected: dict[str, JsonValue] = {
+        **NOTE,
+        "modifiedDocumentId": invoice,
+        "motivos": [{"razon": "AJUSTE", "valor": "2.00"}],
+    }
+    if variant == "invoice":
+        return {**corrected, "modifiedDocumentId": SOURCE}
+    if variant == "amount":
+        return {
+            **corrected,
+            "totalSinImpuestos": "4.00",
+            "valorTotal": "4.60",
+            "motivos": [{"razon": "AJUSTE", "valor": "4.00"}],
+            "impuestos": [{**TAX, "baseImponible": "4.00", "valor": "0.60"}],
+            "pagos": [{**PAYMENT, "total": "4.60"}],
+        }
+    return corrected
+
+
+def _assert_invoice_released(rig: SigningTestRig, invoice: str) -> None:
+    assert rig.series.attributes(document_header_key(invoice))["reservedDebitCents"] == 0
+    assert (
+        actions._post(
+            rig, invoice, CANCELLATIONS, actions.CANCEL, transport="cancel-invoice"
+        ).status_code
+        == 202
+    )
+
+
+@pytest.mark.arch("§4.1 §6 §7.2")
+@pytest.mark.parametrize("outcome", ["returned", "conflict"])
+def test_debit_closed_without_authorization_releases_the_invoice(
+    rig: SigningTestRig, invoice: str, outcome: str
+) -> None:
+    if outcome == "conflict":
+        claim = replace(SERIES, document_type="05").claim(int(SEQUENCE))
+        rig.series.objects.put_if_absent(claim, b'{"outcome":"VOIDED"}')
+    admitted = _debit(rig, invoice)
+    assert admitted.status_code == 202
+    assert rig.series.attributes(document_header_key(invoice))["reservedDebitCents"] == 230
+    if outcome == "returned":
+        note = _sign_admitted(rig, admitted)
+        _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+        workers._dispatch_signed(rig, note)
+        assert (
+            rig.series.attributes(document_header_key(note))["fiscalStatus"]
+            == FiscalStatus.RETURNED
+        )
+        close = CloseRejectedCase(rig.series.state, rig.series.clock)
+        assert close.execute(
+            SCOPE.target, note, CorrectionClass.CORRECTABLE, "case-35", operator="synthetic"
+        )
+    else:
+        note = json.loads(admitted.body)["id"]
+        (intent,) = rig.series.intents(note)
+        _process_fiscal(rig, intent)
+        assert (
+            rig.series.attributes(document_header_key(note))["fiscalStatus"]
+            == FiscalStatus.CONFLICT
+        )
+    _assert_invoice_released(rig, invoice)
+
+
+@pytest.mark.arch("§4.1 §6")
+def test_confirmed_debit_cancellation_releases_the_invoice(
+    rig: SigningTestRig, invoice: str, debit_id: str
+) -> None:
+    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    workers._dispatch_signed(rig, debit_id)
+    _authorize_received(rig, debit_id, 1)
+    assert actions._post(rig, debit_id, CANCELLATIONS, actions.CANCEL).status_code == 202
+    assert rig.series.attributes(document_header_key(invoice))["reservedDebitCents"] == 230
+    confirmed = {
+        **actions.CANCEL,
+        "outcome": CancellationState.CONFIRMED,
+        "evidenceRef": "portal-demo",
+    }
+    assert (
+        actions._post(
+            rig, debit_id, CANCELLATIONS, confirmed, transport="confirm-debit"
+        ).status_code
+        == 202
+    )
+    _assert_invoice_released(rig, invoice)
+
+
+@pytest.mark.arch("§4.1 §6")
+@pytest.mark.parametrize(
+    "missing",
+    [("buyerNameHash",), ("reservedDebitCents",), ("buyerNameHash", "reservedDebitCents")],
+    ids=["name", "counter", "both"],
+)
+def test_debit_rejects_invoice_without_debit_snapshot(
+    rig: SigningTestRig, invoice: str, missing: tuple[str, ...]
+) -> None:
+    patch_header = StatePatch(
+        document_header_key(invoice), StateChanges(remove=frozenset(missing)), ()
+    )
+    rig.series.state.transact((patch_header,))
+    before = rig.series.objects.list_prefix("admissions/", limit=20).objects
+    rejected = _debit(rig, invoice)
+    assert (rejected.status_code, json.loads(rejected.body)) == (
+        422,
+        {"code": "MODIFIED_DOCUMENT_NOT_DEBITABLE"},
+    )
+    assert rig.series.objects.list_prefix("admissions/", limit=20).objects == before
