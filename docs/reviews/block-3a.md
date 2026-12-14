@@ -261,3 +261,49 @@ El despliegue puede continuar con estos cuatro cambios añadidos a la lista espe
 En dev se acepta la eliminación. La reversión es redesplegar `invoicing-dev-stage2` desde `9c41d29` con la misma configuración privada, lo que vuelve a publicar una versión con el código anterior y devuelve el alias. Antes de desplegar se registran el número de la versión anterior y su `CodeSha256`.
 
 Retenerla exigiría un despliegue previo que agregue `Retain` a la versión ya desplegada, porque CloudFormation aplica la política de la plantilla vigente al retirar un recurso. Seguimiento: antes de crear un adaptador de cliente fuera de dev, decidir la política de retención de sus versiones.
+
+## Revisión del despliegue en dev · PR #53
+
+**Dictamen:** Aprobado como evidencia del despliegue (`c19ea1c`). El PR solo cambia documentación. Es veraz, no expone ARNs, identificadores ni audiencias, y su copia de este dictamen coincide con la del checkout principal.
+
+El despliegue cumplió las condiciones:
+- O3 se conservó.
+- El diff coincidió con el aprobado.
+- Los flags siguen ausentes y `activationGeneration` sigue en 1.
+- Solo se actualizó `invoicing-dev-stage2`.
+- El humo dio 202 / 403 / 422 / replay / 404 según el contrato.
+
+La aceptación de la etapa 3 en dev sigue bloqueada por tres puntos.
+
+### D1 · Mensaje en la DLQ del reconciliador (bloquea la aceptación)
+
+La DLQ del reconciliador tiene un mensaje anterior al despliegue. Un mensaje ahí significa que una ejecución programada del reconciliador falló en todos sus reintentos. El reconciliador es lo que vuelve a publicar los intentos `PUBLISHED` cuyo plazo venció. Si estaba fallando, un intento detenido no se reencola, que es justo el síntoma de #38. Hay que identificar la ejecución y su error antes de seguir:
+- `SentTimestamp`;
+- los atributos `RequestID`, `ErrorCode` y `ErrorMessage` del mensaje;
+- el log de esa ejecución, con su tipo de error.
+
+No se borra ni se redirige la DLQ.
+
+### D2 · 54 segundos entre el envío y el resultado de recepción (#38)
+
+La solicitud quedó archivada a las 00:06:43 y su resultado a las 00:07:37, con un solo ingreso en el simulador. Para una recepción simulada son 54 s sin explicación. Hay que comparar con los logs del worker de despacho y del simulador:
+- cuándo recibió y respondió el simulador;
+- si la ejecución del worker terminó por tiempo (`Task timed out` o la duración de las líneas `REPORT`);
+- si hubo una segunda entrega de SQS que recuperó el envío por `_recover_sending`.
+
+Si el worker agotó su tiempo después de enviar, esa es la frontera de #38.
+
+### D3 · La métrica de tokens no cuenta la autenticación Basic (seguimiento, fuera del bloque 3a)
+
+`token_event_pattern` (`infra/m2m_events.py:20`) filtra por `additionalEventData.requestParameters.client_id`. Con autenticación HTTP Basic, la forma habitual de `client_credentials`, CloudTrail registra el cliente en `additionalEventData.clientId` y la regla no ve el evento. `M2mTokensIssued` y las alarmas `M2mClient<n>` quedan ciegas para los clientes que usan Basic. Viene de la etapa 2 y no lo introdujo este bloque.
+
+**Corrección propuesta:**
+- una segunda `CfnRule` sobre el mismo grupo de logs que filtre `additionalEventData.clientId` y tome el cliente de esa ruta en su `input_transformer`, o un patrón `$or` con dos destinos;
+- una prueba unitaria del patrón con un evento sanitizado de cada forma;
+- verificación en dev: un token pedido con Basic incrementa `M2mTokensIssued` con su `ClientId`.
+
+### Próximos pasos
+
+1. Investigación de solo lectura de D1 y D2 en dev. Si confirma un defecto, se abre su corrección con una prueba de intercalación determinista, como exige #38.
+2. Issue propio para D3, después de que Francisco apruebe el borrador.
+3. Pruebas 5 y 7 en `celcer` con el certificado de Francisco, después de cerrar D1 y D2.
