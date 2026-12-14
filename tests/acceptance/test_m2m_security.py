@@ -165,11 +165,13 @@ class SecurityRig:
 
 
 @pytest.mark.arch("§6 §9 P-07")
+@pytest.mark.parametrize("route_suffix", ["credit-notes", "withholding-certificates"])
 def test_credit_note_route_uses_the_existing_m2m_write_scope(
     acceptance_stores: AcceptanceStores,
+    route_suffix: str,
 ) -> None:
     rig = SecurityRig(acceptance_stores)
-    route = f"/v1/issuers/{SCOPE.issuer_id}/credit-notes"
+    route = f"/v1/issuers/{SCOPE.issuer_id}/{route_suffix}"
     event = rig.event("POST", route, scope=READ_SCOPE)
     assert rig.handler.handle(event).status_code == 403
 

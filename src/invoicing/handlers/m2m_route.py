@@ -13,6 +13,7 @@ REDELIVERIES = "deliveries"
 CANCELLATIONS = "cancellation-requests"
 INVOICE = "invoices"
 CREDIT_NOTE = "credit-notes"
+WITHHOLDING = "withholding-certificates"
 CORRECTIONS = "corrections"
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
@@ -26,7 +27,7 @@ ISSUER_ROUTES = {
     ("POST", CREDIT_NOTE): WRITE,
     ("POST", "debit-notes"): WRITE,
     ("POST", "waybills"): WRITE,
-    ("POST", "withholding-certificates"): WRITE,
+    ("POST", WITHHOLDING): WRITE,
     ("POST", "batches"): WRITE,
     ("POST", "batch-uploads"): WRITE,
     ("GET", "changes"): FEED,

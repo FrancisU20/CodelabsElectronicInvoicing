@@ -4,3 +4,4 @@ from enum import StrEnum
 class DocumentFamily(StrEnum):
     INVOICE = "01"
     CREDIT_NOTE = "04"
+    WITHHOLDING = "07"

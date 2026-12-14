@@ -1,12 +1,10 @@
 import re
-from functools import partial
 from pathlib import Path
 
 from lxml import etree
 from lxml.builder import E
 
 from invoicing.adapters.signing.document_xml_profile import XML_PROFILES, DocumentXmlProfile
-from invoicing.adapters.signing.invoice_elements import credit_note_info, invoice_info, invoice_line
 from invoicing.adapters.signing.sri_profile_signer import DS
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
@@ -15,7 +13,6 @@ from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 from invoicing.ports.services.rimpe_profile import RimpeProfile
 
@@ -45,19 +42,12 @@ class SriInvoiceXml:
             key = AccessKey.decode(access_key)
             family = DocumentFamily(key.document_type)
             profile = XML_PROFILES[family]
-            invoice = InvoiceBody.read(payload, family)
             if issuer.ruc != key.issuer_tax_id or payload.get("documentType", family) != family:
                 raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
-            information = (
-                invoice_info(invoice, key, issuer)
-                if family is DocumentFamily.INVOICE
-                else credit_note_info(invoice, key, issuer, payload)
-            )
             root = E(
                 profile.root,
                 _tax_information(issuer, key, access_key),
-                information,
-                E.detalles(*map(partial(invoice_line, family=family), invoice.lines)),
+                *profile.body(issuer, key, payload),
                 E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre=PROVIDER_RUC_FIELD)),
                 id=INVOICE_ID,
                 version=profile.version,

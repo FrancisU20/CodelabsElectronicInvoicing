@@ -1,8 +1,15 @@
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 from lxml import etree
 
+from invoicing.adapters.signing.invoice_elements import invoice_elements
+from invoicing.adapters.signing.withholding_elements import withholding_elements
+from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 
 
 @dataclass(frozen=True, slots=True)
@@ -10,9 +17,10 @@ class DocumentXmlProfile:
     root: str
     version: str
     information: str
-    total: str
+    total: str | None
     schema: str
     title: str
+    body: Callable[[InvoiceIssuer, AccessKey, dict[str, JsonValue]], tuple[etree._Element, ...]]
 
     @classmethod
     def identify(cls, root: etree._Element) -> "DocumentXmlProfile":
@@ -31,6 +39,7 @@ XML_PROFILES = {
         "importeTotal",
         "factura_V2.1.0.xsd",
         "Factura electrónica",
+        partial(invoice_elements, family=DocumentFamily.INVOICE),
     ),
     DocumentFamily.CREDIT_NOTE: DocumentXmlProfile(
         "notaCredito",
@@ -39,5 +48,15 @@ XML_PROFILES = {
         "valorModificacion",
         "NotaCredito_V1.1.0.xsd",
         "Nota de crédito electrónica",
+        partial(invoice_elements, family=DocumentFamily.CREDIT_NOTE),
+    ),
+    DocumentFamily.WITHHOLDING: DocumentXmlProfile(
+        "comprobanteRetencion",
+        "2.0.0",
+        "infoCompRetencion",
+        None,
+        "ComprobanteRetencion_V2.0.0.xsd",
+        "Comprobante de retención electrónico",
+        withholding_elements,
     ),
 }

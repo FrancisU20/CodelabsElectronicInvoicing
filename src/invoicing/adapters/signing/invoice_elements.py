@@ -1,4 +1,5 @@
 from decimal import Decimal
+from functools import partial
 
 from lxml import etree
 from lxml.builder import E
@@ -12,6 +13,18 @@ from invoicing.domain.invoice.invoice_line import InvoiceLine
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
 from invoicing.domain.invoice.invoice_tax import InvoiceTax
 from invoicing.ports.services.invoice_issuer import InvoiceIssuer
+
+
+def invoice_elements(
+    issuer: InvoiceIssuer, key: AccessKey, payload: dict[str, JsonValue], *, family: DocumentFamily
+) -> tuple[etree._Element, ...]:
+    invoice = InvoiceBody.read(payload, family)
+    information = (
+        invoice_info(invoice, key, issuer)
+        if family is DocumentFamily.INVOICE
+        else credit_note_info(invoice, key, issuer, payload)
+    )
+    return information, E.detalles(*map(partial(invoice_line, family=family), invoice.lines))
 
 
 def invoice_info(body: InvoiceBody, identity: AccessKey, issuer: InvoiceIssuer) -> etree._Element:

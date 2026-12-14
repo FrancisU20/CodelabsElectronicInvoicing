@@ -609,3 +609,19 @@ def test_credit_note_admission_digest_and_xml_keep_original_contract() -> None:
         "c14n-v1:cdbdc2c3fccdbd86b6bbc618ad37cf9bcb94a41e7654c73a962247a70890417b",
         "f48bf218e30480be532c6bec5de74fe2483d73d8b38250c24a7d81a601e25ef4",
     )
+
+
+@pytest.mark.arch("§6 §9")
+@pytest.mark.parametrize("setting", [False, "true", 1])
+def test_credit_note_family_gate_preserves_its_disabled_code(
+    identity: tuple[CertificateMaterial, str], setting: bool | str | int
+) -> None:
+    rig = SigningTestRig(identity)
+    rig.patch_profile(
+        StateChanges(assign={CREDIT_NOTE_ENABLED: setting, "withholdingEnabled": True})
+    )
+    response = _post_note(rig)
+    assert (response.status_code, json.loads(response.body)) == (
+        403,
+        {"code": "CREDIT_NOTE_DISABLED"},
+    )
