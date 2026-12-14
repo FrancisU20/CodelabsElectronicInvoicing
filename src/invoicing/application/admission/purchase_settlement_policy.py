@@ -5,6 +5,7 @@ from invoicing.application.admission.admission_error import (
 )
 from invoicing.application.admission.withholding_policy import REIMBURSEMENT_FIELDS
 from invoicing.domain.hashing.canonical_json import PayloadValue
+from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import BUYER_FIELDS
 
 LOCAL_SUPPLIER_TYPES = ("04", "05", "06")
@@ -25,3 +26,4 @@ def validate_settlement(payload: dict[str, PayloadValue]) -> None:
         or UNSUPPORTED_FIELDS.intersection(payload)
     ):
         raise ValueError("Invalid local purchase settlement")
+    optional_text(payload.get("direccionProveedor"), 300)

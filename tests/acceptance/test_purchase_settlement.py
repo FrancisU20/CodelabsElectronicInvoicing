@@ -147,11 +147,24 @@ def test_signer_rejects_production_settlement() -> None:
         ({"reembolsos": []}, "PURCHASE_SETTLEMENT_REIMBURSEMENT_NOT_SUPPORTED"),
         ({"codDocReembolso": "41"}, "PURCHASE_SETTLEMENT_REIMBURSEMENT_NOT_SUPPORTED"),
         ({"purchaseReason": None}, "INVALID_REQUEST"),
+        ({"direccionProveedor": "X" * 301}, "INVALID_REQUEST"),
+        ({"direccionProveedor": 5}, "INVALID_REQUEST"),
         ({"pagos": [{"formaPago": "01", "total": "1.14"}]}, "INVALID_REQUEST"),
         ({"total": "1.14", "pagos": [{"formaPago": "01", "total": "1.14"}]}, "INVALID_REQUEST"),
         ({"fechaEmision": "11/12/2026"}, "INVALID_REQUEST"),
     ],
-    ids=["consumer", "foreign", "expenses", "support", "reason", "payment", "total", "future"],
+    ids=[
+        "consumer",
+        "foreign",
+        "expenses",
+        "support",
+        "reason",
+        "long-address",
+        "numeric-address",
+        "payment",
+        "total",
+        "future",
+    ],
 )
 def test_settlement_policy_before_anchor(
     rig: SigningTestRig, changes: dict[str, JsonValue], code: str
