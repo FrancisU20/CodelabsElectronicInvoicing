@@ -78,6 +78,33 @@ El cierre de T2.12 aplica a factura individual. La secuencia 1 de P-03 requiere 
 
 Antes del primer despliegue en dev, Francisco conserva la audiencia del segundo cliente en `stage2.devAudiences` (O3). Antes de la aceptación de etapa 3 en dev, se explica la demora de despacho del issue #38. El ensayo P-03 secuencia 1 y P-05 con restauración siguen en etapa 5.
 
+#### 3d · Aceptación final de las seis familias · #77
+
+Ejecutar en una sola campaña después de integrar T3.8. Cada tarea conserva sus pruebas locales y su revisión antes de entrar en dev. La campaña agrupa el trabajo externo pendiente. La fusión del plan no cierra #77 ni autoriza despliegues, publicaciones, cambios de perfiles o acceso a servicios.
+
+| Tarea | Entregable y responsable | Prueba y resultado exigido | Sección |
+|---|---|---|---|
+| T3.9 · Preparación | Desarrollo registra SHA, Quality y dictámenes de 3a–3c. Operaciones coteja el inventario privado antes de un despliegue autorizado. | O3 conserva las dos audiencias. Registrar versiones previas, reversión, perfiles, generación, alarmas y DLQ de base. Si el diff excede el alcance, detener la campaña. | §1.1, §9, T3.1–T3.8 |
+| T3.10 · Plantillas | Operaciones revisa por cliente y ambiente HTML, texto y RIDE antes de habilitar 03, 04, 05, 06 o 07. Con autorización de Francisco, republica una sola vez el correo de Codelabs en dev sobre el runtime compatible. | Comprobar título, `total_label` y `amount_text`, importes en USD y 06 sin USD ni importe vacío. Probar «Total retenido» en 07, destinatario, XML y PDF adjuntos, RUC Proveedor, revisión fijada al reintentar y reversión a la revisión anterior. Registrar envío y recepción en buzón autorizado o entrega física cuando falte correo. | §10.3, §10.5, T3.5–T3.8 |
+| T3.11 · Simuladores | Desarrollo ejecuta la matriz inferior sin certificados reales. Operaciones revisa controles del ambiente autorizado. | Para cada familia, puerta cerrada si corresponde, aislamiento P-07, XSD, firma, clave y serie, 202 solo tras COMMITTED, una recepción normal, AUTHORIZED y replay sin duplicar número ni evidencia. Comprobar feed, RIDE y correo. Sin alarmas nuevas, M2mClient1 OK, DLQ vacías y sin fallos de consumidor ni generación obsoleta. | §4.1, §6, §7.2, §9, §10 |
+| T3.12 · Certificación | Francisco ejecuta en celcer fuera de dev con su certificado local y autorización expresa. | Registrar RECIBIDA y AUTORIZADO por familia. Ejecutar los casos 1, 5 y 7 de [criterios SRI](reviews/T3.2-sri-criteria.md) según su alcance. Para 5, corregir error 52 con misma clave y revisión 2. Para 7, corregir 1042 tras 1044 sin retroceder la serie. Si un caso exigido no se reproduce, registrarlo como bloqueado en #77 con evidencia y responsable. Impide el cierre de la aceptación, pero no el desarrollo de la siguiente etapa. | §2.2, §5.1, §7.2 |
+| T3.13 · Cierre | Desarrollo documenta en `docs/reports/stage-3-acceptance.md` y arquitectura revisa el SHA final. | Por caso registrar fecha, ambiente, SHA, familia, precondición, resultado esperado y observado, huella de 12 caracteres, evidencia y responsable. Usar estados pendiente, aprobado, fallido o bloqueado. Omitir XML, datos personales, certificados, identificadores completos y secretos. Cerrar #77 solo tras aprobar los casos de etapa 3 y comprobar el estado final de perfiles. | §9, §17 |
+
+**Matriz por familia.** Los controles negativos y de concurrencia se ejecutan con simuladores. Las pruebas en celcer se limitan a los escenarios autorizados.
+
+| Tipo | Comprobación adicional |
+|---|---|
+| 01 | Factura base nueva posterior a T3.7 con comprador identificado, huella, contadores y tarifas. Usarla en 04 y 05. |
+| 04 | Nota autorizada. Probar tarifa histórica, consumidor final, tope acumulado igual al importe de factura y anulación concurrente. Los débitos no amplían el crédito. |
+| 05 | Nota autorizada sobre la factura nueva. En celcer corregir una devolución con la misma clave. Verificar motivos, impuestos, bloqueo de anulación y liberación del saldo al cierre o anulación confirmada. Factura histórica sin huella o contador devuelve 422. |
+| 06 | Guía autorizada con un destinatario, placa y fechas. Comprobar inicio del traslado en correo y corrección tras devolución. |
+| 07 | Retención ATS autorizada con sustento admitido. Verificar redondeo, detalle de impuestos, total retenido y corrección tras devolución. Probar obligatoriamente el 03 autorizado como sustento. |
+| 03 | Liquidación en certificación con proveedor, causal, detalle y valores. Comprobar la entrega y corrección. Simular el bloqueo de PRODUCTION aun con la puerta activa. Conservar el criterio de §10.3 como requisito independiente de salida. |
+
+**Evidencia y dependencias.** Vincular los resultados ya aceptados de [#38](reviews/issue-38.md), [#54](reviews/issue-54.md) y [#59](reviews/issue-59.md) de los PR #58 y #64. Repetir solo ante cambios relacionados o regresión. Registrar en #77 la cobertura de #43 y #45–#47, incluidos los diez casos de simulador de T3.2, P-03 y P-05 sin restauración, P-06 individual y P-09 de corrección, reentrega y anulación con ambas claves de transporte. Usar las referencias de negocio originales y verificar replay a 30 días con reloj controlado. Revisar por separado los seguimientos técnicos #34–#36 y el registro del proveedor antes de producción.
+
+La etapa 4 conserva P-02 de lotes, P-06 con lote retenido, P-08, P-09 de lotes y P-15. La etapa 5 conserva P-02(d)(e), P-03 secuencia 1, P-05 y P-09 con restauración y P-12 completo. En el cierre de etapa 3 se enlazan estos casos con su etapa responsable, sin declararlos aprobados. Ningún resultado habilita por sí solo una familia en producción.
+
 ### Etapas 4 y 5 · Resumen
 
 | Etapa | Tareas previstas |
