@@ -22,6 +22,9 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.document_actions.cancellation_state import (
+    MODIFIED_DOCUMENT_CANCELLATION_PENDING,
+)
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue
@@ -44,6 +47,7 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     MODIFIED_DOCUMENT_NOT_FOUND: (404, {}),
     MODIFIED_DOCUMENT_NOT_AUTHORIZED: (422, {}),
     MODIFIED_DOCUMENT_BUYER_MISMATCH: (422, {}),
+    MODIFIED_DOCUMENT_CANCELLATION_PENDING: (422, {}),
     MODIFIED_DOCUMENT_VALUE_EXCEEDED: (422, {}),
     MODIFIED_DOCUMENT_NOT_CREDITABLE: (422, {}),
     MODIFIED_DOCUMENT_TAX_RATE_MISMATCH: (422, {}),

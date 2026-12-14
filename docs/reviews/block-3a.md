@@ -97,3 +97,31 @@ Ninguna. La enmienda de #52 a ADR 014, §7.2 y el Anexo 01 es la decisión 2.A y
 - Fusiona solo en el orden de arriba y después de la segunda revisión.
 - Siguen pendientes las pruebas 5 y 7 del criterio en `celcer` con tu certificado (NAT 52 corregido y el 1042 después del 1044). Te doy los pasos cuando #52 esté aprobado.
 - Antes del próximo despliegue en `dev` siguen abiertos O3 (audiencia del segundo cliente) y #38 (demora del despacho `SIGNED`).
+
+## Segunda revisión · #49 y #50
+
+| PR | Commit revisado | Hallazgos verificados | Dictamen |
+|---|---|---|---|
+| #49 | `23e6843` | 11 | Aprobado |
+| #50 | `f98273d` | 4 y 5 | Aprobado |
+
+### Verificación ejecutada
+
+Árboles aislados con `git archive` y un entorno sincronizado con el `uv.lock` de la rama.
+
+| PR | Ruff | Formato | mypy | pytest `-m "not integration"` |
+|---|---|---|---|---|
+| #49 | OK | 585 archivos | OK, 499 | 716 passed, 26 deselected |
+| #50 | OK | 584 archivos | OK, 500 | 717 passed, 26 deselected |
+
+`git merge-tree --write-tree --merge-base=origin/dev 23e6843 f98273d` combina las dos ramas sobre dev `46c5c81` sin conflictos.
+
+### Hallazgos
+
+- **11 (#49):** el criterio de la rama es idéntico a la versión actual, y `block-3a.md` también. `docs/reports/T3.2.md` declara las tres decisiones de alcance de N5. Cerrado.
+- **4 (#50):** con los tres controles de generación desactivados, la mutación G1 hace fallar los tres casos de `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` (firma, despacho y autorización): 3 failed, 714 passed. Antes sobrevivía con 714 aprobadas. El control positivo pasó en el mismo árbol. La prueba verifica que ni el receptor ni el autorizador del SRI se invocan. Cerrado.
+- **5 (#50):** `StaleGenerationWork` se incrementa en los tres puntos, y la prueba exige exactamente un incremento por etapa. `docs/reports/T3.4.md` registra que la promoción debe drenar o cancelar el trabajo en curso, incluidos los turnos retenidos. Cerrado.
+
+### Efecto colateral revisado
+
+Antes, el trabajo de una generación anterior en despacho o autorización cerraba el intento como `DONE` sin efecto, y el documento quedaba detenido sin rastro. Ahora `StaleFiscalGeneration` sale antes de la transición, el worker devuelve `IGNORED`, el consumidor borra el mensaje de SQS y el intento sigue `PUBLISHED`. El reencolado lo volverá a publicar y la métrica sonará de nuevo hasta que alguien drene el trabajo. Es el comportamiento correcto: el trabajo detenido queda visible y nunca llega al SRI. La única entrada a `DispatchState.context` es `SeriesTurnWorker._prepare`, dentro del `try`, así que la excepción no escapa por otro camino.

@@ -3,6 +3,7 @@ from logging import getLogger
 
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
 from invoicing.application.admission.admission_records import admission_key_from_state
+from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
@@ -24,12 +25,14 @@ class DueReconciler:
         clock: Clock,
         *,
         suppressions: Callable[[StateKey], bool] | None = None,
+        document_actions: ActionAdmission | None = None,
     ) -> None:
         self._store = store
         self._admissions = admissions
         self._outbox = outbox
         self._clock = clock
         self._suppressions = suppressions
+        self._document_actions = document_actions
 
     def reconcile_shard(
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
@@ -40,6 +43,10 @@ class DueReconciler:
 
     def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
         if admission_key_from_state(key) is not None:
+            if self._document_actions is not None and self._document_actions.reconcile(
+                key, environment
+            ):
+                return True
             return self._admissions.reconcile(key, environment)
         if key.sort_key.startswith(INTENT_PREFIX):
             return self._outbox.reconcile(key, environment)

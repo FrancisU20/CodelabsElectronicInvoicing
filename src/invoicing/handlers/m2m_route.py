@@ -9,6 +9,8 @@ WRITE = "invoicing/documents.write"
 FEED = "invoicing/feed.read"
 SERIES = "invoicing/series.manage"
 DOWNLOAD = "download-urls"
+REDELIVERIES = "deliveries"
+CANCELLATIONS = "cancellation-requests"
 INVOICE = "invoices"
 CREDIT_NOTE = "credit-notes"
 DOCUMENT = ""
@@ -34,8 +36,8 @@ DOCUMENT_ROUTES = {
     ("GET", DOCUMENT): READ,
     ("POST", DOWNLOAD): READ,
     ("POST", "corrections"): WRITE,
-    ("POST", "deliveries"): WRITE,
-    ("POST", "cancellation-requests"): WRITE,
+    ("POST", REDELIVERIES): WRITE,
+    ("POST", CANCELLATIONS): WRITE,
 }
 
 

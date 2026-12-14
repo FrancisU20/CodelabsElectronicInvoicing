@@ -10,6 +10,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
+from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
@@ -17,6 +18,7 @@ from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
 from invoicing.application.series.series_claims import SeriesClaims
 from invoicing.composition.runtime import S3_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
 from invoicing.handlers.http_response import HttpResponse
@@ -47,6 +49,9 @@ def _api() -> tuple[Runtime, M2mHandler]:
         ClientAccess(runtime.store, runtime.clock),
         runtime.environment,
         invoice=InvoiceHandler(service, _invoice_fields, _invoice_mapper(runtime)),
+        document_actions=DocumentActionHandler(
+            ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults)
+        ),
         feed=FeedHandler(
             ChangeFeed(runtime.store, runtime.clock, runtime.secret("FEED_CURSOR_KEY"))
         ),

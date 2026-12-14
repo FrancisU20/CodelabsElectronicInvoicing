@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import timedelta
 
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -5,6 +6,10 @@ from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_journal import DeliveryJournal
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_source import DeliverySource
+from invoicing.application.document_actions.cancellation_state import (
+    CANCELLATION_STATE,
+    CancellationState,
+)
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
@@ -53,6 +58,8 @@ class DeliveryWorker:
     ) -> OutboxEffect:
         target = AdmissionTarget(intent.message.issuer_id, environment)
         progress = DocumentProgress(target, intent.message.resource_id, intent.revision)
+        if operation in {DeliveryOperation.REDELIVERY, DeliveryOperation.CANCELLATION}:
+            return self._prepare_client_delivery(intent, progress, operation)
         if self._source.header(progress) is None:
             stale_id = (
                 f"authorized-rev{intent.revision}"
@@ -83,4 +90,25 @@ class DeliveryWorker:
             return OutboxEffect()
         if followup and initial is not None and initial.recipient is None:
             return OutboxEffect()
+        return self._delivery.prepare(notice)
+
+    def _prepare_client_delivery(
+        self, intent: OutboxIntent, progress: DocumentProgress, operation: DeliveryOperation
+    ) -> OutboxEffect:
+        request = intent.delivery_request_id
+        header = self._source.header(progress)
+        if request is None or header is None:
+            return OutboxEffect()
+        if (
+            operation is DeliveryOperation.CANCELLATION
+            and header.attributes.get(CANCELLATION_STATE) != CancellationState.CONFIRMED
+        ):
+            return OutboxEffect()
+        notice = self._journal.restore(progress, request)
+        if notice is None or (not notice.attachments and operation is DeliveryOperation.REDELIVERY):
+            notice = self._source.load(progress, request, intent.message.intent_id, authorized=True)
+        if notice is None or notice.intent_id != intent.message.intent_id:
+            return OutboxEffect()
+        if operation is DeliveryOperation.CANCELLATION:
+            notice = replace(notice, attachments=())
         return self._delivery.prepare(notice)

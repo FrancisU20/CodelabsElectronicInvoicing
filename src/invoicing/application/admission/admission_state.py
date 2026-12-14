@@ -23,6 +23,7 @@ from invoicing.application.admission.credit_tax_bases import (
 )
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
+from invoicing.application.document_actions.cancellation_state import guard_credit_reservation
 from invoicing.application.document_effects import (
     ABSENT,
     append_feed,
@@ -114,7 +115,7 @@ class AdmissionState:
                 ),
                 _pending_header(request, anchor, credit_limit),
                 *(
-                    (credit_limit.reserve(request.scope.target),)
+                    (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
                     if credit_limit is not None
                     else ()
                 ),

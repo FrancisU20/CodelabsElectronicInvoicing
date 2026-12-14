@@ -4,6 +4,7 @@ from datetime import datetime
 from json import loads
 
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.document_progress import DocumentProgress
@@ -32,7 +33,9 @@ class DeliveryJournal:
             "intentId": notice.intent_id,
             "issuerId": notice.progress.target.issuer_id,
             "revision": notice.progress.revision,
-            "origin": "system",
+            "origin": "client"
+            if notice.request_id.startswith(f"{DeliveryOperation.REDELIVERY.value.lower()}-")
+            else "system",
             **(
                 {"documentType": notice.family}
                 if notice.family is not DocumentFamily.INVOICE
