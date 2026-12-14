@@ -1,13 +1,13 @@
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
-from invoicing.application.admission.credit_note_reference import (
-    BUYER_IDENTITY_FIELDS,
-    INVOICE_TOTAL,
-)
 from invoicing.application.admission.credit_tax_bases import (
     INVOICE_VAT_BASE,
     RESERVED_VAT_BASE,
     VAT_BASES_RECORDED,
     vat_base_cents,
+)
+from invoicing.application.admission.modified_document_reference import (
+    BUYER_IDENTITY_FIELDS,
+    INVOICE_TOTAL,
 )
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue

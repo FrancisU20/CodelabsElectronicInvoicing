@@ -14,7 +14,7 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.credit_note_limit import (
     RESERVED_CREDIT_CENTS,
-    CreditNoteLimit,
+    NoteReservation,
 )
 from invoicing.application.admission.credit_tax_bases import (
     CENTS_PER_UNIT,
@@ -49,9 +49,9 @@ FINAL_CONSUMER = "07"
 FINAL_CONSUMER_RESTRICTION_START = date(2026, 1, 1)
 
 
-def prepare_credit_note(
+def prepare_note(
     store: StateStore, request: InvoiceRequest
-) -> tuple[InvoiceRequest, CreditNoteLimit]:
+) -> tuple[InvoiceRequest, NoteReservation]:
     profile = load_issuer_profile(store, request.scope.target)
     require_family_enabled(profile, DocumentFamily.CREDIT_NOTE)
     source = _authorized_source(store, request)
@@ -68,7 +68,7 @@ def prepare_credit_note(
     ), limit
 
 
-def credit_note_limit(store: StateStore, request: InvoiceRequest) -> CreditNoteLimit:
+def note_reservation(store: StateStore, request: InvoiceRequest) -> NoteReservation:
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
     return _source_limit(request.payload, source, source_key.issue_date)
@@ -93,7 +93,7 @@ def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
 
 def _source_limit(
     credit_note: dict[str, JsonValue], source: StateItem, issue_date: date
-) -> CreditNoteLimit:
+) -> NoteReservation:
     original = source.attributes
     if any(not isinstance(original.get(field), str) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(UNAVAILABLE)
@@ -113,7 +113,7 @@ def _source_limit(
     if note_total > original_total:
         raise AdmissionError(MODIFIED_DOCUMENT_VALUE_EXCEEDED)
     ceilings, amounts = _vat_limits(credit_note, source)
-    return CreditNoteLimit(
+    return NoteReservation(
         source,
         {RESERVED_CREDIT_CENTS: int(original_total * CENTS_PER_UNIT), **ceilings},
         {RESERVED_CREDIT_CENTS: int(note_total * CENTS_PER_UNIT), **amounts},
