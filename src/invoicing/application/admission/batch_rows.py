@@ -4,7 +4,10 @@ from hashlib import sha256
 
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
-from invoicing.application.admission.invoice_request import canonicalize_document
+from invoicing.application.admission.invoice_request import (
+    canonicalize_document,
+    validate_document_shape,
+)
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import (
@@ -56,12 +59,11 @@ class BatchRows:
         if not isinstance(entry, dict) or entry.get("documentType") != self._family:
             raise ValueError("Invalid batch row family")
         canonical = canonicalize_document(entry, self._family, defer_policy=True)
-        normalized = normalize_payload(canonical)
-        if not isinstance(normalized, dict):
-            raise ValueError("Invalid batch row")
-        external = normalized.get("externalId")
-        if not isinstance(external, str) or not external or external in self._external_ids:
-            raise ValueError("Missing or repeated external ID")
+        normalized, external = validate_document_shape(
+            normalize_payload(canonical), self._family, defer_policy=True
+        )
+        if external in self._external_ids:
+            raise ValueError("Repeated external ID")
         number = InvoiceNumber.read(self._scope, normalized, self._family)
         self._external_ids.add(external)
         if inline:

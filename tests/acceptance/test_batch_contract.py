@@ -121,3 +121,21 @@ def test_batch_rejects_manifest_outside_row_limits(count: int) -> None:
             envelope,
             BatchManifest(rows, {"key": "synthetic", "versionId": "stored"}),
         )
+
+
+@pytest.mark.parametrize("missing", ["motivo", "modifiedDocumentId"])
+def test_batch_requires_the_credit_note_reference_and_reason(missing: str) -> None:
+    family = DocumentFamily.CREDIT_NOTE
+    profile = StateItem(StateKey("profile", "synthetic"), {FAMILY_GATES[family][0]: True})
+    note: dict[str, PayloadValue] = {
+        **FIRST,
+        "documentType": family.value,
+        "motivo": "RETURN",
+        "modifiedDocumentId": "0" * 26,
+    }
+    del note["pagos"]
+    del note[missing]
+    with pytest.raises(ValueError, match="reason"):
+        BatchRequest.from_payload(
+            SCOPE, "transport", {**INLINE, "documentType": family.value, "rows": [note]}, profile
+        )

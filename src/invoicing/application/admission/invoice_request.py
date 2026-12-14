@@ -87,7 +87,7 @@ class InvoiceRequest:
         family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
         canonical = canonicalize_document(payload, family)
-        normalized, external_id = _validate_payload(normalize_payload(canonical), family)
+        normalized, external_id = validate_document_shape(normalize_payload(canonical), family)
         number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()
@@ -109,15 +109,15 @@ class InvoiceRequest:
         )
 
 
-def _validate_payload(
-    payload: JsonValue, family: DocumentFamily
+def validate_document_shape(
+    payload: JsonValue, family: DocumentFamily, *, defer_policy: bool = False
 ) -> tuple[dict[str, JsonValue], str]:
     if not isinstance(payload, dict) or payload.get("documentType") != family:
         raise ValueError("Document type does not match the admission route")
     external_id = payload.get("externalId")
     if not isinstance(external_id, str) or not external_id:
         raise ValueError("External ID is required")
-    if family in (
+    if not defer_policy and family in (
         DocumentFamily.INVOICE,
         DocumentFamily.PURCHASE_SETTLEMENT,
         DocumentFamily.CREDIT_NOTE,
@@ -125,14 +125,17 @@ def _validate_payload(
         InvoiceBody.read(payload, family)
     delivery_recipient(payload)
     if family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE):
-        _validate_note(payload, family)
+        _validate_note(payload, family, defer_policy=defer_policy)
     return payload, external_id
 
 
-def _validate_note(payload: dict[str, JsonValue], family: DocumentFamily) -> None:
+def _validate_note(
+    payload: dict[str, JsonValue], family: DocumentFamily, *, defer_policy: bool
+) -> None:
     identifier = payload.get(MODIFIED_DOCUMENT_ID)
     if family is DocumentFamily.DEBIT_NOTE:
-        validate_debit(payload)
+        if not defer_policy:
+            validate_debit(payload)
     elif not optional_text(payload.get(CREDIT_NOTE_REASON), 300):
         raise ValueError("Missing credit note reason")
     if (
