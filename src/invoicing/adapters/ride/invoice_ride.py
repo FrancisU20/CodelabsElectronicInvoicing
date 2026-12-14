@@ -229,6 +229,9 @@ def _recipient(info: etree._Element) -> Table:
     return _fields(
         info,
         (
+            ("Vendedor", "razonSocialProveedor"),
+            ("Identificación", "identificacionProveedor"),
+            ("Dirección", "direccionProveedor"),
             ("Receptor", "razonSocialComprador"),
             ("Identificación", "identificacionComprador"),
             ("Sujeto retenido", "razonSocialSujetoRetenido"),

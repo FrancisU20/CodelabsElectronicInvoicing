@@ -20,7 +20,7 @@ def canonicalize_invoice(
         "total": decimal_field(payload.get("total"), CURRENCY_SCALE),
         "detalles": payload_entries(payload.get("detalles"), _line),
     }
-    if family is DocumentFamily.INVOICE:
+    if family in (DocumentFamily.INVOICE, DocumentFamily.PURCHASE_SETTLEMENT):
         canonical["pagos"] = payload_entries(payload.get("pagos"), _payment)
     return canonical
 

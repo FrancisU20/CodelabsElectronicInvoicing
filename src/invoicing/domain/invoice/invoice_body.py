@@ -12,6 +12,14 @@ from invoicing.domain.invoice.invoice_amount import amount, currency, optional_t
 from invoicing.domain.invoice.invoice_line import InvoiceLine
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
 
+PARTY_FIELDS = {
+    DocumentFamily.PURCHASE_SETTLEMENT: (
+        "tipoIdentificacionProveedor",
+        "razonSocialProveedor",
+        "identificacionProveedor",
+    )
+}
+BUYER_FIELDS = ("tipoIdentificacionComprador", "razonSocialComprador", "identificacionComprador")
 ZERO = Decimal("0.00")
 
 
@@ -29,11 +37,10 @@ class InvoiceBody:
     def read(
         cls, payload: dict[str, JsonValue], family: DocumentFamily = DocumentFamily.INVOICE
     ) -> InvoiceBody:
-        match payload:
-            case {
-                "tipoIdentificacionComprador": str(kind),
-                "razonSocialComprador": str(name),
-                "identificacionComprador": str(identifier),
+        kind_field, name_field, identifier_field = PARTY_FIELDS.get(family, BUYER_FIELDS)
+        party = payload.get(kind_field), payload.get(name_field), payload.get(identifier_field)
+        match party, payload:
+            case (str(kind), str(name), str(identifier)), {
                 "detalles": list(lines),
                 "total": str(total),
             } if lines and re.fullmatch(r"0[4-8]", kind):
@@ -47,7 +54,8 @@ class InvoiceBody:
                     optional_text(payload.get("placa"), 20),
                 )
                 if invoice.declared_total != invoice.total or (
-                    family is DocumentFamily.INVOICE and invoice.declared_total != invoice.paid
+                    family is not DocumentFamily.CREDIT_NOTE
+                    and invoice.declared_total != invoice.paid
                 ):
                     raise ValueError("Invoice total and payments do not match its lines")
                 _ = invoice.discount

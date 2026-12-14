@@ -61,7 +61,11 @@ def prepare_note(
     store: StateStore, request: InvoiceRequest
 ) -> tuple[InvoiceRequest, NoteReservation]:
     if request.family is DocumentFamily.CREDIT_NOTE:
-        require_family_enabled(load_issuer_profile(store, request.scope.target), request.family)
+        require_family_enabled(
+            load_issuer_profile(store, request.scope.target),
+            request.family,
+            request.scope.environment,
+        )
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
     limit = _source_limit(request, source, source_key.issue_date)

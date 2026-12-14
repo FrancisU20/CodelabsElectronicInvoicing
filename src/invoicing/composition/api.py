@@ -112,6 +112,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
                     "/invoices",
                     "/credit-notes",
                     "/debit-notes",
+                    "/purchase-settlements",
                     "/waybills",
                     "/withholding-certificates",
                 )

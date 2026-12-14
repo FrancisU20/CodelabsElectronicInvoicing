@@ -14,6 +14,7 @@ from invoicing.application.admission.admission_error import (
     KEY_REUSED,
     NOT_CONFIRMED,
     NOT_FOUND,
+    PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED,
     UNAVAILABLE,
     AdmissionError,
 )
@@ -24,7 +25,10 @@ from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.credit_note_limit import NoteReservation
 from invoicing.application.admission.decision_outcome import DecisionOutcome
-from invoicing.application.admission.family_gate import require_family_enabled
+from invoicing.application.admission.family_gate import (
+    environment_allows_family,
+    require_family_enabled,
+)
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.modified_document_reference import (
     note_reservation,
@@ -75,6 +79,8 @@ class AdmissionService:
         *,
         before_anchor: Callable[[InvoiceRequest], None] | None = None,
     ) -> AdmissionOutcome:
+        if not environment_allows_family(request.family, request.scope.environment):
+            raise AdmissionError(PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED)
         try:
             return self._admit(request, before_anchor)
         except WriteConflict:
@@ -142,7 +148,11 @@ class AdmissionService:
                 limit = reservation
         elif request.family is DocumentFamily.CREDIT_NOTE and request.correction is None:
             request, limit = prepare_note(self._store, request)
-        if request.family in (DocumentFamily.WITHHOLDING, DocumentFamily.REMISSION_GUIDE):
+        if request.family in (
+            DocumentFamily.PURCHASE_SETTLEMENT,
+            DocumentFamily.WITHHOLDING,
+            DocumentFamily.REMISSION_GUIDE,
+        ):
             self._require_enabled_and_not_future(request)
         if self._validate_size is not None:
             self._validate_size(request)
@@ -159,7 +169,7 @@ class AdmissionService:
 
     def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
-        require_family_enabled(profile, request.family)
+        require_family_enabled(profile, request.family, request.scope.environment)
         if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
             raise AdmissionError(INVALID_REQUEST)
 
