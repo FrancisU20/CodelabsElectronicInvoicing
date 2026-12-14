@@ -118,3 +118,20 @@ def test_superseded_manifest_expires_under_original_lock() -> None:
     stored = rig.objects.get(pinned.key)
     assert stored and stored.tags == {"anchored": "false"}
     assert rig.objects.retention[pinned] == rig.clock.now() + timedelta(days=1)
+
+
+def test_abandoned_manifest_is_not_retagged_before_a_crash() -> None:
+    rig = ManifestRig()
+
+    def interleave(point: FaultPoint) -> None:
+        if point == BEFORE_MANIFEST_TAG:
+            rig.clock.advance(timedelta(minutes=16))
+            assert _reconcile(rig)
+        if point == AFTER_MANIFEST_PROTECTION:
+            raise InjectedFault(point)
+
+    with patch.object(MemoryFaultInjector, "hit", side_effect=interleave):
+        assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 409
+    assert not _reconcile(rig)
+    stored = rig.objects.get(manifest_reference(rig.anchor()).key)
+    assert stored and stored.tags == {"anchored": "false"}

@@ -63,6 +63,8 @@ class ManifestAdmission:
         try:
             self._objects.extend_retention(reference, self._clock.now() + ANCHOR_WINDOW)
             self._faults.hit(BEFORE_MANIFEST_TAG)
+            if journal.decision(pending.target, pending.admission_key) is not None:
+                return
             self._objects.set_tags(reference, {"anchored": "true"})
             self._faults.hit(AFTER_MANIFEST_PROTECTION)
             decision = journal.decision(pending.target, pending.admission_key)
