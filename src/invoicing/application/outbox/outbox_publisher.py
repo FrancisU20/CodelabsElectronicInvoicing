@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from math import ceil
 
 from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
@@ -122,7 +123,20 @@ class OutboxPublisher:
             assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
             remove=frozenset({PUBLISHING}),
         )
-        self._apply_operations(StatePatch(intent.key, deferred, (intent.condition(),)), effect)
+        retry = replace(
+            intent, version=intent.next_version, due_at=effect.retry_at, publishing=False
+        )
+
+        def after_commit() -> None:
+            if effect.after_commit is not None:
+                effect.after_commit()
+            if retry.operation not in DeliveryOperation:
+                self._publish(retry)
+
+        self._apply_operations(
+            StatePatch(intent.key, deferred, (intent.condition(),)),
+            replace(effect, after_commit=after_commit),
+        )
         return OutboxEffectOutcome.RETRY
 
     def _apply_operations(self, intent: StatePatch, effect: OutboxEffect) -> bool:
@@ -175,7 +189,10 @@ class OutboxPublisher:
         published = IntentStatus.apply(
             Transition(lease, IntentStatus.PUBLISHED, cause), self._observer
         )
-        leased_until = epoch_ms(self._clock.now() + self._timing.claim_timeout)
+        queue, delay = publication
+        leased_until = epoch_ms(
+            self._clock.now() + timedelta(seconds=delay) + self._timing.claim_timeout
+        )
         claimed = StateChanges(
             assign={
                 "version": intent.next_version,
@@ -186,27 +203,33 @@ class OutboxPublisher:
         )
         if not self._update(intent, claimed):
             return False
-        publication()
+        if delay:
+            queue.publish(intent.message, delay_seconds=delay)
+        else:
+            queue.publish(intent.message)
         locked = replace(intent, state=lease, version=intent.next_version, due_at=leased_until)
-        return self._finalize_publication(locked, published)
+        return self._finalize_publication(locked, published, delay)
 
-    def _publication(self, intent: OutboxIntent) -> Callable[[], None] | None:
+    def _publication(self, intent: OutboxIntent) -> tuple[Queue, int] | None:
         if intent.operation in DeliveryOperation:
             delivery = self._delivery_queue
-            return (lambda: delivery.publish(intent.message)) if delivery is not None else None
-        if intent.operation != AUTHORIZATION_OPERATION:
-            return lambda: self._queue.publish(intent.message)
-        authorization = self._authorization_queue
-        if authorization is None or intent.due_at is None:
+            return (delivery, 0) if delivery is not None else None
+        authorization = intent.operation == AUTHORIZATION_OPERATION
+        queue = self._authorization_queue if authorization else self._queue
+        if queue is None or (authorization and intent.due_at is None):
             return None
+        if intent.due_at is None or (not authorization and intent.state != IntentStatus.PUBLISHED):
+            return queue, 0
         remaining = intent.due_at - epoch_ms(self._clock.now())
         delay = max(0, ceil(remaining / MILLIS_PER_SECOND))
-        if delay > MAX_QUEUE_DELAY_SECONDS:
-            return None
-        return lambda: authorization.publish(intent.message, delay_seconds=delay)
+        return (queue, delay) if delay <= MAX_QUEUE_DELAY_SECONDS else None
 
-    def _finalize_publication(self, locked: OutboxIntent, published: IntentStatus) -> bool:
-        deadline = epoch_ms(self._clock.now() + self._timing.published_timeout)
+    def _finalize_publication(
+        self, locked: OutboxIntent, published: IntentStatus, delay: int
+    ) -> bool:
+        deadline = epoch_ms(
+            self._clock.now() + timedelta(seconds=delay) + self._timing.published_timeout
+        )
         sent = StateChanges(
             assign={"state": published, "version": locked.next_version, DUE_TIME: deadline},
             increment={"publishCount": 1},

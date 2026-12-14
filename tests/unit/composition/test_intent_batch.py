@@ -1,8 +1,10 @@
+from hashlib import sha256
 from json import dumps
 from unittest.mock import Mock
 
 import pytest
 
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.intent_batch import consume
@@ -50,7 +52,11 @@ def _save_intent(store: MemoryStateStore, version: int) -> None:
 
 def _batch(issuer: str = "issuer") -> dict[str, JsonValue]:
     body = dumps({"issuerId": issuer, "resourceId": "document", "intentId": "intent"})
-    return {"Records": [{"messageId": "message", "body": body}]}
+    return {
+        "Records": [
+            {"messageId": "message", "body": body, "attributes": {"ApproximateReceiveCount": "2"}}
+        ]
+    }
 
 
 @pytest.mark.arch("§8")
@@ -58,7 +64,11 @@ def _batch(issuer: str = "issuer") -> dict[str, JsonValue]:
 def test_consume_retries_if_progress_was_not_persisted(
     runtime: Runtime,
     version_changes: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    logger = Mock()
+    monkeypatch.setattr("invoicing.composition.intent_batch.LOGGER", logger)
+
     def retry(intent: OutboxIntent) -> OutboxEffectOutcome:
         if version_changes:
             assert isinstance(runtime.store, MemoryStateStore)
@@ -67,6 +77,16 @@ def test_consume_retries_if_progress_was_not_persisted(
 
     expected = [] if version_changes else [{"itemIdentifier": "message"}]
     assert consume(runtime, _batch(), retry) == {"batchItemFailures": expected}
+    logger.info.assert_called_once_with(
+        "intent_processed",
+        extra={
+            "messageId": "message",
+            "intentIdHash": sha256(b"intent").hexdigest()[:12],
+            "operation": INVOICE_OPERATION,
+            "ApproximateReceiveCount": 2,
+            "result": "RETRY",
+        },
+    )
 
 
 @pytest.mark.arch("§9")

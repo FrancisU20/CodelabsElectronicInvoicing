@@ -6,6 +6,7 @@ import pytest
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
 from invoicing.application.due_index import due_shard, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
+from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
@@ -23,6 +24,7 @@ from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_delivery_queue import MemoryDeliveryQueue
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
+from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
@@ -106,6 +108,44 @@ def _complete_once(
     done = state.get_strong(key)
     assert header is not None and header.attributes["localEffectCount"] == 1
     assert done is not None and done.attributes["state"] == "DONE"
+
+
+@pytest.mark.arch("§7.1 §8")
+@pytest.mark.parametrize(
+    ("retry_ms", "queued_delay"),
+    [(899_001, 900), (900_001, None)],
+    ids=["within-sqs-limit", "reconciler-only"],
+)
+def test_deferral_keeps_reconciler_as_fallback_after_the_scheduled_delivery(
+    retry_ms: int, queued_delay: int | None
+) -> None:
+    state = MemoryStateStore()
+    clock = MemoryClock(datetime(2026, 12, 10, tzinfo=UTC))
+    queue = MemoryQueue()
+    outbox = OutboxPublisher(state, queue, clock, TIMING, observer=RecordingTransitionObserver())
+    intent = _open_intent(state, clock, MemoryObjectStore())
+    assert outbox.publish_pending(intent.key, SCOPE.environment)
+    (original,) = queue.messages()
+    retry_at = epoch_ms(clock.now()) + retry_ms
+
+    outcome = outbox.apply_effect(
+        intent.key, SCOPE.environment, 1, lambda _intent: OutboxEffect(retry_at=retry_at)
+    )
+
+    assert outcome == OutboxEffectOutcome.RETRY
+    if queued_delay is None:
+        assert queue.delays() == (0,)
+        clock.advance(timedelta(milliseconds=retry_ms - 1))
+        assert not outbox.reconcile(intent.key, SCOPE.environment)
+        clock.advance(timedelta(milliseconds=1))
+    else:
+        assert queue.messages() == (original, original)
+        assert queue.delays() == (0, queued_delay)
+        clock.advance(timedelta(seconds=queued_delay))
+        assert not outbox.reconcile(intent.key, SCOPE.environment)
+        clock.advance(TIMING.published_timeout)
+    assert outbox.reconcile(intent.key, SCOPE.environment)
+    assert queue.messages()[-1] == original
 
 
 @pytest.mark.arch("§7.1")

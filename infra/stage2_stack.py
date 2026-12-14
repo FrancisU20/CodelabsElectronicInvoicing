@@ -192,6 +192,8 @@ class Stage2Stack(Stack):
             )
         )
 
+        _wire_fiscal_redrive(functions, queues)
+
     def _wire_reconciler(
         self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
     ) -> None:
@@ -270,6 +272,18 @@ def _soap_binding(function: lambda_.Function, component: str, target: Stage2Targ
                 conditions={"Bool": {"lambda:InvokedViaFunctionUrl": "true"}},
             )
         )
+
+
+def _wire_fiscal_redrive(
+    functions: dict[str, lambda_.Function], queues: dict[str, sqs.Queue]
+) -> None:
+    functions["issue-bulk"].add_environment("BULK_QUEUE", queues["issue-bulk"].queue_url)
+    tuple(
+        functions[worker].add_to_role_policy(
+            iam.PolicyStatement(actions=["sqs:SendMessage"], resources=[queues[worker].queue_arn])
+        )
+        for worker in ("issue-interactive", "issue-bulk", "authorization-poller")
+    )
 
 
 def _queue_configuration(
