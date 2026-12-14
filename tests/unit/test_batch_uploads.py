@@ -159,3 +159,4 @@ def test_signing_failure_hides_sensitive_details(caplog: pytest.LogCaptureFixtur
         reply = handler.handle(rig.event("POST", ROUTE))
     assert reply.status_code == 503
     assert "sensitive-fixture" not in reply.body + caplog.text
+    assert "upload_url_unavailable" in caplog.messages
