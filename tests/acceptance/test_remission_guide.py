@@ -13,6 +13,7 @@ from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.adapters.signing.sri_invoice_xml import SCHEMAS, SriInvoiceXml
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.admission.family_gate import REMISSION_GUIDE_ENABLED
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.invoice_number import InvoiceNumber
@@ -43,7 +44,7 @@ from tests.acceptance.test_withholding_schema import PAYLOAD, _post, _sign_admit
 
 rig = workers.rig
 delivery = workers.delivery
-FLAG = "remissionGuideEnabled"
+
 DETAIL: dict[str, JsonValue] = {"descripcion": "CAJA SINTETICA", "cantidad": "2.123456"}
 DESTINATION: dict[str, JsonValue] = {
     "identificacionDestinatario": "SYNTH-06",
@@ -85,7 +86,7 @@ def _guide(
 
 
 def _enable(rig: SigningTestRig) -> None:
-    rig.patch_profile(StateChanges(assign={FLAG: True}))
+    rig.patch_profile(StateChanges(assign={REMISSION_GUIDE_ENABLED: True}))
 
 
 @pytest.mark.arch("§2 §7.2")
@@ -261,7 +262,9 @@ def test_guide_correction_keeps_key_and_checks_gate(
     key = rig.access_key(guide_id)
     _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, guide_id)
-    rig.patch_profile(StateChanges(assign={"correctionEnabled": True, FLAG: enabled}))
+    rig.patch_profile(
+        StateChanges(assign={"correctionEnabled": True, REMISSION_GUIDE_ENABLED: enabled})
+    )
     before = rig.series.objects.list_prefix("admissions/", limit=20).objects
     corrected = _submit_correction(rig, guide_id, "guide-fix", {**GUIDE, "placa": "XYZ5678"})
     if not enabled:

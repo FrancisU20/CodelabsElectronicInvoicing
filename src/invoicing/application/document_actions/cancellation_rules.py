@@ -2,7 +2,10 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
-from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
+from invoicing.application.admission.credit_note_limit import (
+    RESERVED_CREDIT_CENTS,
+    RESERVED_DEBIT_CENTS,
+)
 from invoicing.application.document_actions.action_request import ActionRequest
 from invoicing.application.document_actions.cancellation_state import CancellationState
 from invoicing.application.series.series_identity import SeriesIdentity
@@ -11,11 +14,11 @@ from invoicing.ports.state.state_value import StateScalar, StateValue
 
 DOCUMENT_NOT_CANCELLABLE = "DOCUMENT_NOT_CANCELLABLE"
 DOCUMENT_HAS_CREDIT_NOTES = "DOCUMENT_HAS_CREDIT_NOTES"
+DOCUMENT_HAS_DEBIT_NOTES = "DOCUMENT_HAS_DEBIT_NOTES"
 CANCELLATION_RESULT_CONFLICT = "CANCELLATION_RESULT_CONFLICT"
 FINAL_CONSUMER_RESTRICTION = date(2026, 1, 1)
 CANCELLATION_DAY = 7
 ACCEPTANCE_BUSINESS_DAYS = 5
-DEBIT_NOTE_TYPE = "05"
 ECUADOR = ZoneInfo("America/Guayaquil")
 
 
@@ -42,6 +45,10 @@ def cancellation_credit_condition(fields: dict[str, StateValue]) -> dict[str, St
         return {}
     if fields.get(RESERVED_CREDIT_CENTS) != 0:
         raise AdmissionError(DOCUMENT_HAS_CREDIT_NOTES)
+    if fields.get(RESERVED_DEBIT_CENTS, 0) != 0:
+        raise AdmissionError(DOCUMENT_HAS_DEBIT_NOTES)
+    if RESERVED_DEBIT_CENTS in fields:
+        return {RESERVED_CREDIT_CENTS: 0, RESERVED_DEBIT_CENTS: 0}
     return {RESERVED_CREDIT_CENTS: 0}
 
 
@@ -51,7 +58,7 @@ def require_expirable(request: ActionRequest, fields: dict[str, StateValue], now
     partition = fields.get("seriesKey")
     if not isinstance(partition, str) or SeriesIdentity.read(partition).document_type not in {
         DocumentFamily.CREDIT_NOTE,
-        DEBIT_NOTE_TYPE,
+        DocumentFamily.DEBIT_NOTE,
     }:
         raise AdmissionError(CANCELLATION_RESULT_CONFLICT)
 

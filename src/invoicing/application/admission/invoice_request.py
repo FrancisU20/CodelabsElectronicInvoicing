@@ -21,6 +21,7 @@ from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
 from invoicing.domain.hashing.payload_hash import payload_hash
+from invoicing.domain.invoice.debit_note import canonicalize_debit, validate_debit
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import InvoiceBody
@@ -28,13 +29,16 @@ from invoicing.domain.invoice.invoice_payload import canonicalize_invoice
 from invoicing.domain.withholding.withholding_payload import canonicalize_withholding
 from invoicing.ports.state.state_key import StateKey
 
+REMISSION_GUIDE_OPERATION = "REMISSION_GUIDE"
 CREDIT_NOTE_OPERATION = "CREDIT_NOTE"
+DEBIT_NOTE_OPERATION = "DEBIT_NOTE"
 WITHHOLDING_OPERATION = "WITHHOLDING"
 OPERATIONS = {
     DocumentFamily.INVOICE: INVOICE_OPERATION,
     DocumentFamily.CREDIT_NOTE: CREDIT_NOTE_OPERATION,
+    DocumentFamily.DEBIT_NOTE: DEBIT_NOTE_OPERATION,
     DocumentFamily.WITHHOLDING: WITHHOLDING_OPERATION,
-    DocumentFamily.REMISSION_GUIDE: "REMISSION_GUIDE",
+    DocumentFamily.REMISSION_GUIDE: REMISSION_GUIDE_OPERATION,
 }
 MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
 MODIFIED_NUMBER = "numDocModificado"
@@ -113,18 +117,20 @@ def _validate_payload(
     if family in (DocumentFamily.INVOICE, DocumentFamily.CREDIT_NOTE):
         InvoiceBody.read(payload, family)
     delivery_recipient(payload)
-    if family is DocumentFamily.CREDIT_NOTE:
-        _validate_credit_note(payload)
+    if family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE):
+        _validate_note(payload, family)
     return payload, external_id
 
 
-def _validate_credit_note(payload: dict[str, JsonValue]) -> None:
+def _validate_note(payload: dict[str, JsonValue], family: DocumentFamily) -> None:
     identifier = payload.get(MODIFIED_DOCUMENT_ID)
-    reason = optional_text(payload.get(CREDIT_NOTE_REASON), 300)
+    if family is DocumentFamily.DEBIT_NOTE:
+        validate_debit(payload)
+    elif not optional_text(payload.get(CREDIT_NOTE_REASON), 300):
+        raise ValueError("Missing credit note reason")
     if (
         not isinstance(identifier, str)
         or not DOCUMENT_IDENTIFIER.fullmatch(identifier)
-        or reason is None
         or any(field in payload for field in (MODIFIED_NUMBER, MODIFIED_DATE, "codDocModificado"))
     ):
         raise ValueError("Invalid modified document or reason")
@@ -138,4 +144,6 @@ def _canonicalize(
         return canonicalize_withholding(payload)
     if family is DocumentFamily.REMISSION_GUIDE:
         return canonicalize_guide(payload)
+    if family is DocumentFamily.DEBIT_NOTE:
+        return canonicalize_debit(payload)
     return canonicalize_invoice(payload, family)

@@ -23,9 +23,8 @@ from invoicing.application.admission.correction_reservation import (
 )
 from invoicing.application.admission.credit_invoice_snapshot import credit_invoice_snapshot
 from invoicing.application.admission.credit_note_limit import (
-    CREDIT_NOTE_CENTS,
-    RESERVED_CREDIT_CENTS,
-    CreditNoteLimit,
+    NOTE_FIELDS,
+    NoteReservation,
 )
 from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.credit_tax_bases import (
@@ -110,7 +109,7 @@ class AdmissionState:
         anchor: AdmissionAnchor,
         at: datetime,
         *,
-        credit_limit: CreditNoteLimit | None = None,
+        credit_limit: NoteReservation | None = None,
     ) -> None:
         key, identifier = request.admission_key, anchor.document_id
         correction = request.correction
@@ -425,7 +424,7 @@ def _change(
 
 
 def _pending_header(
-    request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
+    request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
 ) -> StatePut:
     return _create(
         document_header_key(anchor.document_id),
@@ -447,13 +446,13 @@ def _pending_header(
     )
 
 
-def _credit_reference(request: InvoiceRequest, limit: CreditNoteLimit) -> dict[str, StateValue]:
+def _credit_reference(request: InvoiceRequest, limit: NoteReservation) -> dict[str, StateValue]:
     identifier = request.payload.get(MODIFIED_DOCUMENT_ID)
     if not isinstance(identifier, str):
         raise AdmissionError(UNAVAILABLE)
     return {
         MODIFIED_DOCUMENT_ID: identifier,
-        CREDIT_NOTE_CENTS: limit.amounts[RESERVED_CREDIT_CENTS],
+        NOTE_FIELDS[limit.counter]: limit.amounts[limit.counter],
         **{
             f"{NOTE_VAT_BASE}{field.removeprefix(RESERVED_VAT_BASE)}": cents
             for field, cents in limit.amounts.items()

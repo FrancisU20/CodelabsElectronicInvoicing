@@ -165,7 +165,9 @@ class SecurityRig:
 
 
 @pytest.mark.arch("§6 §9 P-07")
-@pytest.mark.parametrize("route_suffix", ["credit-notes", "withholding-certificates", "waybills"])
+@pytest.mark.parametrize(
+    "route_suffix", ["credit-notes", "debit-notes", "withholding-certificates", "waybills"]
+)
 def test_credit_note_route_uses_the_existing_m2m_write_scope(
     acceptance_stores: AcceptanceStores,
     route_suffix: str,

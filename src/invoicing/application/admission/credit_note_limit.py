@@ -15,28 +15,33 @@ from invoicing.ports.state.state_patch import StatePatch
 
 RESERVED_CREDIT_CENTS = "reservedCreditCents"
 CREDIT_NOTE_CENTS = "creditNoteCents"
+RESERVED_DEBIT_CENTS = "reservedDebitCents"
+DEBIT_NOTE_CENTS = "debitNoteCents"
+NOTE_FIELDS = {RESERVED_DEBIT_CENTS: DEBIT_NOTE_CENTS, RESERVED_CREDIT_CENTS: CREDIT_NOTE_CENTS}
 
 
 @dataclass(frozen=True, slots=True)
-class CreditNoteLimit:
+class NoteReservation:
     source: StateItem
     ceilings: dict[str, int]
     amounts: dict[str, int]
 
+    counter: str = RESERVED_CREDIT_CENTS
+
     def require_capacity(self) -> None:
         if any(
-            _balance(self.source, field) + cents > self.ceilings[field]
-            for field, cents in self.amounts.items()
+            _balance(self.source, field) + self.amounts[field] > ceiling
+            for field, ceiling in self.ceilings.items()
         ):
             raise AdmissionError(MODIFIED_DOCUMENT_VALUE_EXCEEDED)
 
     def reserve(self, target: AdmissionTarget) -> StatePatch:
-        return _adjust_credit(
+        return adjust_note_reservation(
             self.source.key,
             target,
             self.amounts,
             limits={
-                field: self.ceilings[field] - cents + 1 for field, cents in self.amounts.items()
+                field: ceiling - self.amounts[field] + 1 for field, ceiling in self.ceilings.items()
             },
         )
 
@@ -48,7 +53,7 @@ def _balance(source: StateItem, field: str) -> int:
     return reserved
 
 
-def _adjust_credit(
+def adjust_note_reservation(
     key: StateKey,
     target: AdmissionTarget,
     amounts: dict[str, int],

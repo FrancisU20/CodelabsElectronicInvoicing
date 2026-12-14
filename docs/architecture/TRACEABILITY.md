@@ -147,3 +147,15 @@
 | §6, §9 P-07 | Admisión, replay y aislamiento | `test_guide_gate_and_replay_are_scoped`, `test_credit_note_route_uses_the_existing_m2m_write_scope`, `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue` |
 | §2, §7.2, §7.3 P-05 | Serie 06, XSD, firma, corrección y compatibilidad | `test_guide_signs_the_rendered_110_schema`, `test_guide_correction_keeps_key_and_checks_gate`, `test_withholding_xml_bytes_remain_unchanged` |
 | §9, §10.3, §10.5 | RIDE y entrega sin importe | `test_guide_ride_describes_transport_and_goods`, `test_guide_delivery_shows_transport_start_without_currency` |
+
+### T3.7 · Nota de débito
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §2, §4.1 | Referencia, comprador, IVA, aritmética y fecha local | `test_debit_rejects_invalid_input`, `test_debit_blocks_final_consumer`, `test_debit_continental_midnight` |
+| §6, §9 P-07 | Puerta y replay | `test_debit_gate_and_replay`, `test_debit_checks_source_ownership_and_status` |
+| §4.1, §6 | Reserva y cierre | `test_debit_rejects_cancellation_pending`, `test_debit_blocks_cancellation_until_closed`, `test_debit_reserved_during_cancellation_prevents_commit` |
+| §2, §7.2, §7.3 P-05 | Firma, serie y corrección | `test_debit_signs_schema_and_series`, `test_debit_correction_keeps_key_and_checks_gate`, `test_guide_bytes_stay_unchanged` |
+| §10 | Impresión y correo | `test_debit_ride_lists_reasons`, `test_debit_delivery_shows_total` |
+| §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
+| §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |

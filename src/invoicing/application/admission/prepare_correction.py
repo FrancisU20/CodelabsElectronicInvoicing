@@ -19,6 +19,8 @@ from invoicing.application.admission.correction_identity import (
     CORRECTION_OWNER,
     CorrectionIdentity,
 )
+from invoicing.application.admission.credit_note_limit import DEBIT_NOTE_CENTS
+from invoicing.application.admission.credit_tax_bases import CENTS_PER_UNIT
 from invoicing.application.admission.invoice_request import (
     DOCUMENT_IDENTIFIER,
     MODIFIED_DATE,
@@ -37,6 +39,7 @@ from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.payload_hash import payload_hash
+from invoicing.domain.invoice.invoice_amount import amount
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_item import StateItem
@@ -138,8 +141,22 @@ def prepare_correction(
         or request.payload.get("accessKey", access_key) != access_key
     ):
         raise AdmissionError(DOCUMENT_NOT_CORRECTABLE)
+    if request.family is DocumentFamily.DEBIT_NOTE:
+        invoice = header.attributes.get(MODIFIED_DOCUMENT_ID)
+        cents = int(amount(request.payload["valorTotal"]) * CENTS_PER_UNIT)
+        if request.payload[MODIFIED_DOCUMENT_ID] != invoice or cents != header.attributes.get(
+            DEBIT_NOTE_CENTS
+        ):
+            raise AdmissionError(DOCUMENT_NOT_CORRECTABLE)
+        return request
     if request.family != DocumentFamily.CREDIT_NOTE:
         return request
+    return _correct_credit(journal, request, header)
+
+
+def _correct_credit(
+    journal: AdmissionJournal, request: InvoiceRequest, header: StateItem
+) -> InvoiceRequest:
     previous = header.attributes.get("admissionKey")
     correction = request.correction
     if not isinstance(previous, str) or correction is None:

@@ -116,6 +116,7 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
     assert matrix == API_ROUTES
     assert matrix["POST /v1/issuers/{issuerId}/waybills"] == "invoicing/documents.write"
     assert matrix["POST /v1/issuers/{issuerId}/credit-notes"] == "invoicing/documents.write"
+    assert matrix["POST /v1/issuers/{issuerId}/debit-notes"] == "invoicing/documents.write"
     assert (
         matrix["POST /v1/issuers/{issuerId}/withholding-certificates"]
         == "invoicing/documents.write"

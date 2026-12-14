@@ -22,14 +22,14 @@ from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.business_reservation import BusinessReservation
-from invoicing.application.admission.credit_note_limit import CreditNoteLimit
-from invoicing.application.admission.credit_note_reference import (
-    credit_note_limit,
-    prepare_credit_note,
-)
+from invoicing.application.admission.credit_note_limit import NoteReservation
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.family_gate import require_family_enabled
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.modified_document_reference import (
+    note_reservation,
+    prepare_note,
+)
 from invoicing.application.admission.prepare_correction import prepare_correction
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
@@ -131,12 +131,17 @@ class AdmissionService:
 
     def _create_anchor(
         self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
-    ) -> tuple[AdmissionAnchor, CreditNoteLimit | None]:
+    ) -> tuple[AdmissionAnchor, NoteReservation | None]:
         limit = None
         if request.correction is not None:
             request = prepare_correction(self._store, self._journal, request)
-        elif request.family is DocumentFamily.CREDIT_NOTE:
-            request, limit = prepare_credit_note(self._store, request)
+        if request.family is DocumentFamily.DEBIT_NOTE:
+            self._require_enabled_and_not_future(request)
+            request, reservation = prepare_note(self._store, request)
+            if request.correction is None:
+                limit = reservation
+        elif request.family is DocumentFamily.CREDIT_NOTE and request.correction is None:
+            request, limit = prepare_note(self._store, request)
         if request.family in (DocumentFamily.WITHHOLDING, DocumentFamily.REMISSION_GUIDE):
             self._require_enabled_and_not_future(request)
         if self._validate_size is not None:
@@ -159,7 +164,7 @@ class AdmissionService:
             raise AdmissionError(INVALID_REQUEST)
 
     def _reserve_and_commit(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
+        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
     ) -> AdmissionOutcome:
         reservation = self._state.reservation_for(request.reservation_key)
         if reservation is None:
@@ -189,16 +194,19 @@ class AdmissionService:
         return self._resolve(request, anchor, stored, replay=stored is not decision)
 
     def _reserve(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None
+        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
     ) -> BusinessReservation | None:
-        credit = request.family is DocumentFamily.CREDIT_NOTE and request.correction is None
-        if credit and limit is None:
-            limit = credit_note_limit(self._store, request)
+        new_note = (
+            request.family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
+            and request.correction is None
+        )
+        if new_note and limit is None:
+            limit = note_reservation(self._store, request)
         with suppress(PreconditionFailed):
             self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
         reservation = self._state.reservation_for(request.reservation_key)
-        if reservation is None and credit:
-            credit_note_limit(self._store, request).require_capacity()
+        if reservation is None and new_note:
+            note_reservation(self._store, request).require_capacity()
         return reservation
 
     def _supersede(

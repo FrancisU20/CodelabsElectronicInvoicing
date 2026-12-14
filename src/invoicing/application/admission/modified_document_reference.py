@@ -1,10 +1,14 @@
 from dataclasses import replace
 from datetime import date
+from hashlib import sha256
 
 from invoicing.application.admission.admission_error import (
+    DEBIT_NOTE_FINAL_CONSUMER_NOT_SUPPORTED,
+    INVALID_REQUEST,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
+    MODIFIED_DOCUMENT_NOT_DEBITABLE,
     MODIFIED_DOCUMENT_NOT_FOUND,
     MODIFIED_DOCUMENT_TAX_RATE_MISMATCH,
     MODIFIED_DOCUMENT_VALUE_EXCEEDED,
@@ -14,7 +18,8 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.credit_note_limit import (
     RESERVED_CREDIT_CENTS,
-    CreditNoteLimit,
+    RESERVED_DEBIT_CENTS,
+    NoteReservation,
 )
 from invoicing.application.admission.credit_tax_bases import (
     CENTS_PER_UNIT,
@@ -39,24 +44,27 @@ from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.invoice.invoice_amount import amount
+from invoicing.domain.invoice.invoice_tax import InvoiceTax
+from invoicing.domain.payload_rows import rows
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
+BUYER_NAME_HASH = "buyerNameHash"
 BUYER_IDENTITY_FIELDS = ("tipoIdentificacionComprador", "identificacionComprador")
 INVOICE_TOTAL = "total"
 FINAL_CONSUMER = "07"
 FINAL_CONSUMER_RESTRICTION_START = date(2026, 1, 1)
 
 
-def prepare_credit_note(
+def prepare_note(
     store: StateStore, request: InvoiceRequest
-) -> tuple[InvoiceRequest, CreditNoteLimit]:
-    profile = load_issuer_profile(store, request.scope.target)
-    require_family_enabled(profile, DocumentFamily.CREDIT_NOTE)
+) -> tuple[InvoiceRequest, NoteReservation]:
+    if request.family is DocumentFamily.CREDIT_NOTE:
+        require_family_enabled(load_issuer_profile(store, request.scope.target), request.family)
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
-    limit = _source_limit(request.payload, source, source_key.issue_date)
+    limit = _source_limit(request, source, source_key.issue_date)
     number = f"{source_key.establishment}-{source_key.emission_point}-{source_key.sequential}"
     return replace(
         request,
@@ -68,10 +76,10 @@ def prepare_credit_note(
     ), limit
 
 
-def credit_note_limit(store: StateStore, request: InvoiceRequest) -> CreditNoteLimit:
+def note_reservation(store: StateStore, request: InvoiceRequest) -> NoteReservation:
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
-    return _source_limit(request.payload, source, source_key.issue_date)
+    return _source_limit(request, source, source_key.issue_date)
 
 
 def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
@@ -91,20 +99,31 @@ def _authorized_source(store: StateStore, request: InvoiceRequest) -> StateItem:
     return source
 
 
-def _source_limit(
-    credit_note: dict[str, JsonValue], source: StateItem, issue_date: date
-) -> CreditNoteLimit:
+def _source_limit(request: InvoiceRequest, source: StateItem, issue_date: date) -> NoteReservation:
+    note = request.payload
     original = source.attributes
     if any(not isinstance(original.get(field), str) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(UNAVAILABLE)
     if (
-        original.get(BUYER_IDENTITY_FIELDS[0]) == FINAL_CONSUMER
+        request.family is DocumentFamily.DEBIT_NOTE
+        and original.get(BUYER_IDENTITY_FIELDS[0]) == FINAL_CONSUMER
+    ):
+        raise AdmissionError(DEBIT_NOTE_FINAL_CONSUMER_NOT_SUPPORTED)
+    if (
+        request.family is DocumentFamily.CREDIT_NOTE
+        and original.get(BUYER_IDENTITY_FIELDS[0]) == FINAL_CONSUMER
         and issue_date >= FINAL_CONSUMER_RESTRICTION_START
     ):
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_CREDITABLE)
-    if any(credit_note.get(field) != original.get(field) for field in BUYER_IDENTITY_FIELDS):
+    if any(note.get(field) != original.get(field) for field in BUYER_IDENTITY_FIELDS):
         raise AdmissionError(MODIFIED_DOCUMENT_BUYER_MISMATCH)
-    total = original.get(INVOICE_TOTAL)
+    if request.family is DocumentFamily.DEBIT_NOTE:
+        return _debit_reservation(request, source, issue_date)
+    return _credit_reservation(note, source)
+
+
+def _credit_reservation(credit_note: dict[str, JsonValue], source: StateItem) -> NoteReservation:
+    total = source.attributes.get(INVOICE_TOTAL)
     try:
         original_total = amount(total if isinstance(total, str) else None)
     except ValueError:
@@ -113,7 +132,7 @@ def _source_limit(
     if note_total > original_total:
         raise AdmissionError(MODIFIED_DOCUMENT_VALUE_EXCEEDED)
     ceilings, amounts = _vat_limits(credit_note, source)
-    return CreditNoteLimit(
+    return NoteReservation(
         source,
         {RESERVED_CREDIT_CENTS: int(original_total * CENTS_PER_UNIT), **ceilings},
         {RESERVED_CREDIT_CENTS: int(note_total * CENTS_PER_UNIT), **amounts},
@@ -132,9 +151,14 @@ def _vat_limits(
     )
 
 
-def _original_base(source: StateItem, tariff: str) -> int:
+def _invoice_base(source: StateItem, tariff: str) -> int | None:
     base = source.attributes.get(f"{INVOICE_VAT_BASE}{tariff}")
-    if type(base) is not int or base < 0:
+    return base if type(base) is int and base >= 0 else None
+
+
+def _original_base(source: StateItem, tariff: str) -> int:
+    base = _invoice_base(source, tariff)
+    if base is None:
         raise AdmissionError(MODIFIED_DOCUMENT_TAX_RATE_MISMATCH)
     return base
 
@@ -153,3 +177,24 @@ def _source_identity(request: InvoiceRequest, access_key: object) -> AccessKey:
     ):
         raise AdmissionError(MODIFIED_DOCUMENT_NOT_FOUND)
     return source_key
+
+
+def buyer_hash(payload: dict[str, JsonValue]) -> str:
+    name = payload.get("razonSocialComprador")
+    if not isinstance(name, str):
+        raise ValueError("Missing buyer name")
+    return sha256(name.encode()).hexdigest()
+
+
+def _debit_reservation(request: InvoiceRequest, source: StateItem, issued: date) -> NoteReservation:
+    if request.number.issue_date < issued:
+        raise AdmissionError(INVALID_REQUEST)
+    if BUYER_NAME_HASH not in source.attributes or RESERVED_DEBIT_CENTS not in source.attributes:
+        raise AdmissionError(MODIFIED_DOCUMENT_NOT_DEBITABLE)
+    if buyer_hash(request.payload) != source.attributes[BUYER_NAME_HASH]:
+        raise AdmissionError(MODIFIED_DOCUMENT_BUYER_MISMATCH)
+    rates = map(InvoiceTax.read, rows(request.payload["impuestos"]))
+    if any(_invoice_base(source, tax.tariff_key) is None for tax in rates):
+        raise AdmissionError(MODIFIED_DOCUMENT_TAX_RATE_MISMATCH)
+    cents = int(amount(request.payload["valorTotal"]) * CENTS_PER_UNIT)
+    return NoteReservation(source, {}, {RESERVED_DEBIT_CENTS: cents}, RESERVED_DEBIT_CENTS)
