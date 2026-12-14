@@ -139,6 +139,9 @@ def test_signer_rejects_production_settlement() -> None:
 @pytest.mark.parametrize(
     ("changes", "code"),
     [
+        (None, "INVALID_REQUEST"),
+        ({"tipoIdentificacionProveedor": "04"}, "PURCHASE_SETTLEMENT_RUC_SUPPLIER_NOT_SUPPORTED"),
+        ({"razonSocialComprador": "X"}, "INVALID_REQUEST"),
         ({"tipoIdentificacionProveedor": "07"}, "INVALID_REQUEST"),
         (
             {"tipoIdentificacionProveedor": "08"},
@@ -154,6 +157,9 @@ def test_signer_rejects_production_settlement() -> None:
         ({"fechaEmision": "11/12/2026"}, "INVALID_REQUEST"),
     ],
     ids=[
+        "missing-address",
+        "ruc",
+        "buyer-field",
         "consumer",
         "foreign",
         "expenses",
@@ -167,10 +173,15 @@ def test_signer_rejects_production_settlement() -> None:
     ],
 )
 def test_settlement_policy_before_anchor(
-    rig: SigningTestRig, changes: dict[str, JsonValue], code: str
+    rig: SigningTestRig, changes: dict[str, JsonValue] | None, code: str
 ) -> None:
     _enable(rig)
-    rejected = _post(rig, {**SETTLEMENT, **changes}, route=ROUTE)
+    payload = SETTLEMENT.copy()
+    if changes is None:
+        del payload["direccionProveedor"]
+    else:
+        payload.update(changes)
+    rejected = _post(rig, payload, route=ROUTE)
     assert (rejected.status_code, json.loads(rejected.body)) == (
         400 if code == "INVALID_REQUEST" else 422,
         {"code": code},
@@ -179,7 +190,7 @@ def test_settlement_policy_before_anchor(
 
 
 @pytest.mark.arch("§6.2 §7.2")
-@pytest.mark.parametrize("kind", ["04", "05", "06"])
+@pytest.mark.parametrize("kind", ["05", "06"])
 def test_settlement_midnight_and_replay(rig: SigningTestRig, kind: str) -> None:
     _enable(rig)
     rig.series.clock.advance(

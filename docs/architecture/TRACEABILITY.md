@@ -166,6 +166,6 @@
 | --- | --- | --- |
 | §1.1, §4.1, §9, §10.3 | Denegación en producción en alta, corrección y firmante | `test_production_blocks_settlement_before_reservation`, `test_signer_rejects_production_settlement` |
 | §6, §9 P-07 | Perfil y alcance por emisor | `test_settlement_gate_is_strict_and_scoped`, `test_credit_note_route_uses_the_existing_m2m_write_scope` |
-| §2, §4.1, §6.2 | Proveedor, causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
+| §2, §4.1, §6.2 | 03 · Domicilio obligatorio, solo 05/06, rechazo de RUC y campos de comprador sin anclaje (#81), causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
 | §2, §7.2, §7.3 P-05 | XSD, firma, serie, corrección e identidad previa | `test_settlement_schema_signature_series_and_ride`, `test_settlement_correction_preserves_identity`, `test_debit_xml_bytes_remain_unchanged` |
 | §10.3, §10.5 | Entrega de XML y PDF o archivo físico | `test_settlement_uses_shared_delivery` |
