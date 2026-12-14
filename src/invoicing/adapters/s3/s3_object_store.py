@@ -89,13 +89,49 @@ class S3ObjectStore:
             listing.get("NextContinuationToken"),
         )
 
-    def set_tags(self, reference: ObjectRef, tags: "Mapping[str, str]") -> None:
-        self._client.put_object_tagging(
-            Bucket=self._buckets.select(reference.key),
-            Key=reference.key,
-            VersionId=reference.version_id,
-            Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags.items()]},
-        )
+    def set_tags(
+        self, reference: ObjectRef, tags: "Mapping[str, str]", *, missing_ok: bool = False
+    ) -> None:
+        try:
+            self._client.put_object_tagging(
+                Bucket=self._buckets.select(reference.key),
+                Key=reference.key,
+                VersionId=reference.version_id,
+                Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags.items()]},
+            )
+        except ClientError as error:
+            if missing_ok and error.response["Error"].get("Code") in {
+                "404",
+                "NoSuchKey",
+                "NoSuchVersion",
+            }:
+                return
+            raise ObjectUnavailable() from None
+        except BotoCoreError:
+            raise ObjectUnavailable() from None
+
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+        bucket = self._buckets.select(reference.key)
+        try:
+            current = self._client.get_object_retention(
+                Bucket=bucket,
+                Key=reference.key,
+                VersionId=reference.version_id,
+            ).get("Retention", {})
+            protected = current.get("RetainUntilDate")
+            if current.get("Mode") != "GOVERNANCE" or protected is None:
+                raise ObjectUnavailable()
+            if protected >= until:
+                return
+            self._client.put_object_retention(
+                Bucket=bucket,
+                Key=reference.key,
+                VersionId=reference.version_id,
+                Retention={"Mode": "GOVERNANCE", "RetainUntilDate": until},
+                ChecksumAlgorithm="SHA256",
+            )
+        except (ClientError, BotoCoreError):
+            raise ObjectUnavailable() from None
 
     def size(self, reference: ObjectRef) -> int:
         with _manifest_access():

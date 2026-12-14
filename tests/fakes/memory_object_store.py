@@ -25,8 +25,13 @@ class MemoryObjectStore:
         with self._lock:
             self._conflicts.arm(count)
 
-    def expire(self, key: str) -> None:
+    def expire(self, key: str, *, at: datetime | None = None) -> None:
         with self._lock:
+            reference = self._objects[key]
+            protected = self.retention.get(reference)
+            if protected is not None and (at is None or at < protected):
+                raise PreconditionFailed("Retention is active")
+            self.retention.pop(reference, None)
             del self._stored[self._objects.pop(key)]
 
     def mark_deleted(self, key: str) -> None:
@@ -64,9 +69,13 @@ class MemoryObjectStore:
             page = tuple(self._objects[key] for key in keys[:limit])
         return ObjectPage(page, page[-1].key if len(keys) > limit else None)
 
-    def set_tags(self, reference: ObjectRef, tags: Mapping[str, str]) -> None:
+    def set_tags(
+        self, reference: ObjectRef, tags: Mapping[str, str], *, missing_ok: bool = False
+    ) -> None:
         with self._lock:
             stored = self._stored.get(reference)
+            if stored is None and missing_ok:
+                return
             if stored is None:
                 raise PreconditionFailed("Object version does not exist")
             self._stored[reference] = StoredObject(
@@ -97,3 +106,9 @@ class MemoryObjectStore:
             )
             self.retention[copied] = retain_until
             return copied
+
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+        with self._lock:
+            if reference not in self.retention:
+                raise PreconditionFailed("Missing object retention")
+            self.retention[reference] = max(self.retention[reference], until)

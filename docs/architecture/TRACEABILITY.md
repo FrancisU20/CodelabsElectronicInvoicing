@@ -201,3 +201,4 @@
 | §4.1 P-02(b,c), §6.2, §7.1 | Recuperar decisión, intercalar activadores y reproducir el resultado del ganador | `test_batch_activation_race_after_lost_response`, `test_batch_loser_replays_winner_without_activating_own_anchor` |
 | §4.1, §6.2 | Vencimiento y cambio de propietario entre la reserva y la decisión | `test_batch_abandonment_expires_reservation_without_commit`, `test_batch_owner_change_blocks_commit_and_release` |
 | §3, §4.1, §6.2, §7.5 | `ManifestAdmission`, `S3ObjectStore.copy_manifest`, `manifest_rows` | `tests/unit/test_manifest_admission.py`, `tests/unit/adapters/test_manifest_store.py` | T4.5 |
+| §4.1, §7.5, §13 | `ManifestAdmission.protect`, `ManifestAdmission.abandon`, `extend_closed_manifest`, `S3ObjectStore.extend_retention` | `tests/unit/test_manifest_retention.py`, `tests/unit/adapters/test_manifest_store.py` | T4.6 |

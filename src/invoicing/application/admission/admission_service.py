@@ -243,17 +243,26 @@ class AdmissionService:
         self._faults.hit(AFTER_RESERVATION)
         return reservation
 
+    def _prepare_batch_decision(
+        self, request: AdmissionRequest, anchor: AdmissionAnchor
+    ) -> int | None:
+        if not isinstance(request, BatchRequest):
+            return None
+        pending = self._state.pending(request.admission_key, request.scope.environment)
+        if pending is None or not pending.batch or pending.document_id != anchor.document_id:
+            return None
+        if pending.due_at is None or epoch_ms(self._clock.now()) > pending.due_at:
+            return None
+        self._manifests.protect(self._journal, pending)
+        return pending.due_at
+
     def _commit(
         self, request: AdmissionRequest, anchor: AdmissionAnchor, reservation: BusinessReservation
     ) -> AdmissionOutcome:
         existing = self._journal.decision(request.scope.target, request.admission_key)
         if existing is not None:
             return self._resolve(request, anchor, existing, replay=True)
-        deadline = None
-        if isinstance(request, BatchRequest):
-            pending = self._state.pending(request.admission_key, request.scope.environment)
-            if pending is not None and pending.batch and pending.document_id == anchor.document_id:
-                deadline = pending.due_at
+        deadline = self._prepare_batch_decision(request, anchor)
         latest = self._state.reservation_for(request.reservation_key)
         if latest is None or latest != reservation or latest.state != ReservationState.RESERVED:
             concurrent = self._journal.decision(request.scope.target, request.admission_key)

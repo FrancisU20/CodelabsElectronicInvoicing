@@ -103,3 +103,44 @@ def test_manifest_copy_denied_is_a_storage_failure() -> None:
     client.copy_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "CopyObject")
     with pytest.raises(ObjectUnavailable):
         S3ObjectStore(client, BUCKETS).copy_manifest(SOURCE, TARGET.key, UNTIL)
+
+
+def test_extend_retention_guards_version_without_governance_bypass_or_shortening() -> None:
+    client = Mock()
+    store = S3ObjectStore(client, BUCKETS)
+    client.get_object_retention.return_value = {
+        "Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": UNTIL}
+    }
+    store.extend_retention(TARGET, UNTIL)
+    client.get_object_retention.assert_called_once_with(
+        Bucket="journal", Key=TARGET.key, VersionId=TARGET.version_id
+    )
+    client.put_object_retention.assert_not_called()
+    later = UNTIL.replace(month=3)
+    store.extend_retention(TARGET, later)
+    client.put_object_retention.assert_called_once_with(
+        Bucket="journal",
+        Key=TARGET.key,
+        VersionId=TARGET.version_id,
+        Retention={"Mode": "GOVERNANCE", "RetainUntilDate": later},
+        ChecksumAlgorithm="SHA256",
+    )
+
+
+@pytest.mark.parametrize(
+    "operation", ["get_object_retention", "put_object_retention", "put_object_tagging"]
+)
+def test_manifest_protection_errors_become_unavailable(operation: str) -> None:
+    client = Mock()
+    store = S3ObjectStore(client, BUCKETS)
+    client.get_object_retention.return_value = {
+        "Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": UNTIL}
+    }
+    getattr(client, operation).side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, operation
+    )
+    with pytest.raises(ObjectUnavailable):
+        if operation == "put_object_tagging":
+            store.set_tags(TARGET, {"anchored": "true"})
+        else:
+            store.extend_retention(TARGET, UNTIL.replace(month=3))
