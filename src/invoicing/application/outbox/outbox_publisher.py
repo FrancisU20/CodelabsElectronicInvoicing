@@ -101,7 +101,9 @@ class OutboxPublisher:
             return OutboxEffectOutcome.IGNORED
         if intent.state == IntentStatus.DONE:
             return OutboxEffectOutcome.ALREADY_DONE
-        if intent.state != IntentStatus.PUBLISHED or self._publish_lease_is_open(intent):
+        if intent.state == IntentStatus.CLAIMED or self._publish_lease_is_open(intent):
+            return OutboxEffectOutcome.PUBLICATION_PENDING
+        if intent.state != IntentStatus.PUBLISHED:
             return OutboxEffectOutcome.RETRY
         effect = prepare(intent)
         if effect.retry_at is not None:

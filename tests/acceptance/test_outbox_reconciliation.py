@@ -196,7 +196,7 @@ def test_outbox_returns_retry_when_delivery_precedes_publish_confirmation(
         publish(message)
         assert (
             outbox.complete_effect(intent.key, SCOPE.environment, 1, effect)
-            == OutboxEffectOutcome.RETRY
+            == OutboxEffectOutcome.PUBLICATION_PENDING
         )
 
     monkeypatch.setattr(queue, "publish", deliver_immediately)
@@ -240,7 +240,7 @@ def test_local_effect_can_complete_after_failed_republication_lease_expires(
     )
     assert (
         outbox.complete_effect(intent.key, SCOPE.environment, 1, effect)
-        == OutboxEffectOutcome.RETRY
+        == OutboxEffectOutcome.PUBLICATION_PENDING
     )
     clock.advance(TIMING.claim_timeout)
 
