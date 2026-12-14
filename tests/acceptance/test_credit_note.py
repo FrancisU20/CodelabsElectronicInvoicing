@@ -428,7 +428,9 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     signed = source.signed_content(progress)
     rig.xml.validate_signed(signed, rig.access_key(document))
     assert b"<numDocModificado>001-001-000001042</numDocModificado>" in signed
-    assert signed_invoice_fields(signed).total == PAYLOAD["total"]
+    fields = signed_invoice_fields(signed)
+    assert fields.total == PAYLOAD["total"]
+    assert fields.total_label == "Total"
     assert _provider_rucs(signed) == [ISSUER.provider_ruc]
     _deliver(rig, delivery, source, progress)
 

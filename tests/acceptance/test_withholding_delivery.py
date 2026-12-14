@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from reportlab import rl_config
+from reportlab.lib.rl_accel import escapePDF
 
 from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
@@ -75,6 +76,7 @@ RECEIPT: dict[str, JsonValue] = {
         {
             **SUPPORT,
             "codDocSustento": "03",
+            "retenciones": [{**RETENTION, "codigo": "2", "codigoRetencion": "9"}],
             "numDocSustento": "001001000000002",
             "fechaEmisionDocSustento": "02/12/2026",
         },
@@ -115,8 +117,10 @@ def test_withholding_ride_lists_each_support_and_total(signed: bytes) -> None:
             "12/2026",
             "Parte relacionada",
             "(NO)",
-            "Sustento 01",
-            "Sustento 03",
+            "Factura",
+            escapePDF("Liquidación de compra".encode("cp1252")),
+            "Renta",
+            "IVA",
             "100.00",
             "10.00",
             "001001000000001",
@@ -138,6 +142,7 @@ def test_withholding_template_uses_profile_title_and_total(signed: bytes) -> Non
     rendered = render_invoice_email(email_template(), fields)
     assert fields.total == "22.50" and fields.customer_name == "SUJETO SINTETICO"
     assert TITLE in rendered.subject and TITLE in rendered.html and TITLE in rendered.text
+    assert ">Total retenido</th>" in rendered.html and "Total retenido: USD 22.50" in rendered.text
     assert "USD 22.50" in rendered.html and "USD 22.50" in rendered.text
 
 

@@ -108,7 +108,7 @@ def _draft(revision: int, channel: TemplateChannel, definition: JsonValue) -> Te
         raise ValueError("Invalid template fields")
     draft = TemplateRevision.read(revision, channel, fields)
     if isinstance(draft.template, EmailTemplate):
-        allowed = InvoiceTemplateFields("", "", "", "", "").substitutions().keys()
+        allowed = InvoiceTemplateFields("", "", "", "", "", "").substitutions().keys()
         values = (draft.template.subject, draft.template.html, draft.template.text)
         templates = map(Template, values)
         if not all(
