@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from hashlib import sha256
 from json import loads
 
 from aws_lambda_powertools import Logger
@@ -32,30 +33,58 @@ def _record(
 ) -> str | None:
     match record:
         case {"messageId": str(identifier), "body": str(body)}:
+            fields: dict[str, JsonValue] = {
+                "messageId": identifier,
+                "intentIdHash": None,
+                "operation": None,
+                "ApproximateReceiveCount": _receive_count(record),
+            }
             try:
-                return None if _apply(runtime, loads(body), process) else identifier
+                outcome, acknowledged = _apply(runtime, loads(body), process, fields)
             except Exception as error:
-                LOGGER.warning("intent_consumer_failure", error_type=type(error).__name__)
+                fields.update(
+                    result=OutboxEffectOutcome.RETRY.value, error_type=type(error).__name__
+                )
+                LOGGER.warning("intent_consumer_failure", extra=fields)
                 runtime.observer.increment("IntentConsumerFailure")
                 return identifier
+            fields["result"] = outcome.value
+            LOGGER.info("intent_processed", extra=fields)
+            return None if acknowledged else identifier
         case _:
             raise ValueError("Expected an SQS record")
 
 
+def _receive_count(record: JsonValue) -> int | None:
+    match record:
+        case {"attributes": {"ApproximateReceiveCount": str(count)}} if (
+            len(count) <= 10 and count.isascii() and count.isdecimal()
+        ):
+            return int(count)
+        case _:
+            return None
+
+
 def _apply(
-    runtime: Runtime, payload: JsonValue, process: Callable[[OutboxIntent], OutboxEffectOutcome]
-) -> bool:
+    runtime: Runtime,
+    payload: JsonValue,
+    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    fields: dict[str, JsonValue],
+) -> tuple[OutboxEffectOutcome, bool]:
     match payload:
         case {"issuerId": str(issuer), "resourceId": str(resource), "intentId": str(intent_id)}:
             key = StateKey(f"DOC#{resource}", f"INTENT#{intent_id}")
         case _:
-            return False
+            raise ValueError("Invalid intent message")
+    fields["intentIdHash"] = sha256(intent_id.encode()).hexdigest()[:12]
     row = runtime.store.get_strong(key)
     intent = OutboxIntent.read(row, runtime.environment) if row is not None else None
     if intent is None or intent.message.issuer_id != issuer:
-        return True
-    if process(intent) != OutboxEffectOutcome.RETRY:
-        return True
+        return OutboxEffectOutcome.IGNORED, True
+    fields["operation"] = intent.operation
+    outcome = process(intent)
+    if outcome != OutboxEffectOutcome.RETRY:
+        return outcome, True
     latest = runtime.store.get_strong(key)
     saved = OutboxIntent.read(latest, runtime.environment) if latest is not None else None
-    return saved is not None and saved.version != intent.version
+    return outcome, saved is not None and saved.version != intent.version

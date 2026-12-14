@@ -7,6 +7,7 @@ from invoicing.adapters.sqs.sqs_client import SqsClient
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.composition.runtime import Runtime
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.state.state_key import StateKey
 
@@ -16,9 +17,14 @@ PUBLICATION_SECONDS = 360
 
 def outbox(runtime: Runtime) -> OutboxPublisher:
     client = cast(SqsClient, runtime.session.client("sqs"))
+    dispatch_queue = (
+        "BULK_QUEUE"
+        if runtime.settings.get("DISPATCH_LANE") == DispatchLane.BULK
+        else "INTERACTIVE_QUEUE"
+    )
     return OutboxPublisher(
         runtime.store,
-        FairQueue(client, runtime.settings["INTERACTIVE_QUEUE"]),
+        FairQueue(client, runtime.settings[dispatch_queue]),
         runtime.clock,
         OutboxTiming(timedelta(seconds=CLAIM_SECONDS), timedelta(seconds=PUBLICATION_SECONDS)),
         observer=runtime.observer,

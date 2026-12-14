@@ -62,6 +62,16 @@ def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template,
     assert transport.get("FifoQueue", False) is False
     assert transport["VisibilityTimeout"] >= 6 * function["Timeout"]
     assert transport["RedrivePolicy"]["maxReceiveCount"] >= 5
+    role, _attribute = function["Role"]["Fn::GetAtt"]
+    (policy,) = stage2.find_resources(
+        "AWS::IAM::Policy", {"Properties": {"Roles": [{"Ref": role}]}}
+    ).values()
+    send = [
+        statement["Resource"]
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if "sqs:SendMessage" in statement["Action"]
+    ]
+    assert send == ([] if lane == "delivery-worker" else [{"Fn::GetAtt": [queue, "Arn"]}])
 
 
 @pytest.mark.arch("§9")

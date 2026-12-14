@@ -293,7 +293,9 @@ def test_crash_after_sending_records_uncertain_and_never_resends(rig: SigningTes
 
 
 @pytest.mark.arch("P-14")
-def test_p14_waiting_for_a_slot_keeps_the_following_number_out(rig: SigningTestRig) -> None:
+def test_p14_waiting_for_a_slot_keeps_the_following_number_out(
+    rig: SigningTestRig, caplog: pytest.LogCaptureFixture
+) -> None:
     receiver = _receiver(rig, faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})))
     document, dispatch = _signed(rig)
     following = rig.series.admit(1043)
@@ -309,6 +311,58 @@ def test_p14_waiting_for_a_slot_keeps_the_following_number_out(rig: SigningTestR
         == FiscalStatus.ORDER_HOLD
     )
     receiver.receive.assert_not_called()
+
+    _deny_reception_slot_briefly(rig)
+    caplog.clear()
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    log = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name.endswith(".dispatch_invoice")
+    ]
+    (message,) = log
+    details = json.loads(message)
+    assert set(details) == {"event", "reason", "delayMs"}
+    assert details["event"] == "dispatch_deferred" and details["reason"] == "slot"
+    assert 1_000 <= details["delayMs"] < 2_000
+    assert SCOPE.issuer_id not in message and rig.access_key(document) not in message
+    assert document not in message and SCOPE.issuer_ruc not in message
+
+
+@pytest.mark.arch("§7.3 §8")
+def test_slot_deferral_is_redriven_after_its_retry_delay_without_the_reconciler(
+    rig: SigningTestRig,
+) -> None:
+    receiver = _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    document, dispatch = _signed(rig)
+    _deny_reception_slot_briefly(rig)
+    queue = rig.series.queue
+    original = queue.messages()[-1]
+    count = len(queue.messages())
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    (scheduled,) = queue.messages()[count:]
+    (delay,) = queue.delays()[count:]
+    assert scheduled == original
+    assert delay in {1, 2}
+    assert rig.series.attributes(dispatch)["publishCount"] == 2
+    receiver.receive.assert_not_called()
+
+    rig.series.clock.advance(timedelta(seconds=delay))
+    message_key = StateKey(f"DOC#{scheduled.resource_id}", f"INTENT#{scheduled.intent_id}")
+    assert message_key == dispatch
+    assert rig.series.process(message_key) == OutboxEffectOutcome.APPLIED
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SRI_RECEIVED
+    )
+    receiver.receive.assert_called_once()
+
+
+def _deny_reception_slot_briefly(rig: SigningTestRig) -> None:
+    breaker = StateKey(LIMIT_PARTITION, "BREAKER")
+    state = StateItem(breaker, {"openUntil": epoch_ms(rig.series.clock.now()) + 500})
+    rig.series.state.transact((StatePut(state),))
 
 
 @pytest.mark.arch("P-14")

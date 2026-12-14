@@ -361,7 +361,9 @@ def test_authorization_is_published_with_delay_only_to_its_queue(rig: SigningTes
         _poller(rig, authorizer).process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
     )
     authorizer.authorize.assert_not_called()
-    (message,) = queue.messages()
+    message, delayed = queue.messages()
+    assert delayed == message
+    assert queue.delays() == (5, 5)
     assert message.resource_id == document
     assert message.intent_id == intent.sort_key.removeprefix("INTENT#")
     assert message not in rig.series.queue.messages()
@@ -496,18 +498,21 @@ def test_poller_waits_thirty_seconds_then_doubles_without_reusing_receipt_slots(
     rig: SigningTestRig,
 ) -> None:
     document, intent, _ = _start(rig, received=True)
+    queue = _authorize_queue(rig)
     authorizer = Mock()
     authorizer.authorize.return_value = _soap(rig.access_key(document))
     poller = _poller(rig, authorizer)
     _ready(rig, intent)
     before = rig.series.attributes(SERIES.counter)
     assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
-    assert rig.series.attributes(intent)["dueAt"] == epoch_ms(rig.series.clock.now()) + 30_000
+    assert queue.delays()[-1] == 30
+    assert queue.messages()[-1].intent_id == intent.sort_key.removeprefix("INTENT#")
     assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
     assert authorizer.authorize.call_count == 1
     rig.series.clock.advance(timedelta(seconds=30))
     assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
-    assert rig.series.attributes(intent)["dueAt"] == epoch_ms(rig.series.clock.now()) + 60_000
+    assert queue.delays()[-1] == 60
+    assert queue.messages()[-1].intent_id == intent.sort_key.removeprefix("INTENT#")
     assert rig.series.attributes(SERIES.counter) == before
     partition = f"SOAP_LIMIT#{SCOPE.environment}#autorizacionComprobante"
     assert "holder" not in rig.series.attributes(StateKey(partition, "SLOT#0"))

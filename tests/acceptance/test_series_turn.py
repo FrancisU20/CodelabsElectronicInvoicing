@@ -26,6 +26,7 @@ from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.application.series.series_turn_worker import SeriesTurnWorker
 from invoicing.application.series.series_turns import (
+    CLIENT_BLOCK_RETRY,
     ORDER_HOLD_MAX,
     SERIES_GAP_STILL_OPEN_METRIC,
     SERIES_NOT_INITIALIZED_METRIC,
@@ -164,13 +165,19 @@ class SeriesTestRig:
         assert self.outbox.publish_pending(intent, SCOPE.environment)
         return self.process(intent)
 
+    def assert_delayed_intent(self, intent: StateKey, delay: timedelta) -> None:
+        message = self.queue.messages()[-1]
+        assert message.resource_id == intent.partition_key.removeprefix("DOC#")
+        assert message.intent_id == intent.sort_key.removeprefix("INTENT#")
+        assert self.queue.delays()[-1] == delay.total_seconds()
+
     def active_gap(self) -> tuple[str, StateKey]:
         self.initializer.execute(SERIES, CUT)
         waiting = self.admit(1043)
         (intent,) = self.intents(waiting)
         assert self.start(waiting) == OutboxEffectOutcome.RETRY
+        self.assert_delayed_intent(intent, ORDER_HOLD_MAX)
         self.clock.advance(ORDER_HOLD_MAX)
-        assert self.outbox.reconcile(intent, SCOPE.environment)
         assert self.process(intent) == OutboxEffectOutcome.RETRY
         return waiting, intent
 
@@ -248,8 +255,8 @@ def test_turn_waits_with_series_not_initialized_and_continues_after_initializati
     assert rig.state.get_strong(SERIES.counter) is None
 
     rig.initializer.execute(SERIES, CUT)
+    rig.assert_delayed_intent(intent, ORDER_HOLD_MAX)
     rig.clock.advance(ORDER_HOLD_MAX)
-    assert rig.outbox.reconcile(intent, SCOPE.environment)
     assert rig.process(intent) == OutboxEffectOutcome.APPLIED
     assert rig.attributes(intent)["state"] == IntentStatus.DONE
     resumed = rig.attributes(document_header_key(document))
@@ -601,8 +608,8 @@ def test_wait_restarts_the_hold_window_before_reporting_the_gap_again(rig: Serie
     assert rig.attributes(document_header_key(waiting))["fiscalStatus"] == FiscalStatus.ORDER_HOLD
     assert SERIES_GAP_STILL_OPEN_METRIC not in rig.observer.metrics
 
+    rig.assert_delayed_intent(intent, ORDER_HOLD_MAX)
     rig.clock.advance(ORDER_HOLD_MAX)
-    assert rig.outbox.reconcile(intent, SCOPE.environment)
     assert rig.process(intent) == OutboxEffectOutcome.RETRY
     assert (
         rig.attributes(document_header_key(waiting))["fiscalStatus"]
@@ -661,12 +668,9 @@ def test_blocked_client_is_retried_before_taking_the_turn(rig: SeriesTestRig) ->
     assert rig.claims.read(SERIES.claim(1042)) is None
     assert "DispatchBlockedByClient" in rig.observer.metrics
     (intent,) = rig.intents(document)
-    assert rig.attributes(intent)["dueAt"] == int(
-        (START + timedelta(seconds=60)).timestamp() * 1000
-    )
+    rig.assert_delayed_intent(intent, CLIENT_BLOCK_RETRY)
     rig.state.transact((StatePut(StateItem(profile, {})),))
-    rig.clock.advance(timedelta(seconds=60))
-    assert rig.outbox.reconcile(intent, SCOPE.environment)
+    rig.clock.advance(CLIENT_BLOCK_RETRY)
     assert rig.process(intent) == OutboxEffectOutcome.APPLIED
 
 
@@ -739,6 +743,4 @@ def test_client_check_failure_retries_with_its_own_metric(
     assert "ClientCheckUnavailable" in rig.observer.metrics
     assert "DispatchBlockedByClient" not in rig.observer.metrics
     (intent,) = rig.intents(document)
-    assert rig.attributes(intent)["dueAt"] == int(
-        (START + timedelta(seconds=60)).timestamp() * 1000
-    )
+    rig.assert_delayed_intent(intent, CLIENT_BLOCK_RETRY)
