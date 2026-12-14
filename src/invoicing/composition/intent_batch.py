@@ -85,15 +85,8 @@ def _apply(
     fields["operation"] = intent.operation
     outcome = _process(runtime, intent, process)
     if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
-        row = runtime.store.get_strong(key)
-        confirmed = OutboxIntent.read(row, runtime.environment) if row is not None else None
-        if (
-            confirmed is None
-            or confirmed.state != IntentStatus.PUBLISHED
-            or confirmed.publishing
-            or confirmed.message.issuer_id != issuer
-            or confirmed.revision != intent.revision
-        ):
+        confirmed = _confirmed_publication(runtime, key, intent)
+        if confirmed is None:
             return outcome, False
         intent = confirmed
         outcome = _process(runtime, intent, process)
@@ -104,6 +97,20 @@ def _apply(
     latest = runtime.store.get_strong(key)
     saved = OutboxIntent.read(latest, runtime.environment) if latest is not None else None
     return outcome, saved is not None and saved.version != intent.version
+
+
+def _confirmed_publication(
+    runtime: Runtime, key: StateKey, intent: OutboxIntent
+) -> OutboxIntent | None:
+    row = runtime.store.get_strong(key)
+    confirmed = OutboxIntent.read(row, runtime.environment) if row is not None else None
+    if (
+        confirmed is not None
+        and confirmed.state == IntentStatus.PUBLISHED
+        and confirmed.message.issuer_id == intent.message.issuer_id
+    ):
+        return confirmed
+    return None
 
 
 def _process(

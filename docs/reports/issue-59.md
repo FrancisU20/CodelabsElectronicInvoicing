@@ -8,6 +8,8 @@ El cambio de reloj permite registrar y enviar en la misma ejecución. El consumi
 - **Entrega temprana.** `OutboxPublisher.apply_effect` devuelve `PUBLICATION_PENDING` si ve `CLAIMED` o un lease de publicación abierto. El consumidor cuenta cada resultado de este tipo en `IntentPublicationPending` y relee con lectura fuerte. Si encuentra la misma revisión y emisor en `PUBLISHED` y sin `PUBLISHING`, procesa una sola vez más en la misma invocación y aplica la regla de confirmación al nuevo resultado. Si sigue pendiente, SQS conserva el mensaje para reentrega. La operación mantiene un único log de resultado por mensaje.
 - Se actualizó mecánicamente el resultado esperado en la prueba indicada por el dictamen y en `test_local_effect_can_complete_after_failed_republication_lease_expires`. Esta segunda prueba ejerce el mismo contrato con el lease de republicación abierto y sigue verificando que el efecto se aplica después de su vencimiento. Solo cambió el enum esperado en ambas pruebas.
 
+La revisión extrajo la relectura fuerte a `_confirmed_publication`, que acepta un intento `PUBLISHED` del mismo emisor y delega la detección del lease abierto a `apply_effect`.
+
 ## Mutaciones
 
 La copia aislada se ejecutó con `PYTHONPATH=<árbol mutado>/src:<árbol mutado>` y `PYTHONDONTWRITEBYTECODE=1`. Se confirmó que ambos módulos se importaron de la copia y que no se produjo `__pycache__`. Pasaron los tres casos sin cambios y los tres casos de una mutación neutra ejecutada antes de las dos mutaciones de regresión.
