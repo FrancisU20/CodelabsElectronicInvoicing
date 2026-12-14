@@ -82,7 +82,10 @@ def _generic_story(
 def _fiscal_sections(
     root: etree._Element, information: etree._Element, profile: DocumentXmlProfile
 ) -> tuple[Flowable, ...]:
-    if root.findtext("infoTributaria/codDoc") == DocumentFamily.WITHHOLDING:
+    family = root.findtext("infoTributaria/codDoc")
+    if family == DocumentFamily.REMISSION_GUIDE:
+        return _transport(root, information, profile)
+    if family == DocumentFamily.WITHHOLDING:
         return (
             *(_support_table(support) for support in root.findall("docsSustento/docSustento")),
             Spacer(1, 10),
@@ -90,6 +93,80 @@ def _fiscal_sections(
         )
     fiscal = RideFiscalData.read(root, information)
     return (_detail(fiscal.lines), *_summary(fiscal))
+
+
+def _transport(
+    root: etree._Element, info: etree._Element, profile: DocumentXmlProfile
+) -> tuple[Flowable, ...]:
+    destination = root.find("destinatarios/destinatario")
+    if destination is None:
+        raise ValueError("Missing guide recipient")
+    carrier = info.findtext("tipoIdentificacionTransportista", "")
+    identities = {"04": "RUC", "05": "Cédula", "06": "Pasaporte"}
+    return (
+        _table([["Fecha de emisión", profile.issue_date(root)]], [150, 367]),
+        _fields(
+            info,
+            (
+                ("Transportista", "razonSocialTransportista"),
+                (identities.get(carrier, carrier), "rucTransportista"),
+                ("Placa", "placa"),
+                ("Partida", "dirPartida"),
+                ("Inicio del traslado", "fechaIniTransporte"),
+                ("Fin del traslado", "fechaFinTransporte"),
+            ),
+        ),
+        _destination_fields(destination),
+        *_guide_support(destination),
+        Spacer(1, 10),
+        _goods_table(destination),
+    )
+
+
+def _destination_fields(destination: etree._Element) -> Table:
+    return _fields(
+        destination,
+        (
+            ("Destinatario", "razonSocialDestinatario"),
+            ("Identificación", "identificacionDestinatario"),
+            ("Dirección", "dirDestinatario"),
+            ("Motivo", "motivoTraslado"),
+            ("Ruta", "ruta"),
+            ("Establecimiento", "codEstabDestino"),
+            ("Documento aduanero", "docAduaneroUnico"),
+        ),
+    )
+
+
+def _guide_support(destination: etree._Element) -> tuple[Flowable, ...]:
+    kind = destination.findtext("codDocSustento")
+    if not kind:
+        return ()
+    return (
+        _fields(
+            destination,
+            (
+                (SUPPORT_NAMES.get(kind, kind), "numDocSustento"),
+                ("Emisión del sustento", "fechaEmisionDocSustento"),
+                ("Autorización del sustento", "numAutDocSustento"),
+            ),
+        ),
+    )
+
+
+def _goods_table(destination: etree._Element) -> Table:
+    rows = [
+        ["Código", "Descripción", "Cantidad"],
+        *(
+            [
+                line.findtext("codigoInterno") or line.findtext("codigoAdicional") or "",
+                line.findtext("descripcion", ""),
+                line.findtext("cantidad", ""),
+            ]
+            for line in destination.findall("detalles/detalle")
+        ),
+    ]
+    return _table(rows, [110, 290, 117], header_rows=1)
 
 
 def _support_table(support: etree._Element) -> Table:

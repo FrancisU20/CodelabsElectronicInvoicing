@@ -138,3 +138,12 @@
 | §7.1, §9, §10.2 | Permisos de estado por acción y familia de claves | `test_table_access_scopes_workers_by_action_and_partition`, `test_delivery_role_can_record_the_first_deferral_in_one_transaction` | T2.10, T2.15 |
 | §4.1, §6.2, §10.5, §17 P-03 y P-09 | Reentrega, expediente de anulación y exclusión con notas | `test_document_action_replays_after_thirty_days_with_same_and_new_transport_keys`, `test_redelivery_uses_the_pinned_authorized_revision_and_sends_once`, `test_cancellation_keeps_authorization_and_records_the_confirmed_result`, `test_cancellation_rejects_a_final_consumer_invoice`, `test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_request`, `test_credit_note_and_cancellation_cannot_reserve_the_same_invoice`, `test_confirmed_credit_note_cancellation_releases_the_invoice_balance_once`, `test_second_cancellation_reference_is_rejected_when_a_case_is_already_recorded` | T3.3 · N3, N4 y escenario 10 |
 | §4.1, §6.1, §7.1, §9, §10.4, §17 | Factura individual y contrato AWS de recuperación | Suite de integración en dev y [resultado de T2.12](../reports/T2.12.md) | T2.12 |
+
+### T3.6 · Guía de remisión
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §2, §2.2, §4.1 | Fechas, transportista, sustento, destinatario y cantidades antes de anclar | `test_guide_rejects_invalid_transport_before_anchor`, `test_guide_support_and_goods_contract`, `test_guide_uses_continental_midnight` |
+| §6, §9 P-07 | Admisión, replay y aislamiento | `test_guide_gate_and_replay_are_scoped`, `test_credit_note_route_uses_the_existing_m2m_write_scope`, `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue` |
+| §2, §7.2, §7.3 P-05 | Serie 06, XSD, firma, corrección y compatibilidad | `test_guide_signs_the_rendered_110_schema`, `test_guide_correction_keeps_key_and_checks_gate`, `test_withholding_xml_bytes_remain_unchanged` |
+| §9, §10.3, §10.5 | RIDE y entrega sin importe | `test_guide_ride_describes_transport_and_goods`, `test_guide_delivery_shows_transport_start_without_currency` |

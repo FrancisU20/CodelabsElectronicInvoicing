@@ -18,6 +18,10 @@ from invoicing.application.admission.admission_error import (
     MODIFIED_DOCUMENT_VALUE_EXCEEDED,
     NOT_CONFIRMED,
     NOT_FOUND,
+    REMISSION_FOREIGN_CARRIER_NOT_SUPPORTED,
+    REMISSION_GUIDE_DISABLED,
+    REMISSION_MULTIPLE_RECIPIENTS_NOT_SUPPORTED,
+    REMISSION_SUPPORT_NOT_SUPPORTED,
     REVISION_CONFLICT,
     UNAVAILABLE,
     WITHHOLDING_DISABLED,
@@ -39,7 +43,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
-from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE, WITHHOLDING
+from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE, WAYBILL, WITHHOLDING
 
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -51,6 +55,10 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
     CREDIT_NOTE_DISABLED: (403, {}),
+    REMISSION_GUIDE_DISABLED: (403, {}),
+    REMISSION_SUPPORT_NOT_SUPPORTED: (422, {}),
+    REMISSION_FOREIGN_CARRIER_NOT_SUPPORTED: (422, {}),
+    REMISSION_MULTIPLE_RECIPIENTS_NOT_SUPPORTED: (422, {}),
     WITHHOLDING_DISABLED: (403, {}),
     WITHHOLDING_SUPPORT_NOT_SUPPORTED: (422, {}),
     WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED: (422, {}),
@@ -84,6 +92,7 @@ class InvoiceHandler:
         family = {
             f"{issuer_path}/{INVOICE}": DocumentFamily.INVOICE,
             f"{issuer_path}/{CREDIT_NOTE}": DocumentFamily.CREDIT_NOTE,
+            f"{issuer_path}/{WAYBILL}": DocumentFamily.REMISSION_GUIDE,
             f"{issuer_path}/{WITHHOLDING}": DocumentFamily.WITHHOLDING,
         }.get(request.path)
         if request.method == "POST" and family is not None:

@@ -7,6 +7,10 @@ from invoicing.application.admission.correction_identity import (
     CORRECTION_OPERATION,
     CorrectionIdentity,
 )
+from invoicing.application.admission.remission_policy import (
+    canonicalize_guide,
+    validate_transport_dates,
+)
 from invoicing.application.admission.withholding_policy import (
     require_domestic_invoice_support,
     validate_withholding,
@@ -30,6 +34,7 @@ OPERATIONS = {
     DocumentFamily.INVOICE: INVOICE_OPERATION,
     DocumentFamily.CREDIT_NOTE: CREDIT_NOTE_OPERATION,
     DocumentFamily.WITHHOLDING: WITHHOLDING_OPERATION,
+    DocumentFamily.REMISSION_GUIDE: "REMISSION_GUIDE",
 }
 MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
 MODIFIED_NUMBER = "numDocModificado"
@@ -81,6 +86,8 @@ class InvoiceRequest:
         normalized["fechaEmision"] = number.issue_date.isoformat()
         if family is DocumentFamily.WITHHOLDING:
             validate_withholding(normalized, number.issue_date)
+        if family is DocumentFamily.REMISSION_GUIDE:
+            validate_transport_dates(normalized, number.issue_date)
         operation = OPERATIONS[family]
         key = AdmissionKey(
             scope.environment, scope.issuer_id, scope.client_id, operation, idempotency_key
@@ -103,7 +110,7 @@ def _validate_payload(
     external_id = payload.get("externalId")
     if not isinstance(external_id, str) or not external_id:
         raise ValueError("External ID is required")
-    if family is not DocumentFamily.WITHHOLDING:
+    if family in (DocumentFamily.INVOICE, DocumentFamily.CREDIT_NOTE):
         InvoiceBody.read(payload, family)
     delivery_recipient(payload)
     if family is DocumentFamily.CREDIT_NOTE:
@@ -129,4 +136,6 @@ def _canonicalize(
     if family is DocumentFamily.WITHHOLDING:
         require_domestic_invoice_support(payload)
         return canonicalize_withholding(payload)
+    if family is DocumentFamily.REMISSION_GUIDE:
+        return canonicalize_guide(payload)
     return canonicalize_invoice(payload, family)

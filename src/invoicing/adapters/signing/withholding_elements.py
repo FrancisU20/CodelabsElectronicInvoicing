@@ -1,9 +1,10 @@
 from lxml import etree
 from lxml.builder import E
 
+from invoicing.adapters.signing.xml_fields import xml_fields
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.domain.withholding.withholding_payload import rows
+from invoicing.domain.payload_rows import rows
 from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 
 SUBJECT_FIELDS = (
@@ -50,7 +51,7 @@ def withholding_elements(
         E.infoCompRetencion(
             E.fechaEmision(key.issue_date.strftime("%d/%m/%Y")),
             E.obligadoContabilidad("SI" if issuer.accounting_required else "NO"),
-            *_fields(payload, SUBJECT_FIELDS),
+            *xml_fields(payload, SUBJECT_FIELDS),
         ),
         E.docsSustento(*map(_support, rows(payload.get("docsSustento")))),
     )
@@ -60,7 +61,7 @@ def _support(support: dict[str, JsonValue]) -> etree._Element:
     if support.keys() - SUPPORT_GROUPS - set(SUPPORT_FIELDS):
         raise ValueError("Unexpected withholding support fields")
     return E.docSustento(
-        *_fields(support, SUPPORT_FIELDS),
+        *xml_fields(support, SUPPORT_FIELDS),
         _group(
             support.get("impuestosDocSustento"),
             "impuestosDocSustento",
@@ -76,14 +77,4 @@ def _group(value: JsonValue, container: str, entry: str, fields: tuple[str, ...]
     records = rows(value)
     if any(record.keys() - set(fields) for record in records):
         raise ValueError("Unexpected withholding row fields")
-    return E(container, *(E(entry, *_fields(record, fields)) for record in records))
-
-
-def _fields(record: dict[str, JsonValue], fields: tuple[str, ...]) -> tuple[etree._Element, ...]:
-    return tuple(E(field, _text(record[field])) for field in fields if field in record)
-
-
-def _text(value: JsonValue) -> str:
-    if not isinstance(value, str):
-        raise ValueError("Expected a withholding XML string")
-    return value
+    return E(container, *(E(entry, *xml_fields(record, fields)) for record in records))

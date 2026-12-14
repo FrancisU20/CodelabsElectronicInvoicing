@@ -150,6 +150,10 @@ def _dispatch_withholding(rig: SigningTestRig, reception: SriReception) -> str:
     _authorize_queue(rig)
     _receiver(rig, reception)
     document = _signed_withholding(rig, RECEIPT)
+    return _dispatch_signed(rig, document)
+
+
+def _dispatch_signed(rig: SigningTestRig, document: str) -> str:
     dispatch = next(
         key
         for key in rig.series.intents(document)
