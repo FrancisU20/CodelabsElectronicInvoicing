@@ -86,7 +86,7 @@ class InvoiceRequest:
         payload: dict[str, PayloadValue],
         family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
-        canonical = _canonicalize(payload, family)
+        canonical = canonicalize_document(payload, family)
         normalized, external_id = _validate_payload(normalize_payload(canonical), family)
         number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
@@ -143,16 +143,17 @@ def _validate_note(payload: dict[str, JsonValue], family: DocumentFamily) -> Non
         raise ValueError("Invalid modified document or reason")
 
 
-def _canonicalize(
-    payload: dict[str, PayloadValue], family: DocumentFamily
+def canonicalize_document(
+    payload: dict[str, PayloadValue], family: DocumentFamily, *, defer_policy: bool = False
 ) -> dict[str, PayloadValue]:
     if family is DocumentFamily.WITHHOLDING:
-        require_domestic_invoice_support(payload)
+        if not defer_policy:
+            require_domestic_invoice_support(payload)
         return canonicalize_withholding(payload)
     if family is DocumentFamily.REMISSION_GUIDE:
-        return canonicalize_guide(payload)
+        return canonicalize_guide(payload, defer_policy=defer_policy)
     if family is DocumentFamily.DEBIT_NOTE:
         return canonicalize_debit(payload)
-    if family is DocumentFamily.PURCHASE_SETTLEMENT:
+    if family is DocumentFamily.PURCHASE_SETTLEMENT and not defer_policy:
         validate_settlement(payload)
     return canonicalize_invoice(payload, family)

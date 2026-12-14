@@ -22,3 +22,7 @@ def admission_key_from_state(key: StateKey) -> str | None:
 
 def document_header_key(document_id: str) -> StateKey:
     return StateKey(f"DOC#{document_id}", "HEADER")
+
+
+def batch_reference_key(target: AdmissionTarget, external_id: str) -> StateKey:
+    return StateKey(f"ISSUER#{target.issuer_id}#{target.environment}", f"BATCHREF#{external_id}")
