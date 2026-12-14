@@ -5,9 +5,11 @@ from botocore.config import Config
 
 from invoicing.adapters.lambda_invoke.lambda_invoice_mapper import LambdaInvoiceMapper
 from invoicing.adapters.s3.s3_download_url_signer import S3DownloadUrlSigner
+from invoicing.adapters.s3.s3_upload_url_signer import S3UploadUrlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.document_actions.action_admission import ActionAdmission
@@ -58,6 +60,7 @@ def _api() -> tuple[Runtime, M2mHandler]:
         gaps=GapResolutionHandler(
             ResolveSeriesGap(runtime.store, SeriesClaims(objects), runtime.clock, runtime.observer)
         ),
+        uploads=_uploads(runtime),
         downloads=_downloads(runtime),
         capacity=DeliveryCapacity(
             runtime.store,
@@ -86,6 +89,14 @@ def _invoice_mapper(runtime: Runtime) -> Callable[[AdmissionScope, str], str] | 
         runtime.settings[INVOICE_MAPPER_CLIENT],
         runtime.settings[INVOICE_MAPPER_ISSUER],
     ).prepare
+
+
+def _uploads(runtime: Runtime) -> BatchUploads | None:
+    bucket = runtime.settings.get("STAGING_BUCKET")
+    if not bucket:
+        return None
+    signer = S3UploadUrlSigner(runtime.session.client("s3", config=S3_CONFIG), bucket)
+    return BatchUploads(signer, runtime.clock)
 
 
 def _downloads(runtime: Runtime) -> DownloadUrls:

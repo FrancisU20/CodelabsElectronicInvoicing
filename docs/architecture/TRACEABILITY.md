@@ -160,6 +160,14 @@
 | §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
 | §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |
 
+### T4.4 · Carga temporal de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §4.1, §6, §9 | Emisión sin admisión ni eventos, escritura condicional, sin registrar contenido ni URL | `test_batch_upload_only_issues_a_private_conditional_url`, `test_staging_signature_requires_if_none_match`, `test_signing_failure_hides_sensitive_details` |
+| §3, §6, §9 | Aislamiento por cliente, emisor y ambiente, revocación, vigencia y configuración ausente | `test_staging_key_rejects_foreign_uploads`, `test_batch_upload_refuses_revoked_access_immediately`, `test_upload_expiry_counts_authorization_latency`, `test_missing_staging_bucket_fails_closed`, `test_each_route_requires_its_scope` |
+| §7.5 | Expiración de la versión actual en `staging/` a los siete días | `test_foundation_lifecycle_matches_retention_table` |
+
 ### T3.8 · Liquidación de compra
 
 | Sección | Comportamiento | Pruebas |
