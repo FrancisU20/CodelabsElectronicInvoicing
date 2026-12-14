@@ -25,6 +25,7 @@ class DocumentXmlProfile:
     body: Callable[[InvoiceIssuer, AccessKey, dict[str, JsonValue]], tuple[etree._Element, ...]]
     recipient_name: str = "razonSocialComprador"
     sum_path: str | None = None
+    total_label: str = "Total"
 
     def total_text(self, root: etree._Element) -> str:
         if self.total:
@@ -74,6 +75,7 @@ XML_PROFILES = {
         "Comprobante de retención electrónico",
         withholding_elements,
         recipient_name="razonSocialSujetoRetenido",
+        total_label="Total retenido",
         sum_path="docsSustento/docSustento/retenciones/retencion/valorRetenido",
     ),
 }

@@ -64,6 +64,7 @@ def test_codelabs_email_renders_amount_and_escapes_customer_name() -> None:
 
     assert "&lt;Client &amp; Partner&gt;" in email.html
     assert "<Client & Partner>" not in email.html
+    assert ">Total</th>" in email.html and "Total: USD 103.50" in email.text
     assert "USD 103.50" in email.html and "USD 103.50" in email.text
     assert fields.invoice_number in email.subject
 

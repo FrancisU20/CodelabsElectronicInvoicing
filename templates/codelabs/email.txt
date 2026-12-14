@@ -4,7 +4,7 @@ Te enviamos el comprobante emitido por Codelabs.
 
 Documento N.º ${invoice_number}
 Fecha de emisión: ${issue_date}
-Total: USD ${total}
+${total_label}: USD ${total}
 
 ${document_title} (XML) y representación impresa (PDF/RIDE).
 Conserva ambos archivos para tu respaldo.

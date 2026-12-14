@@ -15,4 +15,5 @@ def signed_invoice_fields(invoice: bytes) -> InvoiceTemplateFields:
         root.findtext(f"{profile.information}/fechaEmision") or "",
         profile.total_text(root),
         profile.title,
+        profile.total_label,
     )

@@ -19,6 +19,8 @@ from invoicing.domain.document_family import DocumentFamily
 BLUE = colors.HexColor("#173851")
 LIGHT = colors.HexColor("#E8F0F5")
 BODY = getSampleStyleSheet()["Normal"]
+SUPPORT_NAMES = {"01": "Factura", "03": "Liquidación de compra"}
+TAX_NAMES = {"1": "Renta", "2": "IVA", "6": "ISD"}
 
 
 class InvoiceRide:
@@ -84,7 +86,7 @@ def _fiscal_sections(
         return (
             *(_support_table(support) for support in root.findall("docsSustento/docSustento")),
             Spacer(1, 10),
-            _table([["Total retenido", profile.total_text(root)]], [407, 110]),
+            _table([[profile.total_label, profile.total_text(root)]], [407, 110]),
         )
     fiscal = RideFiscalData.read(root, information)
     return (_detail(fiscal.lines), *_summary(fiscal))
@@ -93,20 +95,28 @@ def _fiscal_sections(
 def _support_table(support: etree._Element) -> Table:
     number = support.findtext("numDocSustento", "")
     kind = support.findtext("codDocSustento", "")
+    name = SUPPORT_NAMES.get(kind, kind)
     issued = support.findtext("fechaEmisionDocSustento", "")
-    columns = ("codigo", "codigoRetencion", "baseImponible", "porcentajeRetener", "valorRetenido")
     rows = [
-        [f"Sustento {kind}   |   N.º {number}   |   Fecha de emisión {issued}", "", "", "", ""],
+        [f"Sustento {name}   |   N.º {number}   |   Fecha de emisión {issued}", "", "", "", ""],
         ["Impuesto", "Código", "Base imponible", "Porcentaje (%)", "Valor retenido"],
-        *(
-            [entry.findtext(field, "") for field in columns]
-            for entry in support.findall("retenciones/retencion")
-        ),
+        *map(_retention_row, support.findall("retenciones/retencion")),
     ]
     table = _table(rows, [78, 80, 130, 110, 119], header_rows=2)
     table.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0))]))
     table.spaceBefore = 8
     return table
+
+
+def _retention_row(entry: etree._Element) -> list[str]:
+    tax = entry.findtext("codigo", "")
+    return [
+        TAX_NAMES.get(tax, tax),
+        entry.findtext("codigoRetencion", ""),
+        entry.findtext("baseImponible", ""),
+        entry.findtext("porcentajeRetener", ""),
+        entry.findtext("valorRetenido", ""),
+    ]
 
 
 def _identity(
