@@ -17,7 +17,10 @@ ISSUED = "M2mTokensIssued"
 CLOUDTRAIL_STATE = "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"
 
 
-def token_event_pattern(pool_id: str, clients: tuple[str, ...]) -> dict[str, object]:
+def token_event_pattern(
+    pool_id: str, clients: tuple[str, ...], *, basic: bool = False
+) -> dict[str, object]:
+    request_client = [{"exists": False}] if basic else list(clients)
     return {
         "source": ["aws.cognito-idp"],
         "detail-type": ["AWS Service Event via CloudTrail"],
@@ -28,9 +31,10 @@ def token_event_pattern(pool_id: str, clients: tuple[str, ...]) -> dict[str, obj
                 "userPoolId": [pool_id],
                 "requestParameters": {
                     "grant_type": ["client_credentials"],
-                    "client_id": list(clients),
+                    "client_id": request_client,
                 },
                 "responseParameters": {"status": [200]},
+                **({"clientId": list(clients)} if basic else {}),
             },
         },
     }
@@ -54,26 +58,8 @@ def monitor_m2m(
         log_group_name="/aws/events/invoicing-dev-m2m",
     )
     group.add_to_resource_policy(_event_log_policy(group))
-    rule = events.CfnRule(
-        scope,
-        "M2mEvents",
-        state=CLOUDTRAIL_STATE,
-        event_pattern=token_event_pattern(pool_id, clients),
-        targets=[
-            events.CfnRule.TargetProperty(
-                arn=group.log_group_arn,
-                id="LogIssuedTokens",
-                input_transformer=events.CfnRule.InputTransformerProperty(
-                    input_paths_map={
-                        "client": "$.detail.additionalEventData.requestParameters.client_id[0]",
-                        "timestamp": "$.time",
-                    },
-                    input_template=r'{"timestamp":<timestamp>,"message":"{\"ClientId\":\"<client>\"}"}',
-                ),
-            )
-        ],
-    )
-    rule.node.add_dependency(group)
+    _token_rule(scope, group, token_event_pattern(pool_id, clients))
+    _token_rule(scope, group, token_event_pattern(pool_id, clients, basic=True), basic=True)
     logs.CfnMetricFilter(
         scope,
         "TokenMetric",
@@ -97,6 +83,35 @@ def monitor_m2m(
             (_alarm(scope, index, client, threshold) for index, client in enumerate(clients)),
         )
     )
+
+
+def _token_rule(
+    scope: Construct, group: logs.ILogGroup, pattern: dict[str, object], *, basic: bool = False
+) -> None:
+    rule = events.CfnRule(
+        scope,
+        "M2mBasicEvents" if basic else "M2mEvents",
+        state=CLOUDTRAIL_STATE,
+        event_pattern=pattern,
+        targets=[
+            events.CfnRule.TargetProperty(
+                arn=group.log_group_arn,
+                id="LogIssuedTokens",
+                input_transformer=events.CfnRule.InputTransformerProperty(
+                    input_paths_map={
+                        "client": (
+                            "$.detail.additionalEventData.clientId"
+                            if basic
+                            else "$.detail.additionalEventData.requestParameters.client_id[0]"
+                        ),
+                        "timestamp": "$.time",
+                    },
+                    input_template=r'{"timestamp":<timestamp>,"message":"{\"ClientId\":\"<client>\"}"}',
+                ),
+            )
+        ],
+    )
+    rule.node.add_dependency(group)
 
 
 def _alarm(scope: Construct, index: int, client: str, threshold: int) -> cloudwatch.Alarm:

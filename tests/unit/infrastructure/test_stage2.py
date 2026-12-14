@@ -8,7 +8,7 @@ from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
 from infra.app import create_app
-from infra.m2m_events import ISSUED, monitor_m2m, token_event_pattern
+from infra.m2m_events import ISSUED, monitor_m2m
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
 from infra.settings import Targets
@@ -140,8 +140,8 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
     )
 
 
-@pytest.mark.arch("§11")
-def test_existing_management_trail_has_per_client_alarms_without_another_trail() -> None:
+@pytest.fixture(scope="module")
+def m2m_template() -> Template:
     stack = Stack(App(), "Existing")
     monitor_m2m(
         stack,
@@ -151,12 +151,29 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail()
         threshold=12,
         alarm_topic=sns.Topic(stack, "FixtureTopic"),
     )
-    template = Template.from_stack(stack)
+    return Template.from_stack(stack)
+
+
+@pytest.mark.arch("§11")
+def test_existing_management_trail_has_per_client_alarms_without_another_trail(
+    m2m_template: Template,
+) -> None:
+    template = m2m_template
     template.resource_count_is("AWS::CloudTrail::Trail", 0)
     template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
     template.has_resource_properties(
         "AWS::Events::Rule", {"State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"}
     )
+    targets = {
+        name: resource["Properties"]["Targets"][0]
+        for name, resource in template.find_resources("AWS::Events::Rule").items()
+    }
+    assert targets["M2mEvents"]["Arn"] == targets["M2mBasicEvents"]["Arn"]
+    form = targets["M2mEvents"]["InputTransformer"]
+    basic = targets["M2mBasicEvents"]["InputTransformer"]
+    assert form["InputTemplate"] == basic["InputTemplate"]
+    assert form["InputPathsMap"]["client"].endswith(".requestParameters.client_id[0]")
+    assert basic["InputPathsMap"]["client"].endswith(".additionalEventData.clientId")
     template.resource_count_is("AWS::CloudWatch::Alarm", 2)
     alarms = [
         entry["Properties"] for entry in template.find_resources("AWS::CloudWatch::Alarm").values()
@@ -173,22 +190,79 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail()
 
 @pytest.mark.arch("§11")
 @pytest.mark.parametrize(
-    ("pool", "client", "grant", "status", "expected"),
+    ("pool", "form_client", "basic_client", "grant", "status", "expected"),
     [
-        ("fixture-pool", "fixture-a", "client_credentials", 200, True),
-        ("other-pool", "fixture-a", "client_credentials", 200, False),
-        ("fixture-pool", "other-client", "client_credentials", 200, False),
-        ("fixture-pool", "fixture-a", "refresh_token", 200, False),
-        ("fixture-pool", "fixture-a", "client_credentials", 400, False),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "client_credentials", 200, {"M2mEvents"}, id="form"
+        ),
+        pytest.param(
+            "fixture-pool",
+            None,
+            "fixture-a",
+            "client_credentials",
+            200,
+            {"M2mBasicEvents"},
+            id="basic",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "fixture-a",
+            "fixture-a",
+            "client_credentials",
+            200,
+            {"M2mEvents"},
+            id="both",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "other-client",
+            None,
+            "client_credentials",
+            200,
+            set(),
+            id="form-outside",
+        ),
+        pytest.param(
+            "fixture-pool",
+            None,
+            "other-client",
+            "client_credentials",
+            200,
+            set(),
+            id="basic-outside",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "other-client",
+            "fixture-a",
+            "client_credentials",
+            200,
+            set(),
+            id="form-outside-with-basic",
+        ),
+        pytest.param(
+            "other-pool", "fixture-a", None, "client_credentials", 200, set(), id="wrong-pool"
+        ),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "refresh_token", 200, set(), id="wrong-grant"
+        ),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "client_credentials", 400, set(), id="error-status"
+        ),
     ],
 )
 def test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials(
+    m2m_template: Template,
     pool: str,
-    client: str,
+    form_client: str | None,
+    basic_client: str | None,
     grant: str,
     status: int,
-    expected: bool,
+    expected: set[str],
 ) -> None:
+    request: dict[str, JsonValue] = {"grant_type": [grant]}
+    if form_client is not None:
+        request["client_id"] = [form_client]
     fixture: JsonValue = {
         "source": "aws.cognito-idp",
         "detail-type": "AWS Service Event via CloudTrail",
@@ -197,18 +271,25 @@ def test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials(
             "eventName": "Token_POST",
             "additionalEventData": {
                 "userPoolId": pool,
-                "requestParameters": {"grant_type": [grant], "client_id": [client]},
+                "requestParameters": request,
                 "responseParameters": {"status": status},
+                **({"clientId": basic_client} if basic_client is not None else {}),
             },
         },
     }
-    assert _matches(token_event_pattern("fixture-pool", ("fixture-a",)), fixture) is expected
+    matched = {
+        name
+        for name, resource in m2m_template.find_resources("AWS::Events::Rule").items()
+        if _matches(resource["Properties"]["EventPattern"], fixture)
+    }
+    assert matched == expected
 
 
 def _matches(pattern: object, event: JsonValue) -> bool:
     if isinstance(pattern, dict) and isinstance(event, dict):
         return all(
-            name in event and _matches(value, event[name]) for name, value in pattern.items()
+            _matches(value, event[name]) if name in event else value == [{"exists": False}]
+            for name, value in pattern.items()
         )
     if isinstance(pattern, list):
         candidates = event if isinstance(event, list) else [event]
