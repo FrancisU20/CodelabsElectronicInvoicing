@@ -38,3 +38,32 @@ Se confirmó por STS la cuenta de dev terminada en **8156** y se hicieron solo l
 ## Verificación local
 
 Ruff y formato sobre 620 archivos, mypy con `--strict src infra simulators tests` sobre 528 fuentes, pytest sin integración con **770 pruebas aprobadas y 26 deseleccionadas**, y `fab guard --target origin/dev`. La corrección no se desplegó. La verificación de su comportamiento en dev requiere un despliegue posterior autorizado.
+
+## Hallazgo 5 · Visibilidad de la primera entrega pendiente
+
+La segunda factura del PR #61 se autorizó tras unos 380 s. Su primer mensaje de despacho quedó en `PUBLICATION_PENDING` y SQS reentregó ese mismo mensaje después de la ventana de visibilidad de 360 s.
+
+`intent_batch.consume` recibe `MessageVisibility`. SOAP y correo inyectan `SqsMessageVisibility` con el cliente SQS de su `Runtime`. Si el resultado final es `PUBLICATION_PENDING` en la primera recepción, el consumidor acorta la visibilidad de ese mensaje a 1 o 2 s a partir de `eventSourceARN` y `receiptHandle`, mantiene el mensaje en `batchItemFailures` y registra `visibilityDelayS` en `intent_processed`. Las recepciones siguientes conservan la ventana de la cola. Si la llamada falla, el manejo de excepciones existente devuelve el fallo del ítem y registra `IntentConsumerFailure`. El reconciliador sigue como respaldo.
+
+La síntesis local con `infra/targets.example.json` y `cdk synth --quiet --no-lookups --no-notices` confirmó que `issue-interactive`, `issue-bulk`, `authorization-poller` y `delivery-worker` ya tienen `sqs:ChangeMessageVisibility` limitado a su propia cola. Se comprobaron las tres plantillas Stage 2 (dev, certificación y producción) con cuentas de ejemplo. Los recursos IAM y las asociaciones Lambda–SQS coinciden con la síntesis base de `0d6d254`.
+
+### Pruebas y mutación
+
+`test_consume_shortens_visibility_of_a_first_pending_delivery` verifica ambos casos de recepción y el campo de log. `test_sqs_message_visibility_uses_the_event_source_queue_url` verifica la URL y los parámetros entregados al cliente falso.
+
+Se confirmó la importación de `intent_batch` desde la copia aislada, con `PYTHONPATH=<árbol mutado>/src:<árbol mutado>` y `PYTHONDONTWRITEBYTECODE=1`. El árbol se mantuvo sin `__pycache__`.
+
+| Variante | `[first]` | `[repeated]` |
+| --- | --- | --- |
+| Base | Pasó | Pasó |
+| Control neutro (`int(seconds)` en el retorno) | Pasó | Pasó |
+| Retirar solo la llamada a `postpone` | Falló porque esperaba una llamada y recibió cero | Pasó |
+
+### Verificación local del hallazgo 5
+
+- `ruff check .` y `ruff format --check .` pasaron. 625 archivos con el formato esperado.
+- `mypy --strict src infra simulators tests` pasó en 530 archivos.
+- `python -m pytest -m "not integration" -q` pasó con 773 pruebas y 26 deseleccionadas.
+- `fab guard --target origin/dev` y el escaneo de secretos del diff staged pasaron.
+
+La aceptación de #59 queda pendiente de la verificación en dev. Se requieren tres facturas con los workers calientes, un replay y la correlación de `visibilityDelayS` con la segunda recepción de los mensajes cuya publicación siga pendiente en el primer consumo.

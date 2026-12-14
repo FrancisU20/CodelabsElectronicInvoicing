@@ -3,6 +3,7 @@ from functools import cache
 
 from invoicing.adapters.signing.lambda_xml_signer import LambdaXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.adapters.sqs.sqs_message_visibility import SqsMessageVisibility
 from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
 from invoicing.adapters.sri_soap.dev_dispatcher_auth import DevDispatcherAuth
 from invoicing.adapters.sri_soap.soap_authorizer import AUTHORIZATION_PATH, SoapAuthorizer
@@ -147,4 +148,6 @@ def _process(
         key = StateKey(f"DOC#{intent.message.resource_id}", f"INTENT#{intent.message.intent_id}")
         return runtime.observer.timed(metric, lambda: call(key, intent.revision))
 
-    return consume(runtime, event, process)
+    return consume(
+        runtime, event, process, visibility=SqsMessageVisibility(runtime.session.client("sqs"))
+    )
