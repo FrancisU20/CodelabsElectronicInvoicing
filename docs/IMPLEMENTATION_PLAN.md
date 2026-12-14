@@ -105,11 +105,70 @@ Ejecutar en una sola campaña después de integrar T3.8. Cada tarea conserva sus
 
 La etapa 4 conserva P-02 de lotes, P-06 con lote retenido, P-08, P-09 de lotes y P-15. La etapa 5 conserva P-02(d)(e), P-03 secuencia 1, P-05 y P-09 con restauración y P-12 completo. En el cierre de etapa 3 se enlazan estos casos con su etapa responsable, sin declararlos aprobados. Ningún resultado habilita por sí solo una familia en producción.
 
-### Etapas 4 y 5 · Resumen
+### Etapa 4 · Masivo
+
+Cada tarea corresponde a un PR de hasta unas 700 líneas netas, incluidas pruebas y trazabilidad. Si la estimación supera ese límite, dividir la tarea antes de programar. Resolver con arquitectura las preguntas que afecten a cada contrato antes de implementarlo. Las referencias § remiten a [ARCHITECTURE_v3_4.md](architecture/ARCHITECTURE_v3_4.md). Los números tras **Inv.** corresponden a los invariantes de AGENTS.md §5. Cada PR registra sus pruebas `arch` en `TRACEABILITY.md`.
+
+#### 4a · Identidad y admisión
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T4.1** Contrato e identidad | Modelo validado de `POST /v1/issuers/{issuerId}/batches` con `batchExternalId` y una sola fuente, filas o `uploadId`. Reutilizar hash canónico y `domain/batch_row.py`. | Un `batchId` ULID y `documentId = UUIDv5(batchId, position)` según [Anexo 01 A1–A3](architecture/ADDENDUM_01_implementation_specs.md), con namespace fijo y nombre `batchId:position` desde 1. Mantener `test_row_document_id_fixed_pair_matches_golden_vector`. Cambiar el orden altera el hash. | §4.1, §6, §6.2 · Inv. 2, 7, 10 |
+| **T4.2** Reserva en línea | Extender los pasos 1 y 2. Guardar filas ordenadas, cliente, ambiente y generación en el anchor condicional. Reservar `BATCHREF#` por emisor y ambiente con propietario, ID y hash, junto a `ADMISSION#` y `BATCH#…/HEADER` pendiente. | Reanudar con el mismo ID. Intercalar aspirantes antes de reservar. Solo el propietario puede continuar. Sin TTL sobre cabecera y clave de negocio, sin trabajo ni eventos públicos. | §4.1, §6.2, §7.1, §7.5 · Inv. 1, 2, 7, 11 |
+| **T4.3** Decisión y activación | Extender pasos 3 y 4. Releer propietario con consistencia fuerte antes de `decision.json`. Tras `COMMITTED`, activar en una transacción la admisión y reserva, cabecera, idempotencia, intención `IMPORT` y evento inicial. Reutilizar activador y reconciliador. | Solo devolver `202` tras la decisión. Simular caída entre decisión y activación, activadores simultáneos y abandono. Un único efecto y evento inicial. Un perdedor nunca confirma ni libera la reserva ajena. | §3, §4.1, §6.1, §6.2, §7.1 · Inv. 1, 2, 9, 13 |
+| **T4.4** Carga temporal | `POST /v1/issuers/{issuerId}/batch-uploads` entrega la URL de carga para `staging/`. Acotar acceso al cliente y emisor del ambiente. | Carga aislada sin admisión, evento ni `IMPORT`. Rechazar reutilización ajena. Probar expiración de staging a 7 días sin registrar URL firmada ni contenido. | §3, §6, §7.5, §9 · Inv. 1, 7, 10 |
+| **T4.5** Admisión por manifiesto | Validar la carga y copiar a `manifests/` antes del paso 1. El anchor referencia la versión inmutable mediante `VersionId`. Reutilizar T4.2–T4.3. | Interrumpir antes y después de la copia. Verificar que reemplazar staging no cambia las filas admitidas y que no se admite una versión inaccesible. | §3, §4.1, §6.2, §7.5 · Inv. 1, 2, 7, 10 |
+| **T4.6** Retención y huérfanos | Proteger con Object Lock durante toda la ventana del anchor. Retener el manifiesto hasta el mayor plazo entre cierre + 90 días y retención del anchor. Eliminar a las 24 h solo versiones sin anchor. | Con reloj controlado distinguir staging, copia huérfana y versión anclada. Intercalar creación del anchor y limpieza. Probar que se conserva la versión referenciada incluso si el cierre se retrasa. | §4.1, §7.5, §13 · Inv. 1, 2, 10 |
+
+#### 4b · Importación, estado y consulta
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T4.7** Importador y checkpoint | `batch-importer` consume `IMPORT` solo para lotes activados. Leer las filas del anchor o de la versión fijada. Reanudar desde avance durable antes del límite de 900 s. | Rechazar trabajo prematuro o de otro contexto. Inyectar caída antes y después de persistir el avance. La reentrega conserva las posiciones y nunca salta una fila sin efecto durable. | §3, §4.1, §7.1, §7.5, §8 · Inv. 1, 7, 10, 13 |
+| **T4.8** Filas y contadores | Materializar `ITEM#<position>` con ID determinista. Condicionar cada transición al `rowState` previo y aplicar los `ADD` de `COUNTER#<shard>#<state>` en la misma transacción. | Procesar dos veces la misma posición, provocar conflicto de escritura y reiniciar. Ningún doble conteo. Comparar por estado con las filas persistidas y al terminar comprobar suma N. | §4.1, §7.1, §8 · Inv. 1, 2, 11, 13 |
+| **T4.9** Despacho masivo | Conectar cada fila al flujo fiscal compartido, sin anchor ni decisión S3 por fila. Usar `issue-bulk`, agrupación por emisor, turno y limitador existentes. Preservar permisos, contexto original y entrega. | **P-06** retener el lote de certificación antes de importar, simular promoción y reanudar. Cero firmas en ambiente 2 y cero llamadas a `cel`. Complementa `test_certification_bulk_intent_stays_in_certification_after_promotion` de T3.4, que parte de un intento ya firmado. | §3, §4.1, §7.1, §7.2, §8, §17 · Inv. 3–8, 10, 12, 13 |
+| **T4.10** Estado y filas | Exponer `GET /v1/batches/{batchId}` y consulta paginada de `items` de §6 con estado y contadores. Recuperar activación pendiente si existe `COMMITTED`. | `404 ADMISSION_NOT_CONFIRMED` antes de confirmar. Aislar clientes, emisores y ambientes. Paginar sin perder posiciones. Consultar el mismo ID después de recuperar una activación. | §4.1, §6, §7.1 · Inv. 1, 7, 10, 11 |
+| **T4.11** Feed y conflictos | Integrar transiciones posteriores con `HEAD` y `SEQ#` de 20 dígitos en la transacción de estado. Conservar cursor firmado, lectura fuerte y recuperación de documentos por snapshot. | **P-08** provocar un número ya adjudicado tras el `202`. La fila queda en `CONFLICT` en consulta y feed, sin `409` tardío ni segunda adjudicación. Verificar contadores, secuencias contiguas y resincronización ante hueco. | §6, §6.1, §7.1, §7.2, §17 · Inv. 1, 3, 9, 10, 13 |
+
+#### 4c · Aceptación y costo
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T4.12** Frontera completa | Ejecutar **P-02(a–c)** dos veces, en línea y por manifiesto, con fallos inyectados y consumidores activos. | (a) Cortar tras cada paso de §4.1. Antes de la decisión, ninguna admisión pública, evento, importación, firma ni SOAP. (b) Perder respuesta tras paso 3 y recuperar el mismo ID con activación única. (c) Intercalar A y B con distinto transporte y mismo negocio antes de reservar. Solo un ganador, el otro obtiene `ADMISSION_IN_PROGRESS` o el mismo ID. Verificar una sola familia de filas y disponibilidad del manifiesto. | §3, §4.1, §6.2, §7.1, §7.5, §17 · Inv. 1, 2, 3, 13 |
+| **T4.13** Replay de lotes | **P-09** en ambos formatos con reloj controlado al día 30 y después del vencimiento de `IDEM#`, conservando `BATCHREF#`. | Misma y otra `Idempotency-Key` devuelven `202`, `Idempotent-Replay: true`, mismo ID y `Location`, estado actual y ninguna reimportación. Contenido distinto con transporte nuevo da `409 BUSINESS_KEY_CONFLICT` y con el mismo, `409 IDEMPOTENCY_KEY_REUSED`. | §4.1, §6.2, §7.1, §7.5, §17 · Inv. 1, 2, 11, 13 |
+| **T4.14** Orden entre carriles | Ejecutar **P-14(a–e)** con filas importadas, tráfico interactivo y una serie independiente. Registrar rendimiento por serie y evidencia por intento. | Aplicar la matriz inferior con el 1042 y el 1043 compartiendo serie. La serie de control sigue progresando dentro de los cupos. | §7.1, §7.2, §7.3, §8, §17 · Inv. 3, 4, 5, 6, 9, 13 |
+| **T4.15** Presupuesto | Instrumentar el flujo base de §13.1 en origen. Para N filas, dos PUT del lote, 3N antes de SOAP, 3N después y 7N de entrega con dos avisos y una solicitud lógica. | **13N + 2** escrituras S3 por lote, más una copia si hay manifiesto. Separar reintentos, revisiones y entregas adicionales. Comparar la síntesis con la base, sin GSI nuevos ni costo fijo adicional. | §3, §7.1, §7.5, §13, §13.1 · Inv. 1, 4, 12, 13 |
+| **T4.16** Ensayo de carga | **P-15** con 10.000 filas sintéticas en varias series, caché fría, SOAP simulado de baja latencia, caja concurrente y reinicio al llegar a 5.000 filas. | Verificar contadores exactos por estado, cero duplicados fiscales, trazabilidad por fila, slots y tasa por segundo dentro de límites de ambiente, emisor y carril. Medir p95 de admisión individual de caja < 1 s, rendimiento por serie y costo por 1.000 frente a T4.15. | §3, §7.1, §7.2, §8, §13, §17 · Inv. 3, 4, 6, 7, 10, 12, 13 |
+
+**Etapa 5.** P-02(d) restaura entre reserva y decisión con `COMMITTED` durable. P-02(e) restaura la reserva anterior de A tras abandono y confirmación de B. En ambos formatos se debe activar al propietario confirmado con su ID original sin otro POST ni GET. P-09 con PITR exige reconstruir referencias y repetir el replay (§7.4 y §17). Estas pruebas quedan fuera del cierre de etapa 4.
+
+#### P-14 · Cobertura previa y alcance de T4.14
+
+El §16 asigna el cierre de P-14 a la etapa 4. T2.3, T2.5 y T2.6 ya prueban los cinco comportamientos en documentos individuales. T3.2 añade la convivencia con turnos de corrección. Ningún caso de §17 exige por sí mismo un lote. Lo pendiente es demostrar que la importación, el reinicio y los dos carriles preservan esas garantías y medir el rendimiento. Evidencia en [tests/acceptance](../tests/acceptance/) sobre `9d7d07a`.
+
+| Caso | Evidencia previa | Verificación con lotes |
+|---|---|---|
+| (a) Espera de slot | T2.5 `test_p14_waiting_for_a_slot_keeps_the_following_number_out` | Detener 1042 importado en `WAITING_SLOT`. Cero llamadas de 1043 de caja hasta liberar el turno. |
+| (b) Timeout | T2.5 `test_p14_uncertain_reception_keeps_turn_and_blocks_following_number` y T2.6 `test_persisted_authorization_is_replayed_and_turn_only_advances_if_held` para la resolución por consulta. | Simular posible envío de 1042, reiniciar importación y comprobar que `RECONCILING` conserva el turno hasta resolver por consulta. El tiempo no habilita 1043. No se acredita aquí la excepción auditada `RELEASE_TURN`. |
+| (c) Hueco | T2.3 `test_hold_expiry_opens_gap_when_previous_number_is_not_admitted`, `test_wait_restarts_the_hold_window_before_reporting_the_gap_again`, `test_skip_and_continue_voids_number_and_later_arrival_conflicts` y `test_transmit_out_of_order_is_rejected_in_pilot` | Importar 1043 sin 1042 admitido. Tras `orderHoldMax`, observar `GAP_DECISION_REQUIRED`. `WAIT` reinicia la espera, `SKIP_AND_CONTINUE` deja el número vacío adjudicado como `VOIDED` y permite avanzar. Rechazar `TRANSMIT_OUT_OF_ORDER`. |
+| (d) Fecha | T2.3 `test_p14_decreasing_issue_date_reports_date_order_violation` | Intercalar filas de fecha decreciente en la misma serie. Verificar `DATE_ORDER_VIOLATION` aunque cambie el orden de llegada. |
+| (e) R1 | T2.5 `test_p14_pre_send_failure_then_received_advances_the_series_once` | Forzar fallo antes de transmitir y luego `RECIBIDA`. Exigir dos `attemptId` con sus pares solicitud/resultado, misma clave, cero llamadas intermedias de 1043 y un solo avance. |
+
+**Regresión de etapa 3.** `test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor` y `test_granted_turn_and_next_number_never_hold_the_turn_together` cubren la corrección tardía y la exclusión mutua. En T4.14 intercalar esa corrección con una fila ordinaria, sin retroceder el cursor ni duplicar el turno.
+
+#### Preguntas para el arquitecto
+
+1. **T4.1 y T4.5.** ¿Qué límites de filas y bytes, formato de manifiesto, familias y mezcla de series se admiten? ¿Qué errores invalidan todo el lote antes del `202` y cuáles se informan por fila? ¿Cómo se compara `payloadHash` al repetir el mismo contenido con otro `uploadId` o por otro formato?
+2. **T4.2 y T4.8.** ¿Cómo se arbitra `EXT#` cuando el mismo `externalId` llega en dos filas, en dos lotes o por la ruta individual? ¿Qué estados y códigos distinguen ese caso del conflicto de secuencial de P-08?
+3. **T4.5 y T4.6.** ¿Qué protocolo protege la versión antes del anchor, confirma o prolonga Object Lock hasta el cierre y permite eliminar huérfanos a las 24 h sin carrera con una admisión en curso?
+4. **T4.7 y T4.8.** ¿Dónde se persiste el checkpoint y qué unidad de trabajo confirma `IMPORT` al repartir una importación entre invocaciones? ¿Qué estados cuentan para cerrar el lote y cómo afectan las correcciones posteriores a los contadores?
+5. **T4.10 y T4.11.** ¿Cuál es la ruta completa de `/items`, su paginación y la consistencia requerida al sumar contadores concurrentes? ¿Cómo se representan el lote y su activación en el feed y la resincronización si §6.1 define la proyección por documento?
+6. **T4.14–T4.16.** ¿Se exige ensayar también `RELEASE_TURN` además de la consulta en P-14(b)? ¿Cómo se imputan los PUT de fijación de plantillas de §7.5, ausentes del desglose de §13.1, cuando el catálogo está activo?
+
+### Etapa 5 · Resumen
 
 | Etapa | Tareas previstas |
 |---|---|
-| **4 · Masivo** | Lotes en línea y por manifiesto, `batch-importer` con checkpoint, contadores transaccionales; P-02 en lotes, P-08, P-15 |
 | **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-03 secuencia 1, P-05, P-12 completo, ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
 
 ### Pendientes identificados en T0.3
