@@ -91,7 +91,11 @@ class SigningTestRig:
         self.certificates = MemoryCertificateStore()
         self.certificates.material[CERTIFICATE], self.fingerprint = identity
         self.signer = ScopedXmlSigner(
-            self.series.state, self.certificates, self.series.clock, self.xml
+            self.series.state,
+            self.certificates,
+            self.series.clock,
+            self.xml,
+            observer=self.series.observer,
         )
         self.signer_spy = Mock(wraps=self.signer, spec=ScopedXmlSigner)
         self.use_worker(MemoryFaultInjector())

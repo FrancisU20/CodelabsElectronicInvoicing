@@ -3,9 +3,12 @@ from dataclasses import dataclass
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.authorization.authorization_settings import BASE, HELD, NEXT_POLL
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.signing.signed_revision import SignedRevision
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -30,11 +33,16 @@ class AuthorizationState:
     next_poll: int
 
     @classmethod
-    def load(cls, store: StateStore, progress: DocumentProgress) -> "AuthorizationState | None":
+    def load(
+        cls, store: StateStore, progress: DocumentProgress, observer: TransitionObserver
+    ) -> "AuthorizationState | None":
         header = store.get_strong(document_header_key(progress.identifier))
         document = SeriesDocument.read(header, progress) if header is not None else None
         if header is None or document is None or document.status not in POLLABLE:
             return None
+        if not generation_can_process(store, progress.target, header):
+            observer.increment(STALE_GENERATION_WORK)
+            raise StaleFiscalGeneration
         match header.attributes:
             case {
                 "accessKey": str(access_key),

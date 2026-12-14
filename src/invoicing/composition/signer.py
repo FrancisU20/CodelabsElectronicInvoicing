@@ -20,7 +20,13 @@ def _signer() -> tuple[Runtime, SignerHandler]:
         runtime.settings["AWS_REGION"],
     )
     return runtime, SignerHandler(
-        ScopedXmlSigner(runtime.store, certificate_store, runtime.clock, SriInvoiceXml())
+        ScopedXmlSigner(
+            runtime.store,
+            certificate_store,
+            runtime.clock,
+            SriInvoiceXml(),
+            observer=runtime.observer,
+        )
     )
 
 
