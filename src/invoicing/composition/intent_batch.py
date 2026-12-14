@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from hashlib import sha256
 from json import loads
+from secrets import randbelow
 
 from aws_lambda_powertools import Logger
 
@@ -9,20 +10,25 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.ports.messaging.message_visibility import MessageVisibility
 from invoicing.ports.state.state_key import StateKey
 
 LOGGER = Logger(service="invoicing")
 
 
 def consume(
-    runtime: Runtime, event: JsonValue, process: Callable[[OutboxIntent], OutboxEffectOutcome]
+    runtime: Runtime,
+    event: JsonValue,
+    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    *,
+    visibility: MessageVisibility,
 ) -> dict[str, JsonValue]:
     match event:
         case {"Records": list(records)}:
             failures: list[JsonValue] = [
                 {"itemIdentifier": failure}
                 for record in records
-                if (failure := _record(runtime, record, process)) is not None
+                if (failure := _record(runtime, record, process, visibility)) is not None
             ]
             return {"batchItemFailures": failures}
         case _:
@@ -30,18 +36,24 @@ def consume(
 
 
 def _record(
-    runtime: Runtime, record: JsonValue, process: Callable[[OutboxIntent], OutboxEffectOutcome]
+    runtime: Runtime,
+    record: JsonValue,
+    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    visibility: MessageVisibility,
 ) -> str | None:
     match record:
         case {"messageId": str(identifier), "body": str(body)}:
+            receive_count = _receive_count(record)
             fields: dict[str, JsonValue] = {
                 "messageId": identifier,
                 "intentIdHash": None,
                 "operation": None,
-                "ApproximateReceiveCount": _receive_count(record),
+                "ApproximateReceiveCount": receive_count,
             }
             try:
                 outcome, acknowledged = _apply(runtime, loads(body), process, fields)
+                if outcome == OutboxEffectOutcome.PUBLICATION_PENDING and receive_count == 1:
+                    fields["visibilityDelayS"] = _postpone(record, visibility)
             except Exception as error:
                 fields.update(
                     result=OutboxEffectOutcome.RETRY.value, error_type=type(error).__name__
@@ -54,6 +66,16 @@ def _record(
             return None if acknowledged else identifier
         case _:
             raise ValueError("Expected an SQS record")
+
+
+def _postpone(record: JsonValue, visibility: MessageVisibility) -> int:
+    match record:
+        case {"eventSourceARN": str(source), "receiptHandle": str(receipt_handle)}:
+            seconds = 1 + randbelow(2)
+            visibility.postpone(source, receipt_handle, seconds)
+            return seconds
+        case _:
+            raise ValueError("Expected SQS visibility metadata")
 
 
 def _receive_count(record: JsonValue) -> int | None:

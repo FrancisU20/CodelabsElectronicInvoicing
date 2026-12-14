@@ -10,6 +10,8 @@ from invoicing.adapters.dynamodb.state_expression import StateExpression
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.adapters.sqs.fair_queue import FairQueue
+from invoicing.adapters.sqs.sqs_client import SqsClient
+from invoicing.adapters.sqs.sqs_message_visibility import SqsMessageVisibility
 from invoicing.ports.messaging.intent_message import IntentMessage
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
@@ -34,6 +36,21 @@ def test_sqs_fair_queue_publishes_only_ids_and_preserves_delay() -> None:
         "intentId": "intent",
         "resourceId": "document",
     }
+
+
+@pytest.mark.arch("§8")
+def test_sqs_message_visibility_uses_the_event_source_queue_url() -> None:
+    client = Mock(spec=SqsClient)
+
+    SqsMessageVisibility(client).postpone(
+        "arn:aws:sqs:us-east-1:123456789012:fixture", "fixture-receipt", 2
+    )
+
+    client.change_message_visibility.assert_called_once_with(
+        QueueUrl="https://sqs.us-east-1.amazonaws.com/123456789012/fixture",
+        ReceiptHandle="fixture-receipt",
+        VisibilityTimeout=2,
+    )
 
 
 @pytest.mark.arch("§4.1 §7.1")
