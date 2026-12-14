@@ -155,7 +155,7 @@ class AdmissionService:
     def _prepare_withholding(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
         require_family_enabled(profile, request.family)
-        if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GALAPAGOS):
+        if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
             raise AdmissionError(INVALID_REQUEST)
 
     def _reserve_and_commit(

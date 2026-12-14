@@ -23,7 +23,6 @@ from invoicing.application.admission.credit_tax_bases import (
     VAT_BASES_RECORDED,
     vat_base_cents,
 )
-from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED as CREDIT_NOTE_ENABLED
 from invoicing.application.admission.family_gate import require_family_enabled
 from invoicing.application.admission.invoice_request import (
     MODIFIED_DATE,

@@ -20,7 +20,7 @@ from invoicing.application.admission.admission_records import (
 from invoicing.application.admission.admission_service import AFTER_RESERVATION
 from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
-from invoicing.application.admission.credit_note_reference import CREDIT_NOTE_ENABLED
+from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED
 from invoicing.application.admission.invoice_request import CREDIT_NOTE_OPERATION, InvoiceRequest
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_operation import DeliveryOperation

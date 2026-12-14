@@ -12,26 +12,39 @@ from invoicing.adapters.signing.sri_profile_signer import SriProfileSigner
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
+from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.ports.services.certificate_material import CertificateMaterial
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.reception_status import ReceptionStatus
+from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from tests.acceptance.test_credit_note import _intent_for, _process_fiscal
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_invoice_correction import _submit_correction
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
+from tests.acceptance.test_soap_dispatch import _receiver
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 
+RETENTION: dict[str, JsonValue] = {
+    "codigo": "1",
+    "codigoRetencion": "303",
+    "baseImponible": "100.00",
+    "porcentajeRetener": "10.00",
+    "valorRetenido": "10.00",
+}
 SUPPORT: dict[str, JsonValue] = {
     "codSustento": "01",
     "codDocSustento": "01",
@@ -49,15 +62,7 @@ SUPPORT: dict[str, JsonValue] = {
             "valorImpuesto": "15.00",
         }
     ],
-    "retenciones": [
-        {
-            "codigo": "1",
-            "codigoRetencion": "303",
-            "baseImponible": "100.00",
-            "porcentajeRetener": "10.00",
-            "valorRetenido": "10.00",
-        }
-    ],
+    "retenciones": [RETENTION],
     "pagos": [{"formaPago": "20", "total": "115.00"}],
 }
 PAYLOAD: dict[str, JsonValue] = {
@@ -166,16 +171,7 @@ def test_withholding_replays_the_same_committed_admission(rig: SigningTestRig) -
 
 @pytest.mark.arch("§4.1 §7.2 §7.3")
 def test_withholding_claims_and_signs_through_the_shared_worker(rig: SigningTestRig) -> None:
-    rig.patch_profile(StateChanges(assign={"withholdingEnabled": True}))
-    rig.series.initializer.execute(
-        replace(SERIES, document_type=DocumentFamily.WITHHOLDING), replace(CUT, sequential=6)
-    )
-    response = _post(rig, PAYLOAD)
-    assert response.status_code == 202
-    document = json.loads(response.body)["id"]
-    (initial,) = rig.series.intents(document)
-    assert rig.series.start(document) == OutboxEffectOutcome.APPLIED
-    _process_fiscal(rig, _intent_for(rig, document, "INVOICE", skip=initial))
+    document = _signed_withholding(rig)
     assert AccessKey.decode(rig.access_key(document)).document_type == DocumentFamily.WITHHOLDING
     assert (
         rig.series.attributes(StateKey(f"DOC#{document}", "HEADER"))["fiscalStatus"]
@@ -203,7 +199,21 @@ def test_withholding_gate_is_scoped_to_issuer_and_environment(
 @pytest.mark.parametrize(
     ("fields", "support", "status", "error"),
     [
-        ({}, {"codDocSustento": "03"}, 422, "WITHHOLDING_SUPPORT_NOT_SUPPORTED"),
+        ({}, {"codDocSustento": "02"}, 422, "WITHHOLDING_SUPPORT_NOT_SUPPORTED"),
+        ({}, {"codSustento": "10"}, 422, "WITHHOLDING_SUPPORT_NOT_SUPPORTED"),
+        (
+            {},
+            {"retenciones": [{**RETENTION, "codigoRetencion": "338"}]},
+            422,
+            "WITHHOLDING_SUPPORT_NOT_SUPPORTED",
+        ),
+        pytest.param(
+            {},
+            {"retenciones": [{**RETENTION, "valorRetenido": "9.99"}]},
+            400,
+            "INVALID_REQUEST",
+            id="incorrect-amount",
+        ),
         ({}, {"reembolsos": []}, 422, "WITHHOLDING_SUPPORT_NOT_SUPPORTED"),
         ({"maquinaFiscal": {}}, {}, 422, "WITHHOLDING_SUPPORT_NOT_SUPPORTED"),
         ({}, {"pagoLocExt": "02"}, 422, "WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED"),
@@ -231,3 +241,81 @@ def test_withholding_rejects_unsupported_or_invalid_inputs(
     response = _post(rig, {**PAYLOAD, **fields, "docsSustento": [{**SUPPORT, **support}]})
     assert (response.status_code, json.loads(response.body)) == (status, {"code": error})
     assert rig.series.objects.list_prefix("admissions/", limit=1).objects == ()
+
+
+def _signed_withholding(rig: SigningTestRig) -> str:
+    rig.patch_profile(StateChanges(assign={"withholdingEnabled": True}))
+    rig.series.initializer.execute(
+        replace(SERIES, document_type=DocumentFamily.WITHHOLDING), replace(CUT, sequential=6)
+    )
+    response = _post(rig, PAYLOAD)
+    assert response.status_code == 202
+    document = json.loads(response.body)["id"]
+    assert isinstance(document, str)
+    (initial,) = rig.series.intents(document)
+    assert rig.series.start(document) == OutboxEffectOutcome.APPLIED
+    _process_fiscal(rig, _intent_for(rig, document, INVOICE_OPERATION, skip=initial))
+    return document
+
+
+@pytest.mark.arch("§2 §4.1")
+@pytest.mark.parametrize(
+    "support",
+    [
+        {"codDocSustento": "03"},
+        {
+            "retenciones": [
+                {
+                    **RETENTION,
+                    "baseImponible": "33.33",
+                    "porcentajeRetener": "1.75",
+                    "valorRetenido": "0.58",
+                }
+            ]
+        },
+    ],
+    ids=["purchase-settlement", "rounded-amount"],
+)
+def test_withholding_accepts_supported_inputs(
+    rig: SigningTestRig, support: dict[str, JsonValue]
+) -> None:
+    rig.patch_profile(StateChanges(assign={"withholdingEnabled": True}))
+    accepted = _post(rig, {**PAYLOAD, "docsSustento": [{**SUPPORT, **support}]})
+    assert accepted.status_code == 202
+
+
+@pytest.mark.arch("§2 §4.1")
+def test_withholding_accepts_the_continental_date_after_midnight(rig: SigningTestRig) -> None:
+    rig.patch_profile(StateChanges(assign={"withholdingEnabled": True}))
+    midnight_window = START + timedelta(days=1, hours=5, minutes=30)
+    rig.series.clock.advance(midnight_window - rig.series.clock.now())
+    future = _post(rig, {**PAYLOAD, "fechaEmision": "12/12/2026"})
+    assert (future.status_code, json.loads(future.body)) == (400, {"code": "INVALID_REQUEST"})
+    assert _post(rig, {**PAYLOAD, "fechaEmision": "11/12/2026"}).status_code == 202
+
+
+@pytest.mark.arch("§4.1 §6.2")
+def test_withholding_correction_is_not_enabled(rig: SigningTestRig) -> None:
+    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    document = _signed_withholding(rig)
+    dispatch = next(
+        key
+        for key in rig.series.intents(document)
+        if rig.series.attributes(key)["state"] == IntentStatus.PENDING
+        and rig.series.attributes(key)["operation"] == INVOICE_OPERATION
+    )
+    rig.series.clock.advance(timedelta(seconds=2))
+    _process_fiscal(rig, dispatch)
+    assert (
+        rig.series.attributes(StateKey(f"DOC#{document}", "HEADER"))["fiscalStatus"]
+        == FiscalStatus.RETURNED
+    )
+    rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
+    admissions = rig.series.objects.list_prefix("admissions/", limit=20).objects
+    assert admissions
+    rejected = _submit_correction(rig, document, "correct-withholding", PAYLOAD)
+    assert (rejected.status_code, json.loads(rejected.body)) == (
+        422,
+        {"code": "CORRECTION_NOT_ENABLED"},
+    )
+    assert rig.series.objects.list_prefix("admissions/", limit=20).objects == admissions
