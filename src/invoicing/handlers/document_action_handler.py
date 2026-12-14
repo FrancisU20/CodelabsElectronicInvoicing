@@ -6,9 +6,12 @@ from invoicing.application.document_actions.action_admission import ActionAdmiss
 from invoicing.application.document_actions.action_kind import ActionKind
 from invoicing.application.document_actions.action_request import ActionRequest
 from invoicing.application.document_actions.action_transaction import (
+    CANCELLATION_ALREADY_RECORDED,
+    DOCUMENT_NOT_AUTHORIZED,
+)
+from invoicing.application.document_actions.cancellation_rules import (
     CANCELLATION_RESULT_CONFLICT,
     DOCUMENT_HAS_CREDIT_NOTES,
-    DOCUMENT_NOT_AUTHORIZED,
     DOCUMENT_NOT_CANCELLABLE,
 )
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -22,6 +25,7 @@ STATUSES = {
     NOT_FOUND: 404,
     UNAVAILABLE: 503,
     DOCUMENT_HAS_CREDIT_NOTES: 422,
+    CANCELLATION_ALREADY_RECORDED: 422,
     DOCUMENT_NOT_CANCELLABLE: 422,
     DOCUMENT_NOT_AUTHORIZED: 422,
     CANCELLATION_RESULT_CONFLICT: 409,
