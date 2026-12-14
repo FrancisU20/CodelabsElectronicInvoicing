@@ -195,3 +195,69 @@ Francisco autoriza el despliegue cuando se cumplan estas condiciones:
 - si hubo defecto, una prueba con intercalación determinista y su corrección;
 - una corrida en dev donde el documento avanza de `SIGNED` a `AUTHORIZED` sin intervención, con una sola recepción;
 - y un replay que conserva la admisión, el secuencial y la evidencia fiscal.
+
+## Segunda revisión · #52
+
+| PR | Commit revisado | Hallazgos verificados | Dictamen |
+|---|---|---|---|
+| #52 | `9d4308b`, base dev `f84457b` | 2, 3, 8, 9, 10 y la condición C1 | Aprobado |
+
+Con esta revisión, el bloque 3a queda **Aprobado** en sus cuatro PRs.
+
+### Verificación ejecutada
+
+- Árbol aislado con `git archive` y entorno sincronizado con `uv.lock`: Ruff OK, formato de 615 archivos, mypy OK sobre 527 archivos y 760 pruebas aprobadas (26 deseleccionadas).
+- Quality pasó en GitHub sobre `9d4308b`, y GitHub marca el PR como fusionable.
+- El diff de `credit_invoice_snapshot.py`, `credit_release.py` y `credit_tax_bases.py` contra dev está vacío.
+- `cdk synth` no lo repetí; tomo la evidencia del reporte.
+
+### Mutaciones repetidas por el revisor
+
+Se hicieron en un árbol copiado, con un control previo que pasó 760 pruebas.
+
+| Mutación | Resultado |
+|---|---|
+| H2: no retirar las claves de IVA obsoletas | Falla `test_invoice_correction_replaces_the_vat_bases_of_the_previous_revision` |
+| H3: condición `grantedSigningRevision` → `True` | Falla `test_signer_rejects_a_correction_revision_before_its_grant_is_held` |
+| H9: sin `idle_condition` al tomar el turno | Fallan `test_granted_turn_waits_while_the_next_number_holds_the_turn` y `test_granted_turn_and_next_number_never_hold_the_turn_together` |
+| C1-a: `_same_tax_bases` siempre `True` | Falla el caso `[rate]` |
+| C1-b: sin `total` en los campos comparados | Falla el caso `[total]` |
+| G1: sin la comprobación de generación en el firmante | Falla el caso `[sign]` de `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` |
+| Validar el formato de `operatorRef` → `False` | Sobrevive (ver observación) |
+
+### Hallazgos
+
+- **2:** `_obsolete_header_fields` retira `invoiceVatBaseCents#` y `reservedVatBaseCents#` de las tarifas ausentes. `updates` es `credit_invoice_snapshot` de la revisión corregida, que trae `reservedVatBaseCents#` en 0 para cada tarifa nueva, así que una nota posterior puede reservar. En la corrección de una nota, el snapshot está vacío y las claves `noteVatBaseCents#` no coinciden con los prefijos, así que no se tocan. Cerrado.
+- **3:** el firmante exige `grantedSigningRevision == request.revision` para `RETURNED` o `NOT_AUTHORIZED`, y después aplica `generation_can_process` con su métrica. Cerrado.
+- **8:** cumplido tal como se especificó: un evento sin `operatorRef` lanza `ValueError` y la fila `CLOSE#rev-<n>` lo guarda. Cerrado.
+- **9:** cerrado.
+- **10:** la matriz P-09 de T3.4 completa la fila de corrección y marca como no aplicable el contenido distinto de la reentrega. Cerrado.
+- **C1:** los tres casos responden `422 DOCUMENT_NOT_CORRECTABLE` y conservan el saldo y la base por tarifa de la factura. `prepare_correction.py` no necesitó cambios. Cerrado.
+
+### Rebase revisado
+
+- Las uniones de los 11 conflictos conservan todo lo de dev. Las líneas retiradas de `admission_state.py` son la reorganización de la activación: la reserva de crédito sigue envuelta en `guard_credit_reservation` dentro de la misma transacción.
+- El ajuste de `AdmissionJournal` para conservar los anchors de `ActionRequest` queda cubierto por las pruebas de #51, que pasan.
+
+### Observación (sin acción en esta tarea)
+
+`close_rejected_case.handler` acepta `operatorRef` vacío o con caracteres inválidos, y es `CloseRejectedCase.execute` quien lo rechaza. Ninguna prueba fija ese rechazo. El origen es mi especificación del hallazgo 8, que solo pedía cubrir la ausencia del campo. Si se vuelve a tocar el archivo, conviene agregar el caso `operatorRef=""` a la prueba existente.
+
+## Diff de Stage 2 en dev · cambios fuera de la lista esperada
+
+Codex detuvo la fase A por cuatro cambios que no estaban en la lista. Los cuatro se explican por código ya fusionado o por el cierre de O3. La lista esperada que escribí estaba incompleta: tomaba como base el bloque 3a y no el último despliegue en dev (`9c41d29`).
+
+| Cambio | Origen | Veredicto |
+|---|---|---|
+| Ruta `POST /v1/issuers/{issuerId}/credit-notes` | `infra/pilot_api.py`, PR #44 (T3.1), fusionado después del último despliegue. El flag `creditNoteEnabled` la mantiene cerrada. | Esperado |
+| Regla `M2mEvents` ampliada | `token_event_pattern(pool_id, clients)` en `infra/m2m_events.py` usa las mismas audiencias que `M2mJwt`. Al cerrar O3 entra el segundo cliente. El change set manual de issue #27 solo había tocado `M2mJwt`, y esto corrige esa deriva. | Esperado |
+| Alarma `M2mClient1` | `monitor_m2m` crea una alarma por cliente de `stage2.devAudiences`. Es la misma causa. | Esperado |
+| Alias `active` del adaptador de Codelabs a una versión nueva | `create_codelabs_mapper` publica `current_version` del paquete compartido. Cualquier cambio en `src/` cambia el hash y crea una versión nueva. `codelabs_invoice_mapper.py` y sus importaciones no cambian desde `9c41d29`, así que el comportamiento es el mismo. | Esperado. La versión anterior se elimina (ver la corrección de abajo). |
+
+El despliegue puede continuar con estos cuatro cambios añadidos a la lista esperada. Cualquier otro cambio vuelve a detenerlo.
+
+**Corrección.** Supuse que CDK retenía la versión anterior por defecto. En `aws-cdk-lib` 2.278.0, `VersionOptions.removal_policy` vale `RemovalPolicy.DESTROY` por defecto, y Codex comprobó que el diff la marca como `destroy`.
+
+En dev se acepta la eliminación. La reversión es redesplegar `invoicing-dev-stage2` desde `9c41d29` con la misma configuración privada, lo que vuelve a publicar una versión con el código anterior y devuelve el alias. Antes de desplegar se registran el número de la versión anterior y su `CodeSha256`.
+
+Retenerla exigiría un despliegue previo que agregue `Retain` a la versión ya desplegada, porque CloudFormation aplica la política de la plantilla vigente al retirar un recurso. Seguimiento: antes de crear un adaptador de cliente fuera de dev, decidir la política de retención de sus versiones.
