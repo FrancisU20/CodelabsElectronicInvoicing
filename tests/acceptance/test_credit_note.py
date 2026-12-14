@@ -588,3 +588,24 @@ def _deliver(
     assert archived is not None and archived.family is DocumentFamily.CREDIT_NOTE
     ride = delivery.objects.get(archived.attachments[1].key)
     assert ride is not None and ride.content.startswith(b"%PDF-")
+
+
+@pytest.mark.arch("§2.2 §6.2")
+def test_credit_note_admission_digest_and_xml_keep_original_contract() -> None:
+    request = InvoiceRequest.from_payload(
+        SCOPE,
+        "schema-compatibility",
+        cast("dict[str, PayloadValue]", _note_payload(SOURCE)),
+        DocumentFamily.CREDIT_NOTE,
+    )
+    payload = {
+        **request.payload,
+        "numDocModificado": "001-001-000001042",
+        "fechaEmisionDocSustento": CERTIFICATION_DATE,
+    }
+    xml = SriInvoiceXml().render(ISSUER, request.number.access_key(NUMERIC_CODE), payload)
+    assert (request.admission_key, request.digest, sha256(xml).hexdigest()) == (
+        "d296e143c34b05f0e36a3b92f45e377eaf918e1aa9fcc2f13e3cc6201ce46361",
+        "c14n-v1:cdbdc2c3fccdbd86b6bbc618ad37cf9bcb94a41e7654c73a962247a70890417b",
+        "f48bf218e30480be532c6bec5de74fe2483d73d8b38250c24a7d81a601e25ef4",
+    )
