@@ -37,11 +37,7 @@ class AdmissionActivator:
         return self.activate_pending(pending, decision)
 
     def activate_pending(self, pending: PendingAdmission, decision: AdmissionDecision) -> bool:
-        reservation = (
-            self._state.reservation_for(pending.correction.reservation_key)
-            if pending.correction is not None
-            else self._state.reservation(pending.target, pending.external_id)
-        )
+        reservation = self._state.reservation_for(pending.reservation_key)
         if (
             reservation is None
             or reservation.owner != pending.admission_key

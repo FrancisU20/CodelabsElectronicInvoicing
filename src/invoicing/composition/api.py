@@ -110,6 +110,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
             path.endswith(
                 (
                     "/invoices",
+                    "/batches",
                     "/credit-notes",
                     "/debit-notes",
                     "/purchase-settlements",

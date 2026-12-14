@@ -36,9 +36,11 @@ from invoicing.application.admission.modified_document_reference import (
     prepare_note,
 )
 from invoicing.application.admission.prepare_correction import prepare_correction
+from invoicing.application.due_index import epoch_ms
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
 from invoicing.domain.document_family import DocumentFamily
+from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -79,9 +81,20 @@ class AdmissionService:
         self._faults = faults
         self._validate_size = validate_size
 
+    def admit_batch(
+        self, scope: AdmissionScope, idempotency_key: str, payload: dict[str, PayloadValue]
+    ) -> AdmissionOutcome:
+        profile = (
+            None
+            if payload.get("documentType") == DocumentFamily.INVOICE
+            else load_issuer_profile(self._store, scope.target)
+        )
+        request = BatchRequest.from_payload(scope, idempotency_key, payload, profile)
+        return self.admit(request)
+
     def admit(
         self,
-        request: InvoiceRequest,
+        request: AdmissionRequest,
         *,
         before_anchor: Callable[[InvoiceRequest], None] | None = None,
     ) -> AdmissionOutcome:
@@ -217,19 +230,27 @@ class AdmissionService:
         return reservation
 
     def _commit(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, reservation: BusinessReservation
+        self, request: AdmissionRequest, anchor: AdmissionAnchor, reservation: BusinessReservation
     ) -> AdmissionOutcome:
         existing = self._journal.decision(request.scope.target, request.admission_key)
         if existing is not None:
             return self._resolve(request, anchor, existing, replay=True)
+        deadline = None
+        if isinstance(request, BatchRequest):
+            pending = self._state.pending(request.admission_key, request.scope.environment)
+            if pending is not None and pending.batch and pending.document_id == anchor.document_id:
+                deadline = pending.due_at
         latest = self._state.reservation_for(request.reservation_key)
         if latest is None or latest != reservation or latest.state != ReservationState.RESERVED:
             concurrent = self._journal.decision(request.scope.target, request.admission_key)
             if concurrent is None:
                 raise AdmissionError(IN_PROGRESS)
             return self._resolve(request, anchor, concurrent, replay=True)
+        now = self._clock.now()
+        if isinstance(request, BatchRequest) and (deadline is None or epoch_ms(now) > deadline):
+            raise AdmissionError(IN_PROGRESS)
         decision = AdmissionDecision(
-            DecisionOutcome.COMMITTED, anchor.document_id, anchor.digest, self._clock.now()
+            DecisionOutcome.COMMITTED, anchor.document_id, anchor.digest, now
         )
         stored = self._journal.record(request.scope.target, request.admission_key, decision)
         if stored is decision:
@@ -259,14 +280,15 @@ class AdmissionService:
 
     def _resolve(
         self,
-        request: InvoiceRequest,
+        request: AdmissionRequest,
         anchor: AdmissionAnchor,
         decision: AdmissionDecision,
         *,
         replay: bool,
     ) -> AdmissionOutcome:
+        correction = request.correction if isinstance(request, InvoiceRequest) else None
         if decision.outcome == DecisionOutcome.SUPERSEDED:
-            if request.correction is not None:
+            if correction is not None:
                 winner = self._state.reservation_for(request.reservation_key)
                 if winner is None or winner.document_id != decision.document_id:
                     raise AdmissionError(IN_PROGRESS)
@@ -281,19 +303,24 @@ class AdmissionService:
             anchor.document_id,
             anchor.digest,
             ReservationState.RESERVED,
-            request.correction,
+            correction,
         )
         self._activator.apply(request.scope.target, request.business_reference, identity, decision)
         return self._accepted(
             anchor.document_id,
             replay=replay,
+            batch=isinstance(request, BatchRequest),
             revision=identity.correction.revision if identity.correction else None,
         )
 
     def _resolve_superseded(
-        self, request: InvoiceRequest, winner_id: str | None
+        self, request: AdmissionRequest, winner_id: str | None
     ) -> AdmissionOutcome:
-        if winner_id is None or (header := self._state.header(winner_id)) is None:
+        if (
+            winner_id is None
+            or (header := self._state.header(winner_id, batch=isinstance(request, BatchRequest)))
+            is None
+        ):
             raise AdmissionError(IN_PROGRESS)
         if (
             header.attributes.get("issuerId") != request.scope.issuer_id

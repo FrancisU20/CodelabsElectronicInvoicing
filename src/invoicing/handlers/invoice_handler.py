@@ -40,6 +40,7 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.batch_envelope import INLINE_MAX_BYTES
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.prepare_correction import correction_request
 from invoicing.application.document_actions.cancellation_state import (
@@ -52,6 +53,7 @@ from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.m2m_route import (
+    BATCHES,
     CREDIT_NOTE,
     DEBIT_NOTE,
     INVOICE,
@@ -60,6 +62,7 @@ from invoicing.handlers.m2m_route import (
     WITHHOLDING,
 )
 
+BATCHES_PATH = f"/v1/{BATCHES}/"
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RETRY_AFTER_SECONDS = "1"
@@ -120,7 +123,8 @@ class InvoiceHandler:
             f"{issuer_path}/{WAYBILL}": DocumentFamily.REMISSION_GUIDE,
             f"{issuer_path}/{WITHHOLDING}": DocumentFamily.WITHHOLDING,
         }.get(request.path)
-        if request.method == "POST" and family is not None:
+        batch = request.path == f"{issuer_path}/{BATCHES}"
+        if request.method == "POST" and (family is not None or batch):
             keys = [
                 value
                 for name, value in request.headers.items()
@@ -128,12 +132,28 @@ class InvoiceHandler:
             ]
             if len(keys) != 1:
                 return json_response(400, {"code": INVALID_REQUEST})
+            if family is None:
+                return self.post_batch(scope, keys[0], request.body)
             return self.post(scope, keys[0], request.body, family)
         if request.method == "GET" and request.path.startswith(DOCUMENTS_PATH):
             identifier = request.path.removeprefix(DOCUMENTS_PATH)
             if identifier and "/" not in identifier:
                 return self.get(scope, identifier)
         return json_response(404, {"code": NOT_FOUND})
+
+    def post_batch(self, scope: AdmissionScope, idempotency_key: str, body: str) -> HttpResponse:
+        try:
+            if len(body.encode("utf-8")) > INLINE_MAX_BYTES:
+                return json_response(400, {"code": INVALID_REQUEST})
+            payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
+            if not isinstance(payload, dict):
+                return json_response(400, {"code": INVALID_REQUEST})
+            outcome = self._service.admit_batch(scope, idempotency_key, payload)
+        except (ValueError, RecursionError):
+            return json_response(400, {"code": INVALID_REQUEST})
+        except AdmissionError as error:
+            return _error(error, batch=True)
+        return _accepted(outcome, batch=True)
 
     def post(
         self,
@@ -205,8 +225,9 @@ class InvoiceHandler:
         return json_response(200, _document(outcome))
 
 
-def _accepted(outcome: AdmissionOutcome) -> HttpResponse:
-    headers = {"Location": f"{DOCUMENTS_PATH}{outcome.document_id}"}
+def _accepted(outcome: AdmissionOutcome, *, batch: bool = False) -> HttpResponse:
+    path = BATCHES_PATH if batch else DOCUMENTS_PATH
+    headers = {"Location": f"{path}{outcome.document_id}"}
     if outcome.replay:
         headers["Idempotent-Replay"] = "true"
     return json_response(202, _document(outcome), headers)
@@ -222,6 +243,8 @@ def _document(outcome: AdmissionOutcome) -> dict[str, JsonValue]:
     return document
 
 
-def _error(error: AdmissionError) -> HttpResponse:
+def _error(error: AdmissionError, *, batch: bool = False) -> HttpResponse:
     status, headers = ADMISSION_ERROR_RESPONSES.get(error.code, (409, {}))
+    if batch and status == 403:
+        status = 422
     return json_response(status, {"code": error.code}, headers)

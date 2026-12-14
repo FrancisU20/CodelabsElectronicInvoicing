@@ -2,6 +2,7 @@ from datetime import datetime
 from secrets import randbits
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
+from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType
@@ -26,6 +27,7 @@ from invoicing.ports.state.state_value import StateValue
 
 ABSENT = StateCondition(item_exists=False)
 INVOICE_OPERATION = "INVOICE"
+IMPORT_OPERATION = "IMPORT"
 
 
 def append_feed(
@@ -120,8 +122,9 @@ def enqueue_turn(
     document: DocumentProgress, at: datetime, *, operation: str = INVOICE_OPERATION
 ) -> StatePut:
     intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
+    header = batch_header_key if operation == IMPORT_OPERATION else document_header_key
     record = StateItem(
-        StateKey(f"DOC#{document.identifier}", f"INTENT#{intent_id}"),
+        StateKey(header(document.identifier).partition_key, f"INTENT#{intent_id}"),
         {
             "intentId": intent_id,
             "issuerId": document.target.issuer_id,

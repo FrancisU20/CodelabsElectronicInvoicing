@@ -18,6 +18,7 @@ PURCHASE_SETTLEMENT = "purchase-settlements"
 WAYBILL = "waybills"
 WITHHOLDING = "withholding-certificates"
 CORRECTIONS = "corrections"
+BATCHES = "batches"
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
@@ -31,7 +32,7 @@ ISSUER_ROUTES = {
     ("POST", DEBIT_NOTE): WRITE,
     ("POST", WAYBILL): WRITE,
     ("POST", WITHHOLDING): WRITE,
-    ("POST", "batches"): WRITE,
+    ("POST", BATCHES): WRITE,
     ("POST", "batch-uploads"): WRITE,
     ("GET", "changes"): FEED,
     ("GET", DELIVERY_CAPACITY): READ,
