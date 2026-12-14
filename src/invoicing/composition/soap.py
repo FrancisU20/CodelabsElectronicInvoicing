@@ -30,6 +30,7 @@ from invoicing.composition.outbox import outbox
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.ports.messaging.message_visibility import MessageVisibility
 from invoicing.ports.state.state_key import StateKey
 
 
@@ -53,7 +54,7 @@ def _release(runtime: Runtime) -> ReleaseSeriesTurn:
 
 
 @cache
-def _dispatch() -> tuple[Runtime, SeriesTurnWorker]:
+def _dispatch() -> tuple[Runtime, SeriesTurnWorker, SqsMessageVisibility]:
     runtime = Runtime()
     objects = runtime.objects()
     base, auth = _destination(runtime)
@@ -78,7 +79,8 @@ def _dispatch() -> tuple[Runtime, SeriesTurnWorker]:
         observer=runtime.observer,
         faults=runtime.faults,
     )
-    return runtime, SeriesTurnWorker(turns, outbox(runtime), _sign_invoice(runtime), dispatch)
+    worker = SeriesTurnWorker(turns, outbox(runtime), _sign_invoice(runtime), dispatch)
+    return runtime, worker, SqsMessageVisibility(runtime.session.client("sqs"))
 
 
 def _sign_invoice(runtime: Runtime) -> SignInvoice:
@@ -99,7 +101,7 @@ def _sign_invoice(runtime: Runtime) -> SignInvoice:
 
 
 @cache
-def _poller() -> tuple[Runtime, AuthorizationPoller]:
+def _poller() -> tuple[Runtime, AuthorizationPoller, SqsMessageVisibility]:
     runtime = Runtime()
     base, auth = _destination(runtime)
     poller = AuthorizationPoller(
@@ -114,27 +116,29 @@ def _poller() -> tuple[Runtime, AuthorizationPoller]:
         observer=runtime.observer,
         settings=AuthorizationSettings(),
     )
-    return runtime, poller
+    return runtime, poller, SqsMessageVisibility(runtime.session.client("sqs"))
 
 
 def dispatch_handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
-    runtime, worker = _dispatch()
+    runtime, worker, visibility = _dispatch()
     lane = DispatchLane(runtime.settings["DISPATCH_LANE"])
     return _process(
         runtime,
         event,
         lambda key, revision: worker.process(key, runtime.environment, revision, lane=lane),
         "DispatchLatency",
+        visibility=visibility,
     )
 
 
 def authorization_handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
-    runtime, worker = _poller()
+    runtime, worker, visibility = _poller()
     return _process(
         runtime,
         event,
         lambda key, revision: worker.process(key, runtime.environment, revision),
         "AuthorizationLatency",
+        visibility=visibility,
     )
 
 
@@ -143,11 +147,11 @@ def _process(
     event: JsonValue,
     call: Callable[[StateKey, int], OutboxEffectOutcome],
     metric: str,
+    *,
+    visibility: MessageVisibility,
 ) -> dict[str, JsonValue]:
     def process(intent: OutboxIntent) -> OutboxEffectOutcome:
         key = StateKey(f"DOC#{intent.message.resource_id}", f"INTENT#{intent.message.intent_id}")
         return runtime.observer.timed(metric, lambda: call(key, intent.revision))
 
-    return consume(
-        runtime, event, process, visibility=SqsMessageVisibility(runtime.session.client("sqs"))
-    )
+    return consume(runtime, event, process, visibility=visibility)
