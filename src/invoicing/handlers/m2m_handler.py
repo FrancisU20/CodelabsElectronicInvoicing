@@ -13,11 +13,11 @@ from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.security.download_variant import DownloadVariant
 from invoicing.application.security.token_claims import TokenClaims
-from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.hashing.canonical_json import JsonValue, json_object
 from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
-from invoicing.handlers.http_json import json_object, json_response
+from invoicing.handlers.http_json import json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler

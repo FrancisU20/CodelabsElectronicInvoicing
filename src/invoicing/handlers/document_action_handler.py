@@ -20,8 +20,8 @@ from invoicing.application.document_actions.cancellation_rules import (
     DOCUMENT_HAS_DEBIT_NOTES,
     DOCUMENT_NOT_CANCELLABLE,
 )
-from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.handlers.http_json import json_object, json_response
+from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.handlers.http_json import json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import IDEMPOTENCY_HEADER

@@ -2,7 +2,6 @@ import json
 from collections.abc import Mapping
 
 from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.domain.hashing.canonical_json import json_object as json_object
 from invoicing.handlers.http_response import HttpResponse
 
 
