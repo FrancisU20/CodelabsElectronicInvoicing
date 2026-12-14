@@ -1,0 +1,2 @@
+class ObjectUnavailable(RuntimeError):
+    pass

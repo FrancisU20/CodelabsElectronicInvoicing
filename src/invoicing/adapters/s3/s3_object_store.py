@@ -1,11 +1,16 @@
-from typing import TYPE_CHECKING
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from io import TextIOWrapper
+from typing import TYPE_CHECKING, BinaryIO, cast
 from urllib.parse import urlencode
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
+from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.write_conflict import WriteConflict
@@ -92,6 +97,50 @@ class S3ObjectStore:
             Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags.items()]},
         )
 
+    def size(self, reference: ObjectRef) -> int:
+        with _manifest_access():
+            metadata = self._client.head_object(
+                Bucket=self._buckets.select(reference.key),
+                Key=reference.key,
+                VersionId=reference.version_id,
+            )
+            _check_version(reference, metadata.get("VersionId"))
+            return metadata["ContentLength"]
+
+    def lines(self, reference: ObjectRef) -> Iterator[str]:
+        with _manifest_access():
+            download = self._client.get_object(
+                Bucket=self._buckets.select(reference.key),
+                Key=reference.key,
+                VersionId=reference.version_id,
+            )
+            with TextIOWrapper(
+                cast(BinaryIO, download["Body"]), encoding="utf-8", newline="\n"
+            ) as lines:
+                _check_version(reference, download.get("VersionId"))
+                yield from lines
+
+    def copy_manifest(
+        self, source: ObjectRef, destination: str, retain_until: datetime
+    ) -> ObjectRef:
+        with _manifest_access():
+            copied = self._client.copy_object(
+                Bucket=self._buckets.select(destination),
+                Key=destination,
+                CopySource={
+                    "Bucket": self._buckets.select(source.key),
+                    "Key": source.key,
+                    "VersionId": source.version_id,
+                },
+                MetadataDirective="REPLACE",
+                TaggingDirective="REPLACE",
+                Tagging="anchored=false",
+                ObjectLockMode="GOVERNANCE",
+                ObjectLockRetainUntilDate=retain_until,
+            )
+            _check_version(source, copied.get("CopySourceVersionId"))
+            return ObjectRef(destination, _required_version(copied.get("VersionId")))
+
     def _head(self, bucket: str, key: str) -> ObjectRef:
         item = self._client.head_object(Bucket=bucket, Key=key)
         return ObjectRef(key, _required_version(item.get("VersionId")))
@@ -101,3 +150,29 @@ def _required_version(version: str | None) -> str:
     if not version or version == "null":
         raise ValueError("Immutable evidence requires S3 versioning")
     return version
+
+
+def _check_version(reference: ObjectRef, version: str | None) -> None:
+    if _required_version(version) != reference.version_id:
+        raise ValueError("Object version mismatch")
+
+
+@contextmanager
+def _manifest_access() -> Iterator[None]:
+    try:
+        yield
+    except ClientError as error:
+        if error.response["Error"].get("Code") in {
+            "403",
+            "404",
+            "405",
+            "AccessDenied",
+            "NoSuchVersion",
+            "NoSuchKey",
+            "InvalidArgument",
+            "MethodNotAllowed",
+        }:
+            raise ValueError("Inaccessible manifest") from None
+        raise ObjectUnavailable() from None
+    except BotoCoreError:
+        raise ObjectUnavailable() from None

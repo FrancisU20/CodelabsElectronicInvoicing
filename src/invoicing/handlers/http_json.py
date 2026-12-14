@@ -1,15 +1,9 @@
 import json
 from collections.abc import Mapping
 
-from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.hashing.canonical_json import json_object as json_object
 from invoicing.handlers.http_response import HttpResponse
-
-
-def json_object(pairs: list[tuple[str, PayloadValue]]) -> dict[str, PayloadValue]:
-    fields = dict(pairs)
-    if len(fields) != len(pairs):
-        raise ValueError("Duplicate request field")
-    return fields
 
 
 def json_response(

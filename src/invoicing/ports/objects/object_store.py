@@ -1,4 +1,5 @@
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from datetime import datetime
 from typing import Protocol
 
 from invoicing.ports.objects.object_page import ObjectPage
@@ -16,3 +17,11 @@ class ObjectStore(Protocol):
     def list_prefix(self, prefix: str, *, limit: int, cursor: str | None = None) -> ObjectPage: ...
 
     def set_tags(self, reference: ObjectRef, tags: Mapping[str, str]) -> None: ...
+
+    def size(self, reference: ObjectRef) -> int: ...
+
+    def lines(self, reference: ObjectRef) -> Iterator[str]: ...
+
+    def copy_manifest(
+        self, source: ObjectRef, destination: str, retain_until: datetime
+    ) -> ObjectRef: ...

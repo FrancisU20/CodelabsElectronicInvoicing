@@ -32,7 +32,11 @@ class Runtime:
     def objects(self) -> S3ObjectStore:
         return S3ObjectStore(
             self.session.client("s3", config=S3_CONFIG),
-            EvidenceBuckets(self.settings["JOURNAL_BUCKET"], self.settings["FISCAL_BUCKET"]),
+            EvidenceBuckets(
+                self.settings["JOURNAL_BUCKET"],
+                self.settings["FISCAL_BUCKET"],
+                self.settings.get("STAGING_BUCKET"),
+            ),
         )
 
     def secret(self, name: str) -> bytes:

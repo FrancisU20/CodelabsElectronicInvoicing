@@ -50,3 +50,10 @@ def _normalize_object(value: dict[str, PayloadValue]) -> dict[str, JsonValue]:
     return {
         key: normalize_payload(element) for key, element in value.items() if element is not None
     }
+
+
+def json_object(pairs: list[tuple[str, PayloadValue]]) -> dict[str, PayloadValue]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate request field")
+    return fields
