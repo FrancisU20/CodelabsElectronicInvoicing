@@ -71,3 +71,42 @@ def side_by_side(left: GridCell, right: Flowable, widths: list[int]) -> Table:
         )
     )
     return table
+
+
+def detail_grid(rows: list[list[Paragraph]], widths: list[int]) -> Table:
+    table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT", splitInRow=1)
+    table.setStyle(
+        TableStyle(
+            [
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ALTERNATE]),
+                ("BACKGROUND", (0, 0), (-1, 0), SURFACE),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.45, RULE),
+            ]
+        )
+    )
+    return table
+
+
+def totals_grid(heading: Paragraph, totals: list[tuple[str, str]], accent: colors.Color) -> Table:
+    rows: list[list[GridCell]] = [
+        [paragraph(label, LABEL), paragraph(value, AMOUNT)] for label, value in totals[:-1] if value
+    ]
+    label, value = totals[-1]
+    final_label = ParagraphStyle("RideTotalLabel", parent=LABEL, fontSize=8.5, textColor=accent)
+    final_amount = ParagraphStyle(
+        "RideTotalAmount", parent=TOTAL_AMOUNT, fontSize=13, leading=16, textColor=accent
+    )
+    rows.append([paragraph(label, final_label), paragraph(value, final_amount)])
+    table = section_grid(heading, rows, [135, 66])
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, -1), (-1, -1), SURFACE),
+                ("LINEABOVE", (0, -1), (-1, -1), 0.8, accent),
+                ("TOPPADDING", (0, -1), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+            ]
+        )
+    )
+    return table

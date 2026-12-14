@@ -169,3 +169,9 @@
 | §2, §4.1, §6.2 | 03 · Domicilio obligatorio, solo 05/06, rechazo de RUC y campos de comprador sin anclaje (#81), causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
 | §2, §7.2, §7.3 P-05 | XSD, firma, serie, corrección e identidad previa | `test_settlement_schema_signature_series_and_ride`, `test_settlement_correction_preserves_identity`, `test_debit_xml_bytes_remain_unchanged` |
 | §10.3, §10.5 | Entrega de XML y PDF o archivo físico | `test_settlement_uses_shared_delivery` |
+
+### RIDE con plantilla de emisor · #97
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §9, §10.5 | Marca, autorización, información adicional, detalle y valores de las familias 03 a 07. Paginación y plantilla de la factura 01. | `test_branded_ride_keeps_the_family_details`, `test_codelabs_ride_paginates_a_long_payment_section` |
