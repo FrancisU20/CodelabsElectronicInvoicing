@@ -8,6 +8,7 @@ READ = "invoicing/documents.read"
 WRITE = "invoicing/documents.write"
 FEED = "invoicing/feed.read"
 SERIES = "invoicing/series.manage"
+BATCH_UPLOADS = "batch-uploads"
 DOWNLOAD = "download-urls"
 REDELIVERIES = "deliveries"
 CANCELLATIONS = "cancellation-requests"
@@ -33,7 +34,7 @@ ISSUER_ROUTES = {
     ("POST", WAYBILL): WRITE,
     ("POST", WITHHOLDING): WRITE,
     ("POST", BATCHES): WRITE,
-    ("POST", "batch-uploads"): WRITE,
+    ("POST", BATCH_UPLOADS): WRITE,
     ("GET", "changes"): FEED,
     ("GET", DELIVERY_CAPACITY): READ,
     ("GET", "snapshot"): FEED,

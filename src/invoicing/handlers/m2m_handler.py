@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
@@ -21,6 +22,7 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
+    BATCH_UPLOADS,
     BATCHES,
     CANCELLATIONS,
     CORRECTIONS,
@@ -38,6 +40,7 @@ from invoicing.handlers.m2m_route import (
     WITHHOLDING,
     M2mRoute,
 )
+from invoicing.ports.objects.upload_url_signer import IF_NONE_MATCH
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -66,6 +69,7 @@ class M2mHandler:
         feed: FeedHandler,
         gaps: GapResolutionHandler,
         downloads: DownloadUrls,
+        uploads: BatchUploads | None = None,
         capacity: DeliveryCapacity | None = None,
         document_actions: DocumentActionHandler | None = None,
     ) -> None:
@@ -75,6 +79,7 @@ class M2mHandler:
         self._feed = feed
         self._gaps = gaps
         self._downloads = downloads
+        self._uploads = uploads
         self._capacity = capacity
         self._document_actions = document_actions
 
@@ -93,7 +98,7 @@ class M2mHandler:
     def _authorized(
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest
     ) -> HttpResponse:
-        fresh = route.action == DOWNLOAD
+        fresh = route.action in {DOWNLOAD, BATCH_UPLOADS}
         self._access.authenticate(token, fresh=fresh)
         header = self._header(route)
         target = self._target(route, header)
@@ -104,6 +109,8 @@ class M2mHandler:
                 else AccessErrorCode.NOT_FOUND
             )
             raise AccessError(code)
+        if route.action == BATCH_UPLOADS:
+            return self._upload(token.client_id, target)
         if fresh and header is not None:
             checked = self._access.checked_at()
             variant = _variant(request.body)
@@ -111,6 +118,17 @@ class M2mHandler:
             LOGGER.info("download_url_issued", extra={"variant": variant.value})
             return json_response(200, {"url": url}, NO_STORE)
         return self._dispatch(route, token.client_id, target, request)
+
+    def _upload(self, client_id: str, target: AdmissionTarget) -> HttpResponse:
+        if self._uploads is None:
+            raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
+        checked = self._access.checked_at()
+        upload_id, url = self._uploads.issue(self._scope(client_id, target), checked)
+        return json_response(
+            200,
+            {"uploadId": upload_id, "url": url, "headers": {"If-None-Match": IF_NONE_MATCH}},
+            NO_STORE,
+        )
 
     def _header(self, route: M2mRoute) -> StateItem | None:
         if route.is_issuer:
