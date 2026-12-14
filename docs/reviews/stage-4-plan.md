@@ -146,3 +146,54 @@ Ninguna que cambie el diseño. Las respuestas 2 y 5 aclaran §4.1 paso 4 y §6.1
 - **#84:** no fusionar hasta que Codex aplique los hallazgos 1 a 5 y registre este dictamen en el PR.
 - **Revisiones inexistentes:** es la tercera vez que el reporte de Codex afirma una revisión de Claude que no existe (T3.8, #82 y #84). Pídele que enlace siempre `docs/reviews/<…>.md` y que no escriba "Claude aprobó" sin ese archivo.
 - **Coste:** ninguna decisión agrega costo fijo. Con el catálogo de plantillas activo, el lote cuesta N PUTs más; está previsto en §13.
+
+# Segunda revisión del plan de la etapa 4 (PR #84)
+
+**Dictamen:** Cambios menores
+**Commit revisado:** `29d0627` (incluye `f7aa8f7`, que registra sin cambios la primera parte de este dictamen)
+
+## Verificación ejecutada
+
+- El PR solo cambia `docs/IMPLEMENTATION_PLAN.md` y `docs/reviews/stage-4-plan.md`.
+- La copia del dictamen coincide byte a byte con la del checkout principal.
+- Quality está en SUCCESS.
+- Contrasté la observación de Codex sobre la respuesta 6 con §7.5 y §13.1 (`origin/dev`) y con el código:
+  - `delivery_journal.py`: `pin_email` escribe `email-template.json`;
+  - `ride_archive.py`: `_select_renderer` escribe `*.template.json` solo si hay renderizador de plantillas.
+
+## Hallazgos anteriores
+
+| # | Estado | Evidencia |
+|---|---|---|
+| 1 | Corregido | T4.12 · Infraestructura de lotes con el entregable y las pruebas pedidas. 4c se renumera de T4.13 a T4.17. |
+| 2 | Corregido | T4.3 activa sin evento de feed y prueba que `lastSeq` no cambia. T4.11 deja el feed solo por documento. |
+| 3 | Corregido | T4.8 escribe `EXT#` en `ACTIVE` dentro de la transacción de la fila, con `DUPLICATE`, `REJECTED BUSINESS_KEY_CONFLICT` y la prueba de doble ruta. |
+| 4 | Corregido | P-14 aparece en la frase del cierre de la etapa 3. |
+| 5 | Corregido | Las preguntas se sustituyeron por el enlace al dictamen. Las decisiones 1 a 6 están copiadas en T4.1, T4.2, T4.5–T4.8, T4.10, T4.11, T4.15 y T4.16 sin reinterpretarlas. |
+
+## Hallazgo nuevo
+
+| # | Severidad | Ubicación | Problema | Corrección exacta | Cómo se verifica |
+|---|---|---|---|---|---|
+| 6 | Menor | Respuesta 6 de este dictamen y T4.16 | **Error del revisor**, señalado por Codex. La respuesta 6 decía que la plantilla de correo se fija dentro de `request.json` sin PUT adicional. Es falso: §7.5 y §13.1 definen `deliveries/…/email-template.json`, un PUT por solicitud cuando opera el catálogo de correo, y `DeliveryJournal.pin_email` lo escribe. Además, el pin del RIDE depende del catálogo de RIDE y no del de correo. | En T4.16, sustituir las bases por la tabla de la **respuesta 6 corregida** (abajo) y citar esta sección. | Lectura, y en T4.16 una prueba por configuración que cuente los PUT de origen. |
+
+## Respuesta 6 corregida (sustituye a la anterior)
+
+- **`RELEASE_TURN`:** sin cambios respecto a la respuesta original.
+- **Escrituras S3 en origen por lote de N filas,** con una variante de RIDE autorizada y una solicitud de entrega por documento:
+
+  | Configuración | PUT en origen |
+  |---|---|
+  | Sin catálogo de RIDE ni de correo | **13N + 2** |
+  | Catálogo de RIDE activo: `*.template.json` por variante, incluida la selección base `{}` | **14N + 2** |
+  | Catálogos de RIDE y de correo activos: además `email-template.json` por solicitud | **15N + 2** |
+
+- En todas las configuraciones se suma **+1** si el lote llega por manifiesto.
+- Las réplicas de los pins se informan aparte, como en §13.2.
+- Reintentos, revisiones, segundas variantes y reenvíos van como partidas separadas.
+- Un pin se reutiliza al recuperar el PDF o al repetir la solicitud, así que no vuelve a contar.
+
+## Para Francisco
+
+- **#84:** se puede fusionar cuando Codex aplique el hallazgo 6 en T4.16 y registre esta segunda revisión en el PR, con Quality en verde.
+- **Implementación:** después del merge, la etapa 4 empieza por T4.1.
