@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import partial
 
 from lxml import etree
@@ -9,6 +10,7 @@ from invoicing.adapters.signing.withholding_elements import withholding_elements
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.invoice.invoice_amount import amount
 from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 
 
@@ -21,6 +23,19 @@ class DocumentXmlProfile:
     schema: str
     title: str
     body: Callable[[InvoiceIssuer, AccessKey, dict[str, JsonValue]], tuple[etree._Element, ...]]
+    recipient_name: str = "razonSocialComprador"
+    sum_path: str | None = None
+
+    def total_text(self, root: etree._Element) -> str:
+        if self.total:
+            return root.findtext(f"{self.information}/{self.total}") or ""
+        if not self.sum_path:
+            raise ValueError("Missing document total definition")
+        entries = root.findall(self.sum_path)
+        if not entries:
+            raise ValueError("Missing amounts for document total")
+        total = sum((amount(entry.text) for entry in entries), Decimal(0))
+        return f"{total:.2f}"
 
     @classmethod
     def identify(cls, root: etree._Element) -> "DocumentXmlProfile":
@@ -58,5 +73,7 @@ XML_PROFILES = {
         "ComprobanteRetencion_V2.0.0.xsd",
         "Comprobante de retención electrónico",
         withholding_elements,
+        recipient_name="razonSocialSujetoRetenido",
+        sum_path="docsSustento/docSustento/retenciones/retencion/valorRetenido",
     ),
 }

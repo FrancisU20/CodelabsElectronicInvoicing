@@ -66,8 +66,6 @@ def correction_request(
                 if isinstance(raw_family, str)
                 else DocumentFamily.INVOICE
             )
-            if family is DocumentFamily.WITHHOLDING:
-                raise AdmissionError(CORRECTION_NOT_ENABLED)
             request = InvoiceRequest.from_payload(scope, transport_key, content, family)
             identity = CorrectionIdentity(identifier, reference, revision)
             return replace(

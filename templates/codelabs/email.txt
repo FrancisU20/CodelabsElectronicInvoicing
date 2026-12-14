@@ -1,12 +1,12 @@
 Hola, ${customer_name}:
 
-Adjuntamos tu factura electrónica de Codelabs.
+Te enviamos el comprobante emitido por Codelabs.
 
-Factura N.º ${invoice_number}
+Documento N.º ${invoice_number}
 Fecha de emisión: ${issue_date}
 Total: USD ${total}
 
-Adjuntos: factura electrónica (XML) y representación impresa (PDF/RIDE).
+${document_title} (XML) y representación impresa (PDF/RIDE).
 Conserva ambos archivos para tu respaldo.
 
 Codelabs Ecuador
