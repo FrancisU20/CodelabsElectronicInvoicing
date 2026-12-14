@@ -10,6 +10,10 @@ def business_key(target: AdmissionTarget, external_id: str) -> StateKey:
     return StateKey(f"ISSUER#{target.issuer_id}#{target.environment}", f"EXT#{external_id}")
 
 
+def batch_header_key(batch_id: str) -> StateKey:
+    return StateKey(f"BATCH#{batch_id}", "HEADER")
+
+
 def admission_state_key(admission_key: str) -> StateKey:
     return StateKey(f"{ADMISSION_PREFIX}{admission_key}", ADMISSION_SORT_KEY)
 

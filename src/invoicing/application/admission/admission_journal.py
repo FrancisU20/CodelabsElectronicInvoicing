@@ -9,6 +9,7 @@ from invoicing.application.admission.admission_error import (
     AdmissionError,
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.document_actions.action_request import ActionRequest
@@ -35,8 +36,13 @@ class AdmissionJournal:
                 **remaining,
             } if type(generation) is int:
                 client = remaining.get("clientId")
+                reference = remaining.get("businessKey")
                 return AdmissionAnchor(
-                    identifier, digest, generation, client if isinstance(client, str) else None
+                    identifier,
+                    digest,
+                    generation,
+                    client if isinstance(client, str) else None,
+                    reference if isinstance(reference, str) else None,
                 )
             case _:
                 raise AdmissionError(UNAVAILABLE)
@@ -61,7 +67,7 @@ class AdmissionJournal:
                 raise AdmissionError(UNAVAILABLE)
 
     def create_anchor(
-        self, request: InvoiceRequest | ActionRequest, identifier: str
+        self, request: InvoiceRequest | ActionRequest | BatchRequest, identifier: str
     ) -> AdmissionAnchor:
         correction = request.correction if isinstance(request, InvoiceRequest) else None
         generation = request.scope.activation_generation
@@ -87,7 +93,13 @@ class AdmissionJournal:
             if existing is None:
                 raise AdmissionError(IN_PROGRESS) from None
             return existing
-        return AdmissionAnchor(identifier, request.digest, generation, request.scope.client_id)
+        return AdmissionAnchor(
+            identifier,
+            request.digest,
+            generation,
+            request.scope.client_id,
+            request.business_reference,
+        )
 
     def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
         stored = self._objects.get(f"{_prefix(target, key)}/decision.json")
