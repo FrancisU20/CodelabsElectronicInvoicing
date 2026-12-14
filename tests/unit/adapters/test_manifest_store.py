@@ -79,7 +79,8 @@ def test_lines_streams_versioned_utf8_and_detects_partial_download() -> None:
 
 
 @pytest.mark.parametrize(
-    "code,exception", [("403", ValueError), ("404", ValueError), ("500", ObjectUnavailable)]
+    "code,exception",
+    [("400", ValueError), ("403", ValueError), ("404", ValueError), ("500", ObjectUnavailable)],
 )
 def test_size_distinguishes_inaccessible_version_from_storage_failure(
     code: str, exception: type[Exception]
@@ -95,3 +96,10 @@ def test_missing_staging_configuration_fails_closed_without_access() -> None:
     with pytest.raises(ObjectUnavailable):
         S3ObjectStore(client, EvidenceBuckets("journal", "fiscal")).size(SOURCE)
     client.head_object.assert_not_called()
+
+
+def test_manifest_copy_denied_is_a_storage_failure() -> None:
+    client = Mock()
+    client.copy_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "CopyObject")
+    with pytest.raises(ObjectUnavailable):
+        S3ObjectStore(client, BUCKETS).copy_manifest(SOURCE, TARGET.key, UNTIL)

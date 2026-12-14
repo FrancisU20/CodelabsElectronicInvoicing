@@ -123,7 +123,7 @@ class S3ObjectStore:
     def copy_manifest(
         self, source: ObjectRef, destination: str, retain_until: datetime
     ) -> ObjectRef:
-        with _manifest_access():
+        with _manifest_access(copying=True):
             copied = self._client.copy_object(
                 Bucket=self._buckets.select(destination),
                 Key=destination,
@@ -158,11 +158,12 @@ def _check_version(reference: ObjectRef, version: str | None) -> None:
 
 
 @contextmanager
-def _manifest_access() -> Iterator[None]:
+def _manifest_access(*, copying: bool = False) -> Iterator[None]:
     try:
         yield
     except ClientError as error:
-        if error.response["Error"].get("Code") in {
+        if not copying and error.response["Error"].get("Code") in {
+            "400",
             "403",
             "404",
             "405",
