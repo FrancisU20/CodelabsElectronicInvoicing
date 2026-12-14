@@ -19,8 +19,12 @@ from invoicing.application.admission.admission_error import (
     NOT_FOUND,
     REVISION_CONFLICT,
     UNAVAILABLE,
+    WITHHOLDING_DISABLED,
+    WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED,
+    WITHHOLDING_SUPPORT_NOT_SUPPORTED,
     AdmissionError,
 )
+from invoicing.application.admission.admission_error import INVALID_REQUEST as INVALID_REQUEST
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
@@ -35,12 +39,11 @@ from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.handlers.http_json import json_object, json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
-from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE
+from invoicing.handlers.m2m_route import CREDIT_NOTE, INVOICE, WITHHOLDING
 
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RETRY_AFTER_SECONDS = "1"
-INVALID_REQUEST = "INVALID_REQUEST"
 ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     IN_PROGRESS: (409, {"Retry-After": RETRY_AFTER_SECONDS}),
     NOT_CONFIRMED: (404, {}),
@@ -48,6 +51,10 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
     CREDIT_NOTE_DISABLED: (403, {}),
+    WITHHOLDING_DISABLED: (403, {}),
+    WITHHOLDING_SUPPORT_NOT_SUPPORTED: (422, {}),
+    WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED: (422, {}),
+    INVALID_REQUEST: (400, {}),
     CORRECTION_NOT_ENABLED: (422, {}),
     DOCUMENT_NOT_CORRECTABLE: (422, {}),
     REVISION_CONFLICT: (409, {}),
@@ -77,6 +84,7 @@ class InvoiceHandler:
         family = {
             f"{issuer_path}/{INVOICE}": DocumentFamily.INVOICE,
             f"{issuer_path}/{CREDIT_NOTE}": DocumentFamily.CREDIT_NOTE,
+            f"{issuer_path}/{WITHHOLDING}": DocumentFamily.WITHHOLDING,
         }.get(request.path)
         if request.method == "POST" and family is not None:
             keys = [
@@ -104,6 +112,8 @@ class InvoiceHandler:
             payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             validated = self._validate_invoice(payload)
             request = InvoiceRequest.from_payload(scope, idempotency_key, validated, family)
+        except AdmissionError as error:
+            return _error(error)
         except (ValueError, RecursionError):
             return json_response(400, {"code": INVALID_REQUEST})
         try:

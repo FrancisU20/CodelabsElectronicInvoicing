@@ -7,6 +7,10 @@ from invoicing.application.admission.correction_identity import (
     CORRECTION_OPERATION,
     CorrectionIdentity,
 )
+from invoicing.application.admission.withholding_policy import (
+    require_domestic_invoice_support,
+    validate_withholding,
+)
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.document_family import DocumentFamily
@@ -17,9 +21,16 @@ from invoicing.domain.invoice.delivery_recipient import delivery_recipient
 from invoicing.domain.invoice.invoice_amount import optional_text
 from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.domain.invoice.invoice_payload import canonicalize_invoice
+from invoicing.domain.withholding.withholding_payload import canonicalize_withholding
 from invoicing.ports.state.state_key import StateKey
 
 CREDIT_NOTE_OPERATION = "CREDIT_NOTE"
+WITHHOLDING_OPERATION = "WITHHOLDING"
+OPERATIONS = {
+    DocumentFamily.INVOICE: INVOICE_OPERATION,
+    DocumentFamily.CREDIT_NOTE: CREDIT_NOTE_OPERATION,
+    DocumentFamily.WITHHOLDING: WITHHOLDING_OPERATION,
+}
 MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
 MODIFIED_NUMBER = "numDocModificado"
 MODIFIED_DATE = "fechaEmisionDocSustento"
@@ -43,7 +54,7 @@ class InvoiceRequest:
 
     @property
     def operation(self) -> str:
-        return CORRECTION_OPERATION if self.correction is not None else _operation(self.family)
+        return CORRECTION_OPERATION if self.correction is not None else OPERATIONS[self.family]
 
     @property
     def business_reference(self) -> str:
@@ -63,12 +74,14 @@ class InvoiceRequest:
         payload: dict[str, PayloadValue],
         family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
-        canonical = canonicalize_invoice(payload, family)
+        canonical = _canonicalize(payload, family)
         normalized, external_id = _validate_payload(normalize_payload(canonical), family)
         number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()
-        operation = _operation(family)
+        if family is DocumentFamily.WITHHOLDING:
+            validate_withholding(normalized, number.issue_date)
+        operation = OPERATIONS[family]
         key = AdmissionKey(
             scope.environment, scope.issuer_id, scope.client_id, operation, idempotency_key
         )
@@ -90,7 +103,8 @@ def _validate_payload(
     external_id = payload.get("externalId")
     if not isinstance(external_id, str) or not external_id:
         raise ValueError("External ID is required")
-    InvoiceBody.read(payload, family)
+    if family is not DocumentFamily.WITHHOLDING:
+        InvoiceBody.read(payload, family)
     delivery_recipient(payload)
     if family is DocumentFamily.CREDIT_NOTE:
         _validate_credit_note(payload)
@@ -109,5 +123,10 @@ def _validate_credit_note(payload: dict[str, JsonValue]) -> None:
         raise ValueError("Invalid modified document or reason")
 
 
-def _operation(family: DocumentFamily) -> str:
-    return INVOICE_OPERATION if family is DocumentFamily.INVOICE else CREDIT_NOTE_OPERATION
+def _canonicalize(
+    payload: dict[str, PayloadValue], family: DocumentFamily
+) -> dict[str, PayloadValue]:
+    if family is DocumentFamily.WITHHOLDING:
+        require_domestic_invoice_support(payload)
+        return canonicalize_withholding(payload)
+    return canonicalize_invoice(payload, family)

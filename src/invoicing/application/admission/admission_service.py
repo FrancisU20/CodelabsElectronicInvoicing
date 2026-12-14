@@ -10,6 +10,7 @@ from invoicing.application.admission.admission_error import (
     ABANDONED,
     BUSINESS_CONFLICT,
     IN_PROGRESS,
+    INVALID_REQUEST,
     KEY_REUSED,
     NOT_CONFIRMED,
     NOT_FOUND,
@@ -27,8 +28,11 @@ from invoicing.application.admission.credit_note_reference import (
     prepare_credit_note,
 )
 from invoicing.application.admission.decision_outcome import DecisionOutcome
+from invoicing.application.admission.family_gate import require_family_enabled
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.prepare_correction import prepare_correction
+from invoicing.application.signing.issuer_profile import load_issuer_profile
+from invoicing.domain.civil_date import EstablishmentZone, civil_date
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
@@ -133,6 +137,8 @@ class AdmissionService:
             request = prepare_correction(self._store, self._journal, request)
         elif request.family is DocumentFamily.CREDIT_NOTE:
             request, limit = prepare_credit_note(self._store, request)
+        elif request.family is DocumentFamily.WITHHOLDING:
+            self._prepare_withholding(request)
         if self._validate_size is not None:
             self._validate_size(request)
         if before_anchor is not None:
@@ -145,6 +151,12 @@ class AdmissionService:
         anchor = self._journal.create_anchor(request, identifier)
         self._faults.hit(AFTER_ANCHOR)
         return anchor, limit
+
+    def _prepare_withholding(self, request: InvoiceRequest) -> None:
+        profile = load_issuer_profile(self._store, request.scope.target)
+        require_family_enabled(profile, request.family)
+        if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GALAPAGOS):
+            raise AdmissionError(INVALID_REQUEST)
 
     def _reserve_and_commit(
         self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: CreditNoteLimit | None

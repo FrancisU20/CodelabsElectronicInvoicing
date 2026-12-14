@@ -2,7 +2,6 @@ from dataclasses import replace
 from datetime import date
 
 from invoicing.application.admission.admission_error import (
-    CREDIT_NOTE_DISABLED,
     MODIFIED_DOCUMENT_BUYER_MISMATCH,
     MODIFIED_DOCUMENT_NOT_AUTHORIZED,
     MODIFIED_DOCUMENT_NOT_CREDITABLE,
@@ -24,6 +23,8 @@ from invoicing.application.admission.credit_tax_bases import (
     VAT_BASES_RECORDED,
     vat_base_cents,
 )
+from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED as CREDIT_NOTE_ENABLED
+from invoicing.application.admission.family_gate import require_family_enabled
 from invoicing.application.admission.invoice_request import (
     MODIFIED_DATE,
     MODIFIED_DOCUMENT_ID,
@@ -43,7 +44,6 @@ from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
-CREDIT_NOTE_ENABLED = "creditNoteEnabled"
 BUYER_IDENTITY_FIELDS = ("tipoIdentificacionComprador", "identificacionComprador")
 INVOICE_TOTAL = "total"
 FINAL_CONSUMER = "07"
@@ -54,8 +54,7 @@ def prepare_credit_note(
     store: StateStore, request: InvoiceRequest
 ) -> tuple[InvoiceRequest, CreditNoteLimit]:
     profile = load_issuer_profile(store, request.scope.target)
-    if profile is None or profile.attributes.get(CREDIT_NOTE_ENABLED) is not True:
-        raise AdmissionError(CREDIT_NOTE_DISABLED)
+    require_family_enabled(profile, DocumentFamily.CREDIT_NOTE)
     source = _authorized_source(store, request)
     source_key = _source_identity(request, source.attributes.get("accessKey"))
     limit = _source_limit(request.payload, source, source_key.issue_date)
