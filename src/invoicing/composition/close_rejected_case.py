@@ -6,17 +6,18 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 
 
 def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
-    runtime = Runtime()
     match event:
         case {
             "issuerId": str(issuer),
             "documentId": str(identifier),
             "cause": str(cause),
             "evidenceRef": str(evidence),
+            "operatorRef": str(operator),
         } if issuer and identifier:
+            runtime = Runtime()
             target = AdmissionTarget(issuer, runtime.environment)
             closed = CloseRejectedCase(runtime.store, runtime.clock).execute(
-                target, identifier, CorrectionClass(cause), evidence
+                target, identifier, CorrectionClass(cause), evidence, operator=operator
             )
             return {"closed": closed}
         case _:

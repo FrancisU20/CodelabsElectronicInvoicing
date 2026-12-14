@@ -96,7 +96,7 @@ Ninguna. La enmienda de #52 a ADR 014, §7.2 y el Anexo 01 es la decisión 2.A y
 - No hay nada que desplegar todavía. `creditNoteEnabled` y `correctionEnabled` siguen en `false`.
 - Fusiona solo en el orden de arriba y después de la segunda revisión.
 - Siguen pendientes las pruebas 5 y 7 del criterio en `celcer` con tu certificado (NAT 52 corregido y el 1042 después del 1044). Te doy los pasos cuando #52 esté aprobado.
-- Antes del próximo despliegue en `dev` siguen abiertos O3 (audiencia del segundo cliente) y #38 (demora del despacho `SIGNED`).
+- Siguen abiertos O3 (audiencia del segundo cliente), que se cierra antes del próximo despliegue en `dev`, y #38 (demora del despacho `SIGNED`), que se cierra antes de la aceptación de la etapa 3 en `dev`. Ver «Condiciones del despliegue en dev».
 
 ## Segunda revisión · #49 y #50
 
@@ -125,3 +125,73 @@ Ninguna. La enmienda de #52 a ADR 014, §7.2 y el Anexo 01 es la decisión 2.A y
 ### Efecto colateral revisado
 
 Antes, el trabajo de una generación anterior en despacho o autorización cerraba el intento como `DONE` sin efecto, y el documento quedaba detenido sin rastro. Ahora `StaleFiscalGeneration` sale antes de la transición, el worker devuelve `IGNORED`, el consumidor borra el mensaje de SQS y el intento sigue `PUBLISHED`. El reencolado lo volverá a publicar y la métrica sonará de nuevo hasta que alguien drene el trabajo. Es el comportamiento correcto: el trabajo detenido queda visible y nunca llega al SRI. La única entrada a `DispatchState.context` es `SeriesTurnWorker._prepare`, dentro del `try`, así que la excepción no escapa por otro camino.
+
+## Segunda revisión · #51
+
+| PR | Commit revisado | Hallazgos verificados | Dictamen |
+|---|---|---|---|
+| #51 | `ab9f952`, fusionado en dev como `f84457b` (mismo árbol) | 1, 6 y 7 | Aprobado. No requiere un PR correctivo. |
+
+**Verificación sobre `f84457b`:** Ruff OK, formato de 602 archivos, mypy OK sobre 514 archivos y 736 pruebas aprobadas (26 deseleccionadas).
+
+**Mutaciones en un árbol copiado.** El control positivo pasó con 736 aprobadas.
+
+| Mutación | Resultado |
+|---|---|
+| Quitar `_confirmed_credit_release` de la confirmación | Falla `test_confirmed_credit_note_cancellation_releases_the_invoice_balance_once` |
+| Devolver `DOCUMENT_HAS_CREDIT_NOTES` para un expediente existente | Falla `test_second_cancellation_reference_is_rejected_when_a_case_is_already_recorded`. La evidencia de T3.3 cubre la reversión limpia. |
+| Quitar `guard_credit_reservation` de la reserva de nota (reubicada en el rebase) | Falla `test_credit_note_and_cancellation_cannot_reserve_the_same_invoice[False]` |
+
+- **1:** la liberación ocurre en la misma transacción que registra `CONFIRMED`, condicionada a `cancellationState = REQUESTED`, así que no puede repetirse. La condición de `release_credit` exige la factura `AUTHORIZED`, que se conserva porque una factura con saldo reservado no admite anulación. Cerrado.
+- **6:** `CANCELLATION_ALREADY_RECORDED` (422) está mapeado. `DOCUMENT_HAS_CREDIT_NOTES` queda solo para el saldo reservado. Cerrado.
+- **7:** `action_transaction.py` baja a 293 líneas y `cancellation_rules.py` tiene 76. Las reglas se movieron sin cambios. Cerrado.
+
+**Efectos del rebase revisados (commit `2ec11e6`).** Todo `StatePatch` lleva sus condiciones en `any_condition`, así que `guard_credit_reservation` combina cada condición de `reserve` de #49 con las tres alternativas de anulación, sin perder ninguna. Un `HEADER` de factura sin `tipoIdentificacionComprador` responde 503, igual que la regla ya aprobada para facturas previas a #49. El registro `IDEM#…/REQUEST` ya estaba en `dfc276b`.
+
+## Directriz para cerrar #52
+
+**Orden.**
+1. Rebasar sobre dev `f84457b` con las reglas de resolución de este dictamen. #52 no debe tocar `credit_invoice_snapshot.py`, `credit_release.py` ni `credit_tax_bases.py`: en esos tres archivos prevalece dev. En `scoped_xml_signer.py` quedan la comprobación de generación con su métrica y la condición de permiso.
+2. Correr la suite completa sobre el rebase antes de tocar los hallazgos, y anotar la cifra en el reporte.
+3. Aplicar los hallazgos 2, 3, 8, 9 y 10. El hallazgo 2 debe retirar tanto `invoiceVatBaseCents#` como `reservedVatBaseCents#` de las tarifas que ya no estén en la revisión nueva.
+4. Agregar la prueba C1. Es una condición de integración, no un hallazgo nuevo: después del rebase, la corrección de una nota de crédito toca reservas reales de #49. `prepare_correction.py` ya rechaza el cambio de total, de tarifas, de factura modificada o de comprador, pero ninguna prueba lo demuestra.
+   - **Prueba:** `test_credit_note_correction_cannot_change_amount_rates_or_modified_invoice`, parametrizada por `total`, una tarifa y `MODIFIED_DOCUMENT_ID`.
+   - **Aserción:** responde `422 DOCUMENT_NOT_CORRECTABLE`, y `reservedCreditCents` y `reservedVatBaseCents#` de la factura no cambian.
+5. Copiar este dictamen y actualizar `TRACEABILITY.md`, `docs/reports/T3.2.md` y la matriz P-09 de `docs/reports/T3.4.md`.
+
+**Evidencia para aprobar la fusión.**
+- El SHA final y Quality en verde sobre ese SHA, no sobre uno anterior.
+- La lista de los 11 conflictos, con la resolución de cada uno.
+- `git diff --stat origin/dev...<sha> -- src/invoicing/application/admission/credit_invoice_snapshot.py src/invoicing/application/admission/credit_release.py src/invoicing/application/admission/credit_tax_bases.py` vacío.
+- Ruff, formato, mypy (`src infra simulators tests`), pytest `-m "not integration"` (al menos 736 más las pruebas de #52 y las nuevas), `cdk synth` y `fab guard --target origin/dev`.
+- Una tabla de mutaciones con control positivo, `PYTHONPATH` apuntando al árbol mutado y sin `__pycache__`. Cada mutación se aplica sola y debe hacer fallar la prueba indicada:
+
+| Mutación | Debe fallar |
+|---|---|
+| H2: conservar las claves de IVA ausentes | `test_invoice_correction_replaces_the_vat_bases_of_the_previous_revision` |
+| H3: reemplazar la condición `grantedSigningRevision` del firmante por `True` | `test_signer_rejects_a_correction_revision_before_its_grant_is_held` |
+| H8: aceptar el cierre sin `operatorRef` | La prueba del hallazgo 8 |
+| H9: quitar `idle_condition` al tomar el permiso | `test_granted_turn_waits_while_the_next_number_holds_the_turn` |
+| C1-a: `_same_tax_bases` siempre `True` | `test_credit_note_correction_cannot_change_amount_rates_or_modified_invoice` (caso de tarifa) |
+| C1-b: quitar `total` de los campos comparados | La misma prueba (caso de total) |
+| Repetición: aceptar el claim de otro documento | Una prueba de #52 |
+| Repetición: liberar el permiso como turno ordinario | Una prueba de #52 |
+| Repetición G1: desactivar las tres comprobaciones de generación | Los tres casos de `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` |
+
+Con esa evidencia hago la segunda revisión de #52 sobre el SHA final. Si el dictamen es Aprobado, Francisco puede fusionar.
+
+## Condiciones del despliegue en dev
+
+La instrucción aplicable es la del plan (`docs/IMPLEMENTATION_PLAN.md:79`) y del cierre de las etapas 0 a 2. O3 bloquea el despliegue y #38 bloquea la aceptación de la etapa 3, no el despliegue. La frase anterior de este dictamen los agrupaba por error. #38 necesita un despliegue en dev para investigarse con datos.
+
+Francisco autoriza el despliegue cuando se cumplan estas condiciones:
+1. **#52 fusionado y aprobado.** Así se despliega el bloque 3a completo con un solo diff.
+2. **O3 cerrado.** El inventario privado incluye en `stage2.devAudiences` la audiencia gestionada y la del segundo cliente. La salida sanitizada de `cdk diff DevStage/invoicing-dev-stage2 --exclusively --method template --no-lookups --profile codelabs-invoicing-dev` muestra que `M2mJwt` conserva las dos audiencias, sin retirar ninguna.
+3. **Diff revisado.** El `cdk diff` de los stacks de dev solo muestra lo esperado del bloque: las rutas de entregas, anulaciones y correcciones, la Lambda `close-rejected-case` y los permisos de `action_transaction`. No hay reemplazos de tablas, buckets ni colas.
+4. **Perfiles sin habilitar.** `creditNoteEnabled` y `correctionEnabled` siguen en `false` en los perfiles de dev.
+
+**Cierre de #38, antes de la aceptación de la etapa 3 en dev.** Se cumplen los criterios del issue:
+- una correlación sanitizada de publicación, consumo y primer resultado de la intención de despacho, que identifica la frontera donde se detuvo;
+- si hubo defecto, una prueba con intercalación determinista y su corrección;
+- una corrida en dev donde el documento avanza de `SIGNED` a `AUTHORIZED` sin intervención, con una sola recepción;
+- y un replay que conserva la admisión, el secuencial y la evidencia fiscal.

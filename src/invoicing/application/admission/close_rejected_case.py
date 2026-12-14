@@ -17,6 +17,7 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateStore
 
+OPERATOR_REFERENCE = "operatorRef"
 CLOSED_WITHOUT_CORRECTION = "closedWithoutCorrection"
 EVIDENCE_REFERENCE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
@@ -27,9 +28,19 @@ class CloseRejectedCase:
         self._clock = clock
 
     def execute(
-        self, target: AdmissionTarget, document_id: str, cause: CorrectionClass, evidence: str
+        self,
+        target: AdmissionTarget,
+        document_id: str,
+        cause: CorrectionClass,
+        evidence: str,
+        *,
+        operator: str,
     ) -> bool:
-        if EVIDENCE_REFERENCE.fullmatch(evidence) is None or cause is CorrectionClass.WARNING:
+        if (
+            EVIDENCE_REFERENCE.fullmatch(evidence) is None
+            or EVIDENCE_REFERENCE.fullmatch(operator) is None
+            or cause is CorrectionClass.WARNING
+        ):
             raise ValueError("Invalid administrative evidence")
         key = document_header_key(document_id)
         header = self._store.get_strong(key)
@@ -45,6 +56,7 @@ class CloseRejectedCase:
                 {
                     "cause": cause,
                     "evidenceRef": evidence,
+                    OPERATOR_REFERENCE: operator,
                     "closedAt": self._clock.now().isoformat(),
                 },
             ),

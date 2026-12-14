@@ -8,6 +8,7 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.correction_identity import CORRECTION_OWNER, CorrectionIdentity
+from invoicing.application.admission.credit_tax_bases import INVOICE_VAT_BASE, RESERVED_VAT_BASE
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.prepare_correction import CORRECTABLE_STATES, correction_header
 from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
@@ -106,18 +107,7 @@ def _activate_header(
         header.key,
         StateChanges(
             assign={**updates, "revision": progress.revision, "admissionKey": admission_key},
-            remove=frozenset(
-                {
-                    "currentAttemptId",
-                    "errorCode",
-                    "authorizedKey",
-                    "authorizedVersionId",
-                    "authorizedSha256",
-                    "authorizationNumber",
-                    "authorizedAt",
-                    "sriAuthorizedAt",
-                }
-            ),
+            remove=_obsolete_header_fields(header, updates),
         ),
         (
             StateCondition(
@@ -131,6 +121,24 @@ def _activate_header(
             ),
         ),
     )
+
+
+def _obsolete_header_fields(header: StateItem, updates: dict[str, StateValue]) -> frozenset[str]:
+    stale_vat_fields = frozenset(
+        field
+        for field in header.attributes.keys() - updates.keys()
+        if field.startswith((INVOICE_VAT_BASE, RESERVED_VAT_BASE))
+    )
+    return stale_vat_fields | {
+        "currentAttemptId",
+        "errorCode",
+        "authorizedKey",
+        "authorizedVersionId",
+        "authorizedSha256",
+        "authorizationNumber",
+        "authorizedAt",
+        "sriAuthorizedAt",
+    }
 
 
 def _new_grant(key: StateKey, progress: DocumentProgress) -> StatePut:

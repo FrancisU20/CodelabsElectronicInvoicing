@@ -498,18 +498,7 @@ def _post_note(
     transport_key: str = CREDIT_SCOPE,
     **overrides: JsonValue,
 ) -> HttpResponse:
-    payload: dict[str, JsonValue] = {
-        **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
-        **CREDIT_BUYER,
-        "documentType": DocumentFamily.CREDIT_NOTE,
-        "externalId": CREDIT_SCOPE,
-        "secuencial": SEQUENCE,
-        "fechaEmision": CERTIFICATION_DATE,
-        "modifiedDocumentId": modified_document,
-        "deliveryEmail": RECIPIENT,
-        "motivo": "Ajuste sintético",
-        **overrides,
-    }
+    payload = {**_note_payload(modified_document), **overrides}
     return rig.series.invoice.handle(
         SCOPE,
         HttpRequest(
@@ -519,6 +508,20 @@ def _post_note(
             json.dumps(payload),
         ),
     )
+
+
+def _note_payload(modified_document: str) -> dict[str, JsonValue]:
+    return {
+        **{field: value for field, value in PAYLOAD.items() if field not in {"pagos", "placa"}},
+        **CREDIT_BUYER,
+        "documentType": DocumentFamily.CREDIT_NOTE,
+        "externalId": CREDIT_SCOPE,
+        "secuencial": SEQUENCE,
+        "fechaEmision": CERTIFICATION_DATE,
+        "modifiedDocumentId": modified_document,
+        "deliveryEmail": RECIPIENT,
+        "motivo": "Ajuste sintético",
+    }
 
 
 def _intent_for(

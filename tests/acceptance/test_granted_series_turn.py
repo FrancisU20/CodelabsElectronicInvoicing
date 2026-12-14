@@ -4,6 +4,7 @@ from hypothesis import strategies as st
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.due_index import epoch_ms
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.series_counter import SeriesCounter
@@ -53,6 +54,26 @@ def test_granted_turn_and_next_number_never_hold_the_turn_together() -> None:
     with pytest.raises(PreconditionFailed):
         rig.state.transact(normal)
     assert _counter(rig).document_id == previous
+
+
+@pytest.mark.arch("§7.2 P-05")
+def test_granted_turn_waits_while_the_next_number_holds_the_turn() -> None:
+    rig = SeriesTestRig()
+    previous = _previous_revision(rig)
+    following = rig.admit(NEXT)
+    prepared_grant = _prepare(rig, previous, REVISION)
+    assert prepared_grant
+
+    rig.state.transact(_prepare(rig, following, 1))
+    with pytest.raises(PreconditionFailed):
+        rig.state.transact(prepared_grant)
+    candidate = rig.turns.load(DocumentProgress(SCOPE.target, previous, REVISION))
+    waiting = rig.turns.prepare(candidate)
+
+    assert waiting.operations == ()
+    assert waiting.retry_at is not None and waiting.retry_at > epoch_ms(rig.clock.now())
+    assert _counter(rig).document_id == following
+    assert rig.attributes(SERIES.grant(PREVIOUS, REVISION))["state"] == GrantState.PENDING
 
 
 @pytest.mark.arch("§7.2 P-05")

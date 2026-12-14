@@ -2,14 +2,16 @@ import json
 from dataclasses import replace
 from datetime import timedelta
 from gzip import decompress
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from lxml import etree
 
 from invoicing.application.admission.admission_records import document_header_key
-from invoicing.application.admission.close_rejected_case import CloseRejectedCase
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
+from invoicing.application.admission.credit_note_reference import CREDIT_NOTE_ENABLED
+from invoicing.application.admission.credit_tax_bases import INVOICE_VAT_BASE, RESERVED_VAT_BASE
+from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
@@ -17,10 +19,14 @@ from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.signing.signing_error import SigningError
+from invoicing.application.signing.signing_error_code import SigningErrorCode
+from invoicing.composition import close_rejected_case
 from invoicing.domain.dispatch.correction_class import CorrectionClass
 from invoicing.domain.dispatch.return_code import ReturnCode
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -41,15 +47,29 @@ from tests.acceptance.test_authorization_poller import (
     _soap,
     _start,
 )
-from tests.acceptance.test_credit_note import _authorized_invoice, _delivery_source, _post_note
+from tests.acceptance.test_credit_note import (
+    CREDIT_BUYER,
+    SOURCE,
+    _authorized_invoice,
+    _delivery_source,
+    _fifteen_percent_line,
+    _intent_for,
+    _note_payload,
+    _post_note,
+    _process_fiscal,
+)
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_series_turn import SERIES
+from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
 from tests.acceptance.test_soap_dispatch import _receiver, _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
 
 CORRECTION_ID = "correction-01"
+VAT_FIFTEEN: dict[str, JsonValue] = {"codigo": "2", "codigoPorcentaje": "4", "tarifa": "15"}
+ZERO_TAX: dict[str, JsonValue] = {"codigo": "2", "codigoPorcentaje": "0", "tarifa": "0"}
+EXTRA_TAX: dict[str, JsonValue] = {"codigo": "3", "codigoPorcentaje": "1", "tarifa": "0"}
+ZERO_RATE_LINE: dict[str, JsonValue] = {**_fifteen_percent_line(), "impuestos": [ZERO_TAX]}
 
 
 @pytest.mark.arch("§4.1 §6.2 P-09")
@@ -115,15 +135,8 @@ def test_correction_is_rejected_when_the_profile_or_cause_is_not_enabled(
 def test_nat_52_corrects_and_authorizes_with_its_original_key(
     rig: SigningTestRig,
 ) -> None:
-    document, authorization, receiver = _start(rig, received=True)
-    rejected = _entry(_signed_xml(rig, document), "NO AUTORIZADO")
-    messages = etree.SubElement(rejected, "mensajes")
-    etree.SubElement(etree.SubElement(messages, "mensaje"), "identificador").text = "52"
+    document, receiver = _nat_52(rig)
     access_key = rig.access_key(document)
-    _ready(rig, authorization)
-    poller = _poller(rig, _authorizer(_soap(access_key, rejected)))
-    assert poller.process(authorization, SCOPE.environment, 1) is OutboxEffectOutcome.APPLIED
-    rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
     assert _correct(rig, document, "nat-52").status_code == 202
 
     receiver.receive.side_effect = None
@@ -142,6 +155,82 @@ def test_nat_52_corrects_and_authorizes_with_its_original_key(
         == FiscalStatus.AUTHORIZED
     )
     assert _revision_intent(rig, document, DeliveryOperation.INITIAL)
+
+
+@pytest.mark.arch("§4.1 §6 §7.2")
+def test_invoice_correction_replaces_the_vat_bases_of_the_previous_revision(
+    rig: SigningTestRig,
+) -> None:
+    with patch.dict(PAYLOAD, CREDIT_BUYER):
+        document, receiver = _nat_52(rig)
+        corrected = _correct(
+            rig,
+            document,
+            "change-vat",
+            {
+                "detalles": [ZERO_RATE_LINE],
+                "total": "1.00",
+                "pagos": [{"formaPago": "01", "total": "1.00"}],
+            },
+        )
+    assert corrected.status_code == 202
+    receiver.receive.side_effect = None
+    receiver.receive.return_value = SriReception(ReceptionStatus.RECEIVED)
+    _process_revision(rig, document)
+    _authorize_received(rig, document, 2)
+
+    rig.patch_profile(StateChanges(assign={CREDIT_NOTE_ENABLED: True}))
+    header = rig.series.attributes(document_header_key(document))
+    taxed_line = {**_fifteen_percent_line(), "cantidad": "0.50"}
+    rejected = _post_note(rig, document, detalles=[taxed_line], total="0.58")
+    assert rejected.status_code == 422
+    assert json.loads(rejected.body)["code"] == "MODIFIED_DOCUMENT_TAX_RATE_MISMATCH"
+    assert f"{INVOICE_VAT_BASE}4#15" not in header
+    assert f"{RESERVED_VAT_BASE}4#15" not in header
+    assert _post_note(rig, document, detalles=[ZERO_RATE_LINE], total="1.00").status_code == 202
+
+
+@pytest.mark.arch("§7.2 §7.3 P-05")
+def test_signer_rejects_a_correction_revision_before_its_grant_is_held(
+    rig: SigningTestRig,
+) -> None:
+    document = _returned(rig)
+    assert _correct(rig, document, "signing-grant").status_code == 202
+    grant = SERIES.grant(1042, 2)
+    assert rig.series.attributes(grant)["state"] == GrantState.PENDING
+    request = replace(rig.request(document), revision=2)
+
+    with pytest.raises(SigningError) as rejected:
+        rig.signer.sign(request)
+    assert rejected.value.code == SigningErrorCode.SIGNING_SCOPE_MISMATCH
+
+    turn = _revision_intent(rig, document, INVOICE_OPERATION)
+    assert rig.series.outbox.publish_pending(turn, SCOPE.environment)
+    assert rig.series.worker.process(turn, SCOPE.environment, 2) is OutboxEffectOutcome.APPLIED
+    assert rig.series.attributes(grant)["state"] == GrantState.HELD
+    assert rig.signer.sign(request)
+
+
+@pytest.mark.arch("§4.1 §6 §7.2")
+@pytest.mark.parametrize("change", ["total", "rate", MODIFIED_DOCUMENT_ID])
+def test_credit_note_correction_cannot_change_amount_rates_or_modified_invoice(
+    rig: SigningTestRig, change: str
+) -> None:
+    original = _authorized_invoice(rig)
+    line = _fifteen_percent_line()
+    details: list[JsonValue] = [{**line, "impuestos": [VAT_FIFTEEN, EXTRA_TAX]}]
+    note = _returned_credit_note(rig, original, details)
+    invoice = document_header_key(original)
+    before = _credit_balance(rig, invoice)
+    assert before == {RESERVED_CREDIT_CENTS: 115, f"{RESERVED_VAT_BASE}4#15": 100}
+
+    overrides = _credit_correction_change(change)
+    corrected = {**_note_payload(original), "detalles": details, **overrides}
+    rejected = _submit_correction(rig, note, "change-credit-note", corrected)
+
+    assert rejected.status_code == 422
+    assert json.loads(rejected.body)["code"] == "DOCUMENT_NOT_CORRECTABLE"
+    assert _credit_balance(rig, invoice) == before
 
 
 @pytest.mark.arch("§7.3 P-05")
@@ -200,6 +289,7 @@ def test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor(
 @pytest.mark.arch("§6 §7.2")
 def test_closing_a_case_without_correction_releases_the_credit_note_reservation_once(
     rig: SigningTestRig,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     original = _authorized_invoice(rig)
     accepted = _post_note(rig, original)
@@ -209,12 +299,22 @@ def test_closing_a_case_without_correction_releases_the_credit_note_reservation_
     rig.series.state.transact(
         (StatePatch(header, StateChanges(assign={"fiscalStatus": FiscalStatus.RETURNED}), ()),)
     )
-    closing = CloseRejectedCase(rig.series.state, rig.series.clock)
+    runtime = Mock(environment=SCOPE.environment, store=rig.series.state, clock=rig.series.clock)
+    monkeypatch.setattr(close_rejected_case, "Runtime", lambda: runtime)
+    event = {
+        "issuerId": SCOPE.issuer_id,
+        "documentId": note,
+        "cause": CorrectionClass.NOT_CORRECTABLE,
+        "evidenceRef": "case-synthetic",
+    }
 
-    assert closing.execute(SCOPE.target, note, CorrectionClass.NOT_CORRECTABLE, "case-synthetic")
-    assert not closing.execute(
-        SCOPE.target, note, CorrectionClass.NOT_CORRECTABLE, "case-synthetic"
-    )
+    with pytest.raises(ValueError, match="Invalid administrative"):
+        close_rejected_case.handler(event, None)
+    expected = {**event, "operatorRef": "operator-synthetic"}
+    assert close_rejected_case.handler(expected, None) == {"closed": True}
+    assert close_rejected_case.handler(expected, None) == {"closed": False}
+    audit = rig.series.attributes(StateKey(header.partition_key, "CLOSE#rev-1"))
+    assert audit["operatorRef"] == "operator-synthetic"
     assert rig.series.attributes(header)["fiscalStatus"] == FiscalStatus.RETURNED
     assert rig.series.attributes(document_header_key(original))[RESERVED_CREDIT_CENTS] == 0
 
@@ -279,6 +379,64 @@ def test_code_50_keeps_the_key_and_queries_before_a_second_send_could_return_43(
     authority.authorize.assert_called_once()
 
 
+def _nat_52(rig: SigningTestRig) -> tuple[str, Mock]:
+    document, authorization, receiver = _start(rig, received=True)
+    rejected = _entry(_signed_xml(rig, document), "NO AUTORIZADO")
+    messages = etree.SubElement(rejected, "mensajes")
+    etree.SubElement(etree.SubElement(messages, "mensaje"), "identificador").text = "52"
+    access_key = rig.access_key(document)
+    _ready(rig, authorization)
+    poller = _poller(rig, _authorizer(_soap(access_key, rejected)))
+    assert poller.process(authorization, SCOPE.environment, 1) is OutboxEffectOutcome.APPLIED
+    rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
+    return document, receiver
+
+
+def _credit_correction_change(change: str) -> dict[str, JsonValue]:
+    line = _fifteen_percent_line()
+    match change:
+        case "total":
+            return {"total": "2.15", "detalles": [line, {**line, "impuestos": [EXTRA_TAX]}]}
+        case "rate":
+            reduced_rate = {**VAT_FIFTEEN, "tarifa": "14.90"}
+            return {"detalles": [{**line, "impuestos": [reduced_rate, EXTRA_TAX]}]}
+        case _:
+            return {MODIFIED_DOCUMENT_ID: SOURCE}
+
+
+def _returned_credit_note(rig: SigningTestRig, original: str, details: list[JsonValue]) -> str:
+    series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
+    rig.series.initializer.execute(series, CUT)
+    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    accepted = _post_note(rig, original, detalles=details)
+    assert accepted.status_code == 202
+    document = accepted.headers["Location"].rsplit("/", 1)[-1]
+    (initial,) = rig.series.intents(document)
+    _process_fiscal(rig, initial)
+    signing = _intent_for(rig, document, INVOICE_OPERATION, skip=initial)
+    _process_fiscal(rig, signing)
+    dispatch = next(
+        key
+        for key in rig.series.intents(document)
+        if rig.series.attributes(key)["state"] == IntentStatus.PENDING
+        and rig.series.attributes(key)["operation"] == INVOICE_OPERATION
+    )
+    rig.series.clock.advance(timedelta(seconds=2))
+    _process_fiscal(rig, dispatch)
+    fields = rig.series.attributes(document_header_key(document))
+    assert fields["fiscalStatus"] == FiscalStatus.RETURNED
+    rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
+    return document
+
+
+def _credit_balance(rig: SigningTestRig, invoice: StateKey) -> dict[str, object]:
+    return {
+        field: value
+        for field, value in rig.series.attributes(invoice).items()
+        if field == RESERVED_CREDIT_CENTS or field.startswith(RESERVED_VAT_BASE)
+    }
+
+
 def _dispatch_ordinary(rig: SigningTestRig, sequential: int) -> None:
     identifier = rig.series.admit(sequential)
     rig.series.clock.advance(timedelta(seconds=2))
@@ -330,10 +488,16 @@ def _returned(rig: SigningTestRig, *, code: str = "35", enabled: bool = True) ->
 def _correct(
     rig: SigningTestRig, document: str, key: str, overrides: dict[str, JsonValue] | None = None
 ) -> HttpResponse:
+    return _submit_correction(rig, document, key, {**PAYLOAD, **(overrides or {})})
+
+
+def _submit_correction(
+    rig: SigningTestRig, document: str, key: str, payload: dict[str, JsonValue]
+) -> HttpResponse:
     body = {
         "correctionId": CORRECTION_ID,
         "baseRevision": 1,
-        "document": {**PAYLOAD, **(overrides or {})},
+        "document": payload,
     }
     request = HttpRequest(
         "POST",
