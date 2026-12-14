@@ -1,4 +1,5 @@
 from base64 import b64decode
+from dataclasses import fields as template_fields
 from functools import cache
 from io import BytesIO
 from json import loads
@@ -108,7 +109,7 @@ def _draft(revision: int, channel: TemplateChannel, definition: JsonValue) -> Te
         raise ValueError("Invalid template fields")
     draft = TemplateRevision.read(revision, channel, fields)
     if isinstance(draft.template, EmailTemplate):
-        allowed = InvoiceTemplateFields("", "", "", "", "", "").substitutions().keys()
+        allowed = {field.name for field in template_fields(InvoiceTemplateFields)}
         values = (draft.template.subject, draft.template.html, draft.template.text)
         templates = map(Template, values)
         if not all(

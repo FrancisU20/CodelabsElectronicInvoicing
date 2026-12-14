@@ -179,6 +179,7 @@ def _matches_access_key(root: etree._Element, key: AccessKey, profile: DocumentX
         "infoTributaria/estab": key.establishment,
         "infoTributaria/ptoEmi": key.emission_point,
         "infoTributaria/secuencial": key.sequential,
-        f"{profile.information}/fechaEmision": key.issue_date.strftime("%d/%m/%Y"),
     }
-    return all(root.findtext(path) == value for path, value in expected.items())
+    return profile.issue_date(root) == key.issue_date.strftime("%d/%m/%Y") and all(
+        root.findtext(path) == value for path, value in expected.items()
+    )

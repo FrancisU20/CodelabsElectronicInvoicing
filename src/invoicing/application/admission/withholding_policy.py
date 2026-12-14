@@ -1,14 +1,15 @@
 import re
-from datetime import date, datetime
+from datetime import date
 
 from invoicing.application.admission.admission_error import (
     WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED,
     WITHHOLDING_SUPPORT_NOT_SUPPORTED,
     AdmissionError,
 )
+from invoicing.domain.civil_date import parse_fiscal_date
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.domain.invoice.invoice_amount import amount, currency
-from invoicing.domain.withholding.withholding_payload import rows
+from invoicing.domain.payload_rows import rows
 
 SUPPORT_DOCUMENTS = {"01", "03"}
 DIVIDEND_SUPPORT = "10"
@@ -76,7 +77,10 @@ def validate_withholding(payload: dict[str, JsonValue], issue_date: date) -> Non
     if payload.get("parteRel") not in ("SI", "NO"):
         raise ValueError("Invalid withholding related-party field")
     supports = rows(payload.get("docsSustento"))
-    if any(_support_date(support) > issue_date for support in supports):
+    if any(
+        parse_fiscal_date(support.get("fechaEmisionDocSustento")) > issue_date
+        for support in supports
+    ):
         raise ValueError("Withholding support was issued after the receipt")
     if any(
         _incorrect_amount(entry)
@@ -90,13 +94,3 @@ def _incorrect_amount(entry: dict[str, JsonValue]) -> bool:
     base = amount(entry.get("baseImponible"))
     percentage = amount(entry.get("porcentajeRetener"))
     return amount(entry.get("valorRetenido")) != currency(base * percentage / 100)
-
-
-def _support_date(support: dict[str, JsonValue]) -> date:
-    value = support.get("fechaEmisionDocSustento")
-    if not isinstance(value, str):
-        raise ValueError("Withholding support requires an issue date")
-    parsed = datetime.strptime(value, "%d/%m/%Y").date()
-    if parsed.strftime("%d/%m/%Y") != value:
-        raise ValueError("Invalid withholding support date")
-    return parsed

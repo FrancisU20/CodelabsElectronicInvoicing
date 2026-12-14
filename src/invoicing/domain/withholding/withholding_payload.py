@@ -1,4 +1,4 @@
-from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.scaled_decimal import ScaledDecimal
 from invoicing.domain.invoice.invoice_payload import CURRENCY_SCALE
 
@@ -14,18 +14,6 @@ DECIMALS = frozenset(
         "total",
     }
 )
-
-
-def rows(value: JsonValue) -> list[dict[str, JsonValue]]:
-    if not isinstance(value, list) or not value:
-        raise ValueError("Expected withholding rows")
-    return [_row(element) for element in value]
-
-
-def _row(value: JsonValue) -> dict[str, JsonValue]:
-    if not isinstance(value, dict):
-        raise ValueError("Expected a withholding object")
-    return value
 
 
 def canonicalize_withholding(value: dict[str, PayloadValue]) -> dict[str, PayloadValue]:

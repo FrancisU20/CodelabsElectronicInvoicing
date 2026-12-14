@@ -9,6 +9,7 @@ class InvoiceTemplateFields:
     total: str
     document_title: str
     total_label: str
+    amount_text: str
 
     def substitutions(self) -> dict[str, str]:
         return {
@@ -16,6 +17,7 @@ class InvoiceTemplateFields:
             "invoice_number": self.invoice_number,
             "issue_date": self.issue_date,
             "total": self.total,
+            "amount_text": self.amount_text,
             "total_label": self.total_label,
             "document_title": self.document_title,
         }

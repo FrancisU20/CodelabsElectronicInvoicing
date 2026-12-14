@@ -6,6 +6,7 @@ from functools import partial
 from lxml import etree
 
 from invoicing.adapters.signing.invoice_elements import invoice_elements
+from invoicing.adapters.signing.remission_guide_elements import remission_guide_elements
 from invoicing.adapters.signing.withholding_elements import withholding_elements
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
@@ -26,12 +27,22 @@ class DocumentXmlProfile:
     recipient_name: str = "razonSocialComprador"
     sum_path: str | None = None
     total_label: str = "Total"
+    recipient_path: str | None = None
+    amount_field: str | None = None
+    issue_date_field: str | None = "fechaEmision"
+
+    def issue_date(self, root: etree._Element) -> str:
+        if self.issue_date_field:
+            return root.findtext(f"{self.information}/{self.issue_date_field}", "")
+        return AccessKey.decode(
+            root.findtext("infoTributaria/claveAcceso", "")
+        ).issue_date.strftime("%d/%m/%Y")
 
     def total_text(self, root: etree._Element) -> str:
         if self.total:
             return root.findtext(f"{self.information}/{self.total}") or ""
         if not self.sum_path:
-            raise ValueError("Missing document total definition")
+            return ""
         entries = root.findall(self.sum_path)
         if not entries:
             raise ValueError("Missing amounts for document total")
@@ -65,6 +76,20 @@ XML_PROFILES = {
         "NotaCredito_V1.1.0.xsd",
         "Nota de crédito electrónica",
         partial(invoice_elements, family=DocumentFamily.CREDIT_NOTE),
+    ),
+    DocumentFamily.REMISSION_GUIDE: DocumentXmlProfile(
+        "guiaRemision",
+        "1.1.0",
+        "infoGuiaRemision",
+        None,
+        "GuiaRemision_V1.1.0.xsd",
+        "Guía de remisión electrónica",
+        remission_guide_elements,
+        recipient_name="razonSocialDestinatario",
+        recipient_path="destinatarios/destinatario",
+        total_label="Inicio del traslado",
+        amount_field="fechaIniTransporte",
+        issue_date_field=None,
     ),
     DocumentFamily.WITHHOLDING: DocumentXmlProfile(
         "comprobanteRetencion",

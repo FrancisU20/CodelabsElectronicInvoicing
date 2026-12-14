@@ -1,5 +1,6 @@
 from invoicing.application.admission.admission_error import (
     CREDIT_NOTE_DISABLED,
+    REMISSION_GUIDE_DISABLED,
     WITHHOLDING_DISABLED,
     AdmissionError,
 )
@@ -10,6 +11,7 @@ CREDIT_NOTE_ENABLED = "creditNoteEnabled"
 WITHHOLDING_ENABLED = "withholdingEnabled"
 FAMILY_GATES: dict[DocumentFamily, tuple[str, str]] = {
     DocumentFamily.CREDIT_NOTE: (CREDIT_NOTE_ENABLED, CREDIT_NOTE_DISABLED),
+    DocumentFamily.REMISSION_GUIDE: ("remissionGuideEnabled", REMISSION_GUIDE_DISABLED),
     DocumentFamily.WITHHOLDING: (WITHHOLDING_ENABLED, WITHHOLDING_DISABLED),
 }
 

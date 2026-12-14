@@ -137,8 +137,8 @@ class AdmissionService:
             request = prepare_correction(self._store, self._journal, request)
         elif request.family is DocumentFamily.CREDIT_NOTE:
             request, limit = prepare_credit_note(self._store, request)
-        if request.family is DocumentFamily.WITHHOLDING:
-            self._prepare_withholding(request)
+        if request.family in (DocumentFamily.WITHHOLDING, DocumentFamily.REMISSION_GUIDE):
+            self._require_enabled_and_not_future(request)
         if self._validate_size is not None:
             self._validate_size(request)
         if before_anchor is not None:
@@ -152,7 +152,7 @@ class AdmissionService:
         self._faults.hit(AFTER_ANCHOR)
         return anchor, limit
 
-    def _prepare_withholding(self, request: InvoiceRequest) -> None:
+    def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
         require_family_enabled(profile, request.family)
         if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):

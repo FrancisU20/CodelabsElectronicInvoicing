@@ -107,7 +107,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, api = _api()
     match event:
         case {"rawPath": str(path), "requestContext": {"http": {"method": "POST"}}} if (
-            path.endswith(("/invoices", "/credit-notes", "/withholding-certificates"))
+            path.endswith(("/invoices", "/credit-notes", "/waybills", "/withholding-certificates"))
         ):
             reply = runtime.observer.timed("AdmissionLatency", lambda: api.handle(event))
         case _:

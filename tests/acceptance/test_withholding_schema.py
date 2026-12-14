@@ -115,7 +115,11 @@ def _object(payload: PayloadValue) -> dict[str, PayloadValue]:
 
 
 def _post(
-    rig: SigningTestRig, payload: dict[str, JsonValue], scope: AdmissionScope = SCOPE
+    rig: SigningTestRig,
+    payload: dict[str, JsonValue],
+    scope: AdmissionScope = SCOPE,
+    *,
+    route: str = "withholding-certificates",
 ) -> HttpResponse:
     service = AdmissionService(
         rig.series.objects,
@@ -127,7 +131,7 @@ def _post(
     )
     request = HttpRequest(
         "POST",
-        f"/v1/issuers/{scope.issuer_id}/withholding-certificates",
+        f"/v1/issuers/{scope.issuer_id}/{route}",
         {"Idempotency-Key": "withholding-fixture"},
         json.dumps(payload),
     )
@@ -243,7 +247,10 @@ def _signed_withholding(rig: SigningTestRig, payload: dict[str, JsonValue] = PAY
     rig.series.initializer.execute(
         replace(SERIES, document_type=DocumentFamily.WITHHOLDING), replace(CUT, sequential=6)
     )
-    response = _post(rig, payload)
+    return _sign_admitted(rig, _post(rig, payload))
+
+
+def _sign_admitted(rig: SigningTestRig, response: HttpResponse) -> str:
     assert response.status_code == 202
     document = json.loads(response.body)["id"]
     assert isinstance(document, str)
