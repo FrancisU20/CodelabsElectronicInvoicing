@@ -239,3 +239,10 @@
 | §6, §7.1 | Agregar contadores en lectura fuerte y marcar el cierre | `test_batch_get_sums_closed_shards` |
 | §6, §9 P-07 | Aislar cliente, emisor y ambiente al consultar lotes y documentos con identificadores opacos | `test_batch_get_hides_foreign_context`, `test_document_get_handles_opaque_batch_and_individual_ids` |
 | §6, §7.1, §9 | Cursor HMAC ligado al contexto y avance sobre páginas vacías tras filtrar en DynamoDB | `test_batch_items_cursor_preserves_filtered_position_and_context`, `test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page` |
+
+### T4.11 · Feed y conflictos
+
+| Sección | Comportamiento | Prueba |
+|---|---|---|
+| P-08, §6, §7.2 | Conflicto de numeración tras el 202, consulta, fila, contadores y evento contiguo | `test_p08_batch_number_conflict_is_visible_after_acceptance` |
+| P-08, §6.1, §7.1 | Detección de hueco y resincronización con código de conflicto en el snapshot | `test_p08_resync_preserves_the_conflict_code_after_a_feed_gap` |

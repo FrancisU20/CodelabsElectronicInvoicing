@@ -240,6 +240,8 @@ def _document(outcome: AdmissionOutcome) -> dict[str, JsonValue]:
     }
     if outcome.revision is not None:
         document["revision"] = outcome.revision
+    if outcome.error_code is not None:
+        document["errorCode"] = outcome.error_code
     return document
 
 
