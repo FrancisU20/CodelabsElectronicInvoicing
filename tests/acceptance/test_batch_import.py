@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from invoicing.application.admission.admission_decision import AdmissionDecision
+from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import batch_header_key
+from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, BEFORE_CHECKPOINT
 from invoicing.application.batches.batch_source import BatchSource
@@ -193,4 +196,19 @@ def test_production_import_rejects_a_stale_activation_generation() -> None:
     rig.store.transact(
         (StatePatch(profile, StateChanges(assign={"activationGeneration": generation + 1})),)
     )
+    _assert_inactive(rig)
+
+
+@pytest.mark.arch("§4.1 §7.1")
+@pytest.mark.parametrize("mismatch", ["uncommitted", "revision"])
+def test_import_rejects_uncommitted_or_mismatched_header(mismatch: str) -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    if mismatch == "uncommitted":
+        decision = AdmissionDecision(DecisionOutcome.ABANDONED, rig.batch_id)
+        with patch.object(AdmissionJournal, "decision", return_value=decision):
+            _assert_inactive(rig)
+        return
+    key = batch_header_key(rig.batch_id)
+    rig.store.transact((StatePatch(key, StateChanges(assign={"revision": 2})),))
     _assert_inactive(rig)
