@@ -7,6 +7,7 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
 from constructs import Construct
 
+from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.composition.metrics import METRIC_NAMESPACE
@@ -14,6 +15,7 @@ from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnava
 
 STAGING_WARNING_BYTES = 1024**3
 STATE_ALARMS = (
+    SOURCE_PAYLOAD_UNAVAILABLE,
     "AdmissionPendingOverdue",
     "CommittedAdmissionOverdue",
     "ExpiredIntent",

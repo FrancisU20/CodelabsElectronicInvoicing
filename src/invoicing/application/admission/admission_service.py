@@ -36,6 +36,7 @@ from invoicing.application.admission.modified_document_reference import (
     prepare_note,
 )
 from invoicing.application.admission.prepare_correction import prepare_correction
+from invoicing.application.admission.source_payload import SourcePayload
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.import_row import ImportRow
 from invoicing.application.signing.issuer_profile import load_issuer_profile
@@ -77,6 +78,7 @@ class AdmissionService:
     ) -> None:
         self._store = state
         self._journal = AdmissionJournal(objects, clock)
+        self._source = SourcePayload(state, self._journal, observer)
         self._manifests = ManifestAdmission(objects, clock, faults)
         self._state = AdmissionState(state, observer)
         self._resolution = AdmissionResolution(
@@ -145,6 +147,7 @@ class AdmissionService:
                 anchor = self._journal.anchor(request.scope.target, request.admission_key)
                 if anchor is None:
                     return self._resolution.business_replay(request, existing)
+        resuming = anchor is not None
         if anchor is None:
             anchor, limit = self._create_anchor(request, before_anchor)
         if (
@@ -157,7 +160,7 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return anchor, decision
-        return anchor, self._claim(request, anchor, limit)
+        return anchor, self._claim(request, anchor, limit, resuming=resuming)
 
     def prepare_row(
         self, request: InvoiceRequest, row: ImportRow
@@ -194,7 +197,7 @@ class AdmissionService:
     ) -> tuple[InvoiceRequest, NoteReservation | None]:
         limit = None
         if request.correction is not None:
-            request = prepare_correction(self._store, self._journal, request)
+            request = prepare_correction(self._source, request, self._clock.now())
         if request.family is DocumentFamily.DEBIT_NOTE:
             self._require_enabled_and_not_future(request)
             request, reservation = prepare_note(self._store, request)
@@ -221,10 +224,17 @@ class AdmissionService:
             raise AdmissionError(INVALID_REQUEST)
 
     def _claim(
-        self, request: AdmissionRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
+        self,
+        request: AdmissionRequest,
+        anchor: AdmissionAnchor,
+        limit: NoteReservation | None,
+        *,
+        resuming: bool,
     ) -> BusinessReservation | AdmissionDecision:
         reservation = self._state.reservation_for(request.reservation_key)
         if reservation is None:
+            if resuming and isinstance(request, InvoiceRequest) and request.correction is not None:
+                prepare_correction(self._source, request, self._clock.now())
             reservation = self._reserve(request, anchor, limit)
         if reservation is None:
             raise AdmissionError(IN_PROGRESS)

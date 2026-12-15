@@ -53,7 +53,9 @@ def _runtime() -> tuple[Runtime, DueReconciler]:
         outbox(runtime),
         runtime.clock,
         suppressions=barriers.reconcile,
-        document_actions=ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults),
+        document_actions=ActionAdmission(
+            runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
+        ),
         batches=BatchLifecycle(runtime.store, objects, runtime.clock),
         rejections=RejectionMonitor(runtime.store, runtime.observer),
     )
