@@ -1,0 +1,176 @@
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import Mock
+
+import pytest
+from mypy_boto3_dynamodb.type_defs import (
+    GlobalSecondaryIndexDescriptionTypeDef,
+    TableDescriptionTypeDef,
+)
+
+from invoicing.adapters.dynamodb.dynamo_table_recovery import DynamoTableRecovery
+from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.feed.change_feed import ChangeFeed
+from invoicing.application.feed.feed_error import FeedError
+from invoicing.application.feed.feed_keys import feed_head
+from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
+from invoicing.application.restore.restore_step import RestoreStep
+from invoicing.application.restore.table_restore import TableRestore
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
+from tests.acceptance.test_restore_orchestrator import APPROVAL, CONTROL, POINT, PROOF, RUN
+from tests.fakes.memory_clock import MemoryClock
+from tests.fakes.memory_control_params import MemoryControlParams
+from tests.fakes.memory_object_store import MemoryObjectStore
+from tests.fakes.memory_table_recovery import MemoryTableRecovery
+
+pytestmark = pytest.mark.arch("§6.1 §7.1 §7.4")
+SOURCE = "frozen"
+TARGET = AdmissionTarget("issuer-test", RUN.environment)
+HEAD = feed_head(TARGET)
+SNAPSHOT = StateItem(HEAD, {"lastSeq": 0, "feedGeneration": 1})
+
+
+@pytest.fixture
+def coordinator() -> RestoreOrchestrator:
+    worker = RestoreOrchestrator(
+        RUN,
+        MemoryObjectStore(),
+        MemoryControlParams(CONTROL),
+        MemoryClock(POINT + timedelta(minutes=1)),
+    )
+    worker.freeze(PROOF, APPROVAL)
+    worker.execute(RestoreStep.INVENTORY, lambda: 1)
+    return worker
+
+
+def test_restore_rotates_the_destination_feed_once_without_touching_the_source(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    profile = StateItem(StateKey("ISSUER#second", f"PROFILE#{RUN.environment}"), {})
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT, profile))
+    frozen = StateItem(HEAD, {"lastSeq": 0, "feedGeneration": 2})
+    tables.origin.transact((StatePut(frozen),))
+    restore = TableRestore(tables, SOURCE, RUN)
+    clock = MemoryClock(POINT)
+    cursor = ChangeFeed(tables.origin, clock, bytes(range(32))).changes(TARGET, None, 1).cursor
+    assert coordinator.restore_table(restore) == 1
+    with pytest.raises(ValueError, match="Conflicting"):
+        coordinator.restore_table(replace(restore, source="foreign"))
+    assert coordinator.validate_table(restore, APPROVAL) == 2
+    assert restore.validate() == 2
+    assert tables.origin.get_strong(HEAD) == frozen
+    updated = tables.restored.get_strong(HEAD)
+    assert updated and updated.attributes["feedGeneration"] == 3
+    with pytest.raises(FeedError, match="FEED_RESYNC_REQUIRED"):
+        ChangeFeed(tables.restored, clock, bytes(range(32))).changes(TARGET, cursor, 1)
+    assert coordinator.execute(RestoreStep.ADMISSIONS, lambda: 1) == 1
+
+
+@pytest.mark.parametrize("sort", ["HEADER", "EXT#order", "BATCHREF#purchase"])
+def test_restore_refuses_expiring_business_records(
+    coordinator: RestoreOrchestrator, sort: str
+) -> None:
+    invalid = StateItem(StateKey("DOC#synthetic", sort), {"expiresAt": 10})
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT, invalid))
+    restore = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(restore)
+    with pytest.raises(ValueError, match="TTL"):
+        coordinator.validate_table(restore, APPROVAL)
+    assert tables.restored.get_strong(HEAD) == SNAPSHOT
+    with pytest.raises(ValueError, match="prerequisites"):
+        coordinator.execute(RestoreStep.ADMISSIONS, lambda: 0)
+
+
+def _index(failure: str) -> GlobalSecondaryIndexDescriptionTypeDef:
+    return {
+        "IndexName": "GSI_DUE",
+        "IndexStatus": "CREATING" if failure == "index" else "ACTIVE",
+        "Projection": {"ProjectionType": "KEYS_ONLY"},
+        "KeySchema": [
+            {"KeyType": "HASH", "AttributeName": "dueShard"},
+            {"KeyType": "RANGE", "AttributeName": "dueAt"},
+        ],
+    }
+
+
+def _table(failure: str) -> TableDescriptionTypeDef:
+    return {
+        "TableArn": "destination",
+        "RestoreSummary": {
+            "SourceTableArn": SOURCE,
+            "RestoreDateTime": POINT,
+            "RestoreInProgress": False,
+        },
+        "TableStatus": "ACTIVE",
+        "KeySchema": [
+            {"KeyType": "HASH", "AttributeName": "PK"},
+            {"KeyType": "RANGE", "AttributeName": "SK"},
+        ],
+        "AttributeDefinitions": [
+            {"AttributeName": "PK", "AttributeType": "S"},
+            {"AttributeName": "SK", "AttributeType": "S"},
+            {"AttributeName": "dueAt", "AttributeType": "N"},
+            {"AttributeName": "dueShard", "AttributeType": "S"},
+        ],
+        "GlobalSecondaryIndexes": [_index(failure)],
+        "LatestStreamArn": "stream",
+        "StreamSpecification": {
+            "StreamEnabled": failure != "stream",
+            "StreamViewType": "NEW_AND_OLD_IMAGES",
+        },
+    }
+
+
+def _client(failure: str) -> Mock:
+    client = Mock()
+    client.exceptions.TableAlreadyExistsException = FileExistsError
+    client.restore_table_to_point_in_time.side_effect = FileExistsError
+    client.describe_table.side_effect = [
+        {"Table": {"TableArn": SOURCE}},
+        {"Table": _table(failure)},
+    ] * 2
+    client.describe_time_to_live.return_value = {
+        "TimeToLiveDescription": {
+            "TimeToLiveStatus": "ENABLED",
+            "AttributeName": "wrong" if failure == "TTL" else "expiresAt",
+        }
+    }
+    client.describe_continuous_backups.return_value = {
+        "ContinuousBackupsDescription": {
+            "PointInTimeRecoveryDescription": {
+                "RecoveryPeriodInDays": 1 if failure == "PITR" else 35,
+                "PointInTimeRecoveryStatus": "ENABLED",
+            }
+        }
+    }
+    return client
+
+
+@pytest.mark.parametrize("failure", ["index", "stream", "IAM", "TTL", "PITR"])
+def test_restore_gate_requires_the_complete_destination_inventory(
+    coordinator: RestoreOrchestrator, failure: str
+) -> None:
+    client = _client(failure)
+    tables = DynamoTableRecovery(client, lambda table, stream: failure != "IAM")
+    restore = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(restore)
+    client.restore_table_to_point_in_time.assert_called_once_with(
+        SourceTableName=SOURCE, TargetTableName=restore.destination, RestoreDateTime=POINT
+    )
+    with pytest.raises(ValueError, match=failure):
+        coordinator.validate_table(restore, APPROVAL)
+    with pytest.raises(ValueError, match="prerequisites"):
+        coordinator.execute(RestoreStep.ADMISSIONS, lambda: 0)
+    client.transact_write_items.assert_not_called()
+
+
+def test_restore_requires_the_original_point_when_the_destination_exists() -> None:
+    client = _client("")
+    tables = DynamoTableRecovery(
+        client, lambda table, stream: (table, stream) == ("destination", "stream")
+    )
+    tables.validate(SOURCE, "destination", POINT)
+    with pytest.raises(ValueError, match="PITR"):
+        tables.restore(SOURCE, "destination", POINT - timedelta(seconds=1))
