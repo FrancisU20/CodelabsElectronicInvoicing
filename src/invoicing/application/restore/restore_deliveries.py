@@ -1,6 +1,4 @@
-from collections.abc import Iterator
 from dataclasses import replace
-from json import loads
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -13,10 +11,9 @@ from invoicing.application.delivery.delivery_retry import successor
 from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_intent import OutboxIntent
-from invoicing.application.restore.object_pages import object_pages
+from invoicing.application.restore.delivery_evidence import DeliveryEvidence
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
 from invoicing.application.restore.restore_step import RestoreStep
-from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.objects.object_ref import ObjectRef
@@ -26,7 +23,6 @@ from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateStore
 
-PAGE_SIZE = 500
 TERMINAL = frozenset(
     {
         DeliveryStatus.DELIVERED,
@@ -50,7 +46,7 @@ class RestoreDeliveries:
         clock: Clock,
     ) -> None:
         self._store = store
-        self._objects = objects
+        self._evidence = DeliveryEvidence(objects, attempts)
         self._journal = journal
         self._attempts = attempts
         self._delivery = delivery
@@ -64,7 +60,7 @@ class RestoreDeliveries:
     def recover(self, environment: FiscalEnvironment) -> int:
         requests = (
             self._request(reference, environment)
-            for reference in self._list(f"deliveries/{environment}/")
+            for reference in self._evidence.references(f"deliveries/{environment}/")
             if reference.key.endswith("/request.json")
         )
         recovered = sum(map(self._recover, requests))
@@ -72,37 +68,12 @@ class RestoreDeliveries:
         return recovered
 
     def reconcile(self, environment: FiscalEnvironment) -> int:
-        def replay(reference: ObjectRef) -> bool:
-            record = self._evidence(reference)
-            if record.get("environment") != environment:
-                return False
-            if not reference.key.endswith(f"/{record.get('eventId')}.json"):
-                raise ValueError("Invalid email event path")
-            self._attempts.replay(environment, record)
-            return True
-
-        return sum(map(replay, self._list("email-events/")))
-
-    def _list(self, prefix: str) -> Iterator[ObjectRef]:
-        return (
-            reference
-            for page in object_pages(self._objects, prefix, PAGE_SIZE)
-            for reference in page.objects
-        )
-
-    def _evidence(self, reference: ObjectRef) -> dict[str, JsonValue]:
-        stored = self._objects.get(reference.key, version_id=reference.version_id)
-        if stored is None:
-            raise ValueError("Missing immutable delivery evidence")
-        record: JsonValue = loads(stored.content)
-        if not isinstance(record, dict):
-            raise ValueError("Invalid delivery evidence")
-        return record
+        return self._evidence.reconcile(environment)
 
     def _request(self, reference: ObjectRef, environment: FiscalEnvironment) -> DeliveryNotice:
         _, _, document, request, _ = reference.key.split("/")
         header = self._store.get_strong(document_header_key(document))
-        record = self._evidence(reference)
+        record = self._evidence.record(reference)
         issuer = record.get("issuerId")
         revision = record.get("revision")
         if not isinstance(issuer, str) or type(revision) is not int or header is None:

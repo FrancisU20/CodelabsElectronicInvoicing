@@ -109,6 +109,28 @@ class DeliveryAttemptIndex:
                 raise ValueError("Invalid delivery event")
 
     def _transition(self, row: StateItem, target: DeliveryStatus, event_id: str) -> None:
+        key, status = self._status(row)
+        if status == DeliveryStatus.DEFERRED_QUOTA:
+            raise WriteConflict("Delivery attempt outcome is not committed yet")
+        if target not in ORDINARY_TRANSITIONS.get(status, ()):
+            return
+        updated = DeliveryStatus.apply(Transition(status, target), self._observer)
+        patch = StatePatch(
+            key,
+            StateChanges(assign={"status": updated, "eventId": event_id}),
+            (StateCondition(equal={"status": status}),),
+        )
+        self._store.transact((patch,))
+
+    def pending(
+        self, environment: FiscalEnvironment, attempt: str, provider: EmailProvider
+    ) -> bool:
+        row = self._read(environment, attempt)
+        if row.attributes.get("provider") != provider:
+            raise ValueError("Delivery provider mismatch")
+        return self._status(row)[1] in (DeliveryStatus.UNCERTAIN, DeliveryStatus.SENT)
+
+    def _status(self, row: StateItem) -> tuple[StateKey, DeliveryStatus]:
         partition, sort_key = (
             row.attributes.get("deliveryPartition"),
             row.attributes.get("deliverySort"),
@@ -123,17 +145,7 @@ class DeliveryAttemptIndex:
         if not isinstance(raw, str) or raw not in DeliveryStatus:
             raise ValueError("Invalid delivery status")
         status = DeliveryStatus(raw)
-        if status == DeliveryStatus.DEFERRED_QUOTA:
-            raise WriteConflict("Delivery attempt outcome is not committed yet")
-        if target not in ORDINARY_TRANSITIONS.get(status, ()):
-            return
-        updated = DeliveryStatus.apply(Transition(status, target), self._observer)
-        patch = StatePatch(
-            key,
-            StateChanges(assign={"status": updated, "eventId": event_id}),
-            (StateCondition(equal={"status": status}),),
-        )
-        self._store.transact((patch,))
+        return key, status
 
     def _read(self, environment: FiscalEnvironment, attempt_id: str) -> StateItem:
         row = self._store.get_strong(_attempt(environment, attempt_id))

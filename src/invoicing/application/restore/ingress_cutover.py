@@ -35,7 +35,7 @@ class IngressCutover:
         )
 
     def seal(self, controls: RestoreControl, *, resumed: bool) -> None:
-        self._require_destination()
+        self.require_destination()
         current = controls.read_current_email_control()
         if resumed and current == self.target:
             return
@@ -49,11 +49,11 @@ class IngressCutover:
         self.require_sealed(controls)
 
     def require_sealed(self, controls: RestoreControl) -> None:
-        self._require_destination()
+        self.require_destination()
         if controls.read_current_email_control() != self.target:
             raise ValueError("Unexpected ingress generation or unpaused mail")
 
-    def _require_destination(self) -> None:
+    def require_destination(self) -> None:
         if self.verify_destination(self.recovery.destination) is not True:
             raise ValueError("Ingress destination unverified")
 
