@@ -48,12 +48,14 @@ class AdmissionJournal:
             } if type(generation) is int:
                 client = remaining.get("clientId")
                 reference = remaining.get("businessKey")
+                operation = remaining.get("operation")
                 return AdmissionAnchor(
                     identifier,
                     digest,
                     generation,
                     client if isinstance(client, str) else None,
                     reference if isinstance(reference, str) else None,
+                    operation if isinstance(operation, str) else None,
                 )
             case _:
                 raise AdmissionError(UNAVAILABLE)
@@ -140,6 +142,7 @@ class AdmissionJournal:
             generation,
             request.scope.client_id,
             request.business_reference,
+            request.operation,
         )
 
     def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
