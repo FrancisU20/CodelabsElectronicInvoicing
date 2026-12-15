@@ -3,6 +3,8 @@ import json
 from invoicing.application.admission.admission_error import (
     INVALID_REQUEST,
     NOT_FOUND,
+    SOURCE_PAYLOAD_EXPIRED,
+    SOURCE_UNAVAILABLE,
     UNAVAILABLE,
     AdmissionError,
 )
@@ -29,6 +31,8 @@ from invoicing.handlers.m2m_route import CANCELLATIONS, REDELIVERIES, M2mRoute
 
 STATUSES = {
     NOT_FOUND: 404,
+    SOURCE_PAYLOAD_EXPIRED: 409,
+    SOURCE_UNAVAILABLE: 503,
     UNAVAILABLE: 503,
     DOCUMENT_HAS_CREDIT_NOTES: 422,
     DOCUMENT_HAS_DEBIT_NOTES: 422,

@@ -324,6 +324,7 @@ def _matches(pattern: object, event: JsonValue) -> bool:
 @pytest.mark.arch("§11")
 def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template) -> None:
     expected = {
+        "SourcePayloadUnavailable",
         "AdmissionPendingOverdue",
         "CommittedAdmissionOverdue",
         "ExpiredIntent",

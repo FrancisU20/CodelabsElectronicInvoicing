@@ -23,6 +23,7 @@ from invoicing.application.admission.admission_service import (
     AFTER_RESERVATION,
 )
 from invoicing.application.admission.decision_outcome import DecisionOutcome
+from invoicing.application.admission.source_payload import SourcePayload
 from invoicing.application.document_actions.action_kind import ActionKind
 from invoicing.application.document_actions.action_receipt import ActionReceipt
 from invoicing.application.document_actions.action_request import ActionRequest
@@ -36,6 +37,7 @@ from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.reservation_state import ReservationState
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
@@ -51,10 +53,17 @@ ECUADOR = ZoneInfo("America/Guayaquil")
 
 class ActionAdmission:
     def __init__(
-        self, store: StateStore, objects: ObjectStore, clock: Clock, faults: FaultInjector
+        self,
+        store: StateStore,
+        objects: ObjectStore,
+        clock: Clock,
+        faults: FaultInjector,
+        *,
+        observer: TransitionObserver,
     ) -> None:
         self._store = store
         self._journal = AdmissionJournal(objects, clock)
+        self._source = SourcePayload(store, self._journal, observer)
         self._clock = clock
         self._faults = faults
 
@@ -75,18 +84,17 @@ class ActionAdmission:
         if current is None:
             raise AdmissionError(NOT_FOUND)
         now = self._clock.now()
+        payload = (
+            _anchor_payload(current.attributes.get("revision"), request, now)
+            if anchor is None
+            else self._resume_payload(request)
+        )
+        operations = reserve_operation(request, current, payload, now)
+        if request.kind is ActionKind.REDELIVERY:
+            self._source.read(target, current, now)
         if anchor is None:
-            payload = _anchor_payload(current.attributes.get("revision"), request, now)
-            operations = reserve_operation(request, current, payload, now)
-            request = replace(request, payload=payload)
-            self._journal.create_anchor(request, request.document_id)
+            self._journal.create_anchor(replace(request, payload=payload), request.document_id)
             self._faults.hit(AFTER_ANCHOR)
-        else:
-            decision = self._journal.decision(target, request.admission_key)
-            if decision is not None and decision.outcome is DecisionOutcome.ABANDONED:
-                raise AdmissionError(ABANDONED)
-            payload = self._journal.payload(target, request.admission_key, request.document_id)
-            operations = reserve_operation(request, current, payload, now)
         try:
             self._store.transact(operations)
         except (PreconditionFailed, WriteConflict):
@@ -102,6 +110,13 @@ class ActionAdmission:
         if stored is None:
             raise AdmissionError(UNAVAILABLE)
         return self._resolve(request, ActionState.read(stored), replay=False)
+
+    def _resume_payload(self, request: ActionRequest) -> dict[str, JsonValue]:
+        target = request.scope.target
+        decision = self._journal.decision(target, request.admission_key)
+        if decision is not None and decision.outcome is DecisionOutcome.ABANDONED:
+            raise AdmissionError(ABANDONED)
+        return self._journal.payload(target, request.admission_key, request.document_id)
 
     def _resolve(
         self,

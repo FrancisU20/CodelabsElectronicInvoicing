@@ -55,7 +55,9 @@ def _api() -> tuple[Runtime, M2mHandler]:
         runtime.environment,
         invoice=InvoiceHandler(service, _invoice_fields, _invoice_mapper(runtime)),
         document_actions=DocumentActionHandler(
-            ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults)
+            ActionAdmission(
+                runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
+            )
         ),
         batches=BatchHandler(BatchQueries(service, runtime.store, cursor_key)),
         feed=FeedHandler(ChangeFeed(runtime.store, runtime.clock, cursor_key)),

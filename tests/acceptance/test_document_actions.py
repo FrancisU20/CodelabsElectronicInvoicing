@@ -286,6 +286,7 @@ def test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_reques
         series.objects,
         series.clock,
         MemoryFaultInjector(frozenset({point})),
+        observer=series.observer,
     )
     request = ActionRequest.read(
         SCOPE, document, ActionKind.CANCELLATION, "transport", {"cancellationRef": "cancel-demo"}
@@ -360,7 +361,11 @@ def _post(
     transport: str = "integration-request",
 ) -> HttpResponse:
     service = ActionAdmission(
-        rig.series.state, rig.series.objects, rig.series.clock, MemoryFaultInjector()
+        rig.series.state,
+        rig.series.objects,
+        rig.series.clock,
+        MemoryFaultInjector(),
+        observer=rig.series.observer,
     )
     request = HttpRequest(
         "POST",
