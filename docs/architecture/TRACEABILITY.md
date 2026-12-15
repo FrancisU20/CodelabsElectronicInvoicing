@@ -160,14 +160,6 @@
 | §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
 | §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |
 
-### T4.2 · Reserva en línea de lotes
-
-| Sección | Comportamiento | Pruebas |
-| --- | --- | --- |
-| §4.1 P-02(a), §7.5 | Reanudar con las filas y el contexto originales sin trabajo ni feed | `test_batch_reservation_resumes_original_anchor` |
-| §6.2 P-02(c), §7.1 | Propiedad exclusiva de la referencia y del ID, sin TTL ni reserva por fila | `test_batch_reservation_supersedes_losing_anchor` |
-| §6.2 | Impedir el cambio de referencia con el mismo transporte y hash | `test_batch_reservation_prevents_redirecting_transport_to_another_reference` |
-
 ### T3.8 · Liquidación de compra
 
 | Sección | Comportamiento | Pruebas |
@@ -184,3 +176,19 @@
 |---|---|---|
 | §4.1, §6.2, Anexo 01 A1–A3 · T4.1 | Forma, posición, lote en línea y manifiesto, hash independiente del origen y límites | `test_batch_hash_is_ordered_and_independent_of_source`, `test_batch_rejects_invalid_envelope_or_rows`, `test_batch_requires_the_credit_note_reference_and_reason`, `test_batch_rejects_manifest_outside_row_limits`, `test_row_document_id_fixed_pair_matches_golden_vector` |
 | §1.1, §4.1, §9 · T4.1 | Puerta de familia y aislamiento | `test_batch_enforces_family_gate_before_reading_rows`, `test_batch_keeps_the_production_block_and_defers_supplier_policy`, `test_batch_scope_isolates_transport_business_key_and_hash` |
+
+### T4.2 · Reserva en línea de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1 P-02(a), §7.5 | Reanudar con las filas y el contexto originales sin trabajo ni feed | `test_batch_reservation_resumes_original_anchor` |
+| §6.2 P-02(c), §7.1 | Propiedad exclusiva de la referencia y del ID, sin TTL ni reserva por fila | `test_batch_reservation_supersedes_losing_anchor` |
+| §6.2 | Impedir el cambio de referencia con el mismo transporte y hash | `test_batch_reservation_prevents_redirecting_transport_to_another_reference` |
+
+### T4.3 · Decisión y activación
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §4.1, §6, §6.1 | Admisión HTTP con una intención de importación, sin escribir en el feed | `test_batch_route_confirms_one_import_without_advancing_feed`, `test_batch_route_rejects_invalid_input_before_anchor` |
+| §4.1 P-02(b,c), §6.2, §7.1 | Recuperar decisión, intercalar activadores y reproducir el resultado del ganador | `test_batch_activation_race_after_lost_response`, `test_batch_loser_replays_winner_without_activating_own_anchor` |
+| §4.1, §6.2 | Vencimiento y cambio de propietario entre la reserva y la decisión | `test_batch_abandonment_expires_reservation_without_commit`, `test_batch_owner_change_blocks_commit_and_release` |

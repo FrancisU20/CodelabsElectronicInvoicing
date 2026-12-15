@@ -21,6 +21,7 @@ from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
+    BATCHES,
     CANCELLATIONS,
     CORRECTIONS,
     CREDIT_NOTE,
@@ -147,6 +148,7 @@ class M2mHandler:
             WAYBILL,
             WITHHOLDING,
             DOCUMENT,
+            BATCHES,
         }:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
