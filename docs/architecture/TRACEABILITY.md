@@ -283,3 +283,9 @@
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
 | §4.1, §6.2, §7.1, §7.5, §17 P-02(a–c) | Cortes con consumidores, recuperación única y reserva exclusiva | `test_batch_cut_exposes_only_decided_work`, `test_batch_lost_response_activates_once`, `test_batch_competing_transports_materialize_only_the_winner`, `test_dev_recovers_committed_batch_without_client_retry` |
+
+### T4.15 · Orden entre carriles
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.2, §7.3, §8, §17 P-14(a–e) | Exclusión por serie con importación e interacción de caja | `test_imported_slot_wait_preserves_order_and_control_capacity`, `test_import_restart_cannot_release_uncertain_turn_before_query`, `test_imported_r1_preserves_fiscal_identity_and_advances_once`, `test_imported_gap_requires_wait_or_a_void_before_dispatch`, `test_imported_decreasing_dates_conflict_regardless_of_arrival`, `test_late_correction_excludes_next_batch_row_and_preserves_cursor`, `test_dev_measures_mixed_series_with_attempt_evidence` |
