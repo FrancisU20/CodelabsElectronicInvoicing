@@ -111,3 +111,7 @@ def combine(*groups: tuple[StatePatch, ...]) -> tuple[StatePatch, ...]:
 
 def terminal_count(totals: dict[str, int]) -> int:
     return sum(totals.get(status, 0) for status in TERMINAL_STATES)
+
+
+def counts_are_final(totals: dict[str, int], imported: int, total: int) -> bool:
+    return imported == total == terminal_count(totals) == sum(totals.values())

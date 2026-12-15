@@ -1,4 +1,5 @@
 import json
+from datetime import timedelta
 from unittest.mock import Mock
 from urllib.parse import urlencode
 
@@ -6,6 +7,8 @@ import pytest
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_service import AFTER_COMMIT, AFTER_RESERVATION
+from invoicing.application.batches.batch_counters import CLOSED, counter
+from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.domain.batch_row import row_document_id
@@ -181,3 +184,29 @@ def _seed_items(rig: QueryRig, batch_id: str) -> None:
             for position, status in enumerate(("AUTHORIZED", "CONFLICT"), 1)
         )
     )
+
+
+@pytest.mark.arch("§6 §7.1 §7.5")
+def test_batch_does_not_close_on_an_inconsistent_counter_view() -> None:
+    rig = QueryRig()
+    batch = rig.active()
+    key = batch_header_key(batch)
+    first = StateKey(key.partition_key, "ITEM#00001")
+    second = StateKey(key.partition_key, "ITEM#00002")
+    rig.store.transact(
+        (
+            StatePatch(key, StateChanges(assign={"importedThrough": 2})),
+            counter(first, FiscalStatus.AUTHORIZED),
+            counter(second, FiscalStatus.ACCEPTED),
+            counter(second, CLOSED),
+        )
+    )
+    rig.clock.advance(timedelta(minutes=5))
+    lifecycle = BatchLifecycle(rig.store, rig.objects, rig.clock)
+    assert lifecycle.reconcile(key, SCOPE.environment)
+    header = rig.store.get_strong(key)
+    assert header and "closedAt" not in header.attributes
+    path = f"/v1/batches/{batch}"
+    assert json.loads(rig.get(path).body)["countsAreFinal"] is False
+    rig.store.transact((counter(second, FiscalStatus.ACCEPTED, -1),))
+    assert json.loads(rig.get(path).body)["countsAreFinal"] is False
