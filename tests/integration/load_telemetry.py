@@ -71,9 +71,13 @@ class LoadTelemetry:
         return starts, cut, offsets
 
     def _trail(self, source: str) -> list[int]:
-        role = self.dev.session.client("lambda").get_function_configuration(
+        signer = self.dev.session.client("lambda").get_function_configuration(
             FunctionName="invoicing-dev-signer"
-        )["Role"]
+        )
+        role = {
+            "sts.amazonaws.com": signer["Role"],
+            "ssm.amazonaws.com": signer["Environment"]["Variables"]["CERTIFICATE_ROLE"],
+        }[source]
         trail = self.dev.session.client("cloudtrail")
         events = trail.get_paginator("lookup_events").paginate(
             **self.window,

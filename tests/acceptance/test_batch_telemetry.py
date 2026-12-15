@@ -58,6 +58,7 @@ def _sources() -> tuple[Mock, dict[str, Mock]]:
         "JOURNAL_BUCKET": "journal",
         "FISCAL_BUCKET": "fiscal",
         "STAGING_BUCKET": "stage",
+        "CERTIFICATE_ROLE": "certificate",
     }
     service.get_function_configuration.return_value = {
         "Role": "fixture",
@@ -81,12 +82,16 @@ def _sources() -> tuple[Mock, dict[str, Mock]]:
     service.get_paginator.side_effect = pages.__getitem__
     pages["describe_alarms"].paginate.return_value = [{"MetricAlarms": [{"AlarmName": "dev-dlq"}]}]
     pages["describe_alarm_history"].paginate.return_value = [{"AlarmHistoryItems": []}]
-    identity = {"userIdentity": {"sessionContext": {"sessionIssuer": {"arn": "fixture"}}}}
+
+    def identity(role: str) -> str:
+        return dumps({"userIdentity": {"sessionContext": {"sessionIssuer": {"arn": role}}}})
+
     pages["lookup_events"].paginate.return_value = [
         {
             "Events": [
-                {"EventTime": _instant(second), "CloudTrailEvent": dumps(identity)}
-                for second in (1, 2, 2, 4, 5)
+                {"EventTime": _instant(second), "CloudTrailEvent": identity(role)}
+                for role, seconds in (("fixture", (1, 2, 2, 4, 5)), ("certificate", (2, 3, 3)))
+                for second in seconds
             ]
         }
     ]
@@ -175,7 +180,8 @@ def test_load_telemetry_builds_metrics_from_window_sources(tmp_path: Path) -> No
     source = LoadTelemetry(dev, BATCH, SECONDS, 2)
     _capture(path)
     metrics = source.build(path)
-    assert metrics.sts_seconds == metrics.ssm_seconds == [2, 0, 1]
+    assert metrics.sts_seconds == [2, 0, 1]
+    assert metrics.ssm_seconds == [1, 2, 0]
     assert metrics.registered_bulk == [0, 1, 1] and metrics.origin_puts == 16
     assert metrics.importer_offsets == [0, 5000]
     bounded = replace(metrics, sts_seconds=[600, 0, 0], ssm_seconds=[40, 0, 0])
