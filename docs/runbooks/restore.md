@@ -1,0 +1,47 @@
+# Recuperación de la tabla fiscal
+
+Procedimiento de Operaciones para [R3](../reviews/stage-5-plan.md#r3--orden-de-restauración-entre-dynamodb-y-s3) y [§7.4](../architecture/ARCHITECTURE_v3_4.md). Ejecutar solo con el dictamen del bloque correspondiente, autorización expresa del ambiente y un responsable del ERP disponible. En el ensayo usar exclusivamente simuladores, credenciales de ensayo y destino aislado. La recuperación de dev requiere además el dictamen H2 de [4d](../reviews/block-4d.md).
+
+## Abrir el registro
+
+Operaciones nombra al responsable del corte y al custodio de las aprobaciones. El responsable ERP fija el último envío acreditado por serie. El operador de correo acredita las listas de supresión. Mantener una sola autoridad para cambiar el control de ingreso. Registrar por paso en el expediente restringido los siguientes campos.
+
+| Campo | Evidencia |
+|---|---|
+| Ejecución | runId, revisión del software, ambiente, generación, huellas de origen y destino, instante PITR en UTC |
+| Control | rol del operador, autorización verificable y digest SHA-256, inicio y fin UTC, conteos previstos y observados |
+| Continuidad | último corte ERP, último efecto acreditado, series bloqueadas por huella y motivo, destino vigente, punto de retorno y responsable |
+| Cierre | RPO desde el último efecto reconstruido, RTO desde la congelación hasta el servicio, diferencias pendientes y ruta del expediente |
+
+No registrar comprobantes, datos de personas, secretos ni identificadores de cuenta. Conservar la evidencia de cada paso en `restores/<runId>/`. El digest por sí solo no autentica al autorizador. Reanudar con los mismos parámetros y aprobaciones. Si cambian el destino o el punto, detenerse y registrar una nueva ejecución. No sobrescribir evidencias ni marcar manualmente pasos como completos.
+
+## Compuerta 1 · Congelar
+
+1. Operaciones interrumpe admisiones y publicadores, congela series, rota la generación de workers y acredita el drenaje. El ERP detiene los asignadores y entrega su corte. Conservar la tabla original.
+2. Pausar correo en `PAUSED_RESTORE`. Verificar que el ingreso en generación g persiste eventos y supresiones en `S3_ONLY`. Esperar al menos 10 segundos desde la pausa por la caché. Comprobar que el punto PITR ya se alcanzó.
+3. Registrar la aprobación con `freeze`. Sin las cinco evidencias de `FreezeProof`, pausa efectiva o aprobación, mantener el bloqueo. Si se aborta, verificar que el origen sigue siendo único, conciliar eventos del intervalo y barreras antes de reabrir por proveedor y serie.
+
+## Compuerta 2 · Validar el destino
+
+- En paralelo, restaurar a tabla nueva con `restore_table` e inventariar S3 con `AdmissionDiscovery.discover`. Verificar que el punto, el destino y el ambiente coinciden. Confirmar inventario estable y completo desde cinco minutos antes del punto, paginación y cursor. Mantener hasta cuatro emisores concurrentes y orden interno por instante y clave.
+- Operaciones comprueba índices, TTL sin cabeceras ni claves de negocio, Streams, permisos efectivos, aislamiento, PITR y generación nueva de feed. Registrar la segunda aprobación con `validate_table`. Si falta una prueba o varían los conteos, impedir admisiones en destino. Corregir el destino aislado o volver al origen siguiendo la compuerta 1. Conservar ambas tablas.
+
+## Reconciliar en destino con el despacho detenido
+
+1. Aplicar ADMISSIONS y OWNERS, después REFERENCES. Exigir decisión COMMITTED, identidad y dueño originales. Activar PENDING incluso si ya existía. Liberar una reserva ajena solo si la decisión anterior permite hacerlo y coinciden dueño y estado RESERVED al escribir. Ante doble confirmación o prueba insuficiente, mantener el bloqueo y escalar a conciliación. Comprobar IDs de filas, versión del manifiesto y replay de referencias sin nuevos efectos.
+2. En SERIES comparar diario ERP, adjudicación, firma, intento, resultado y autorización. Para una referencia posterior al corte comprobar su revisión previa antes de activarla. Verificar permisos, cursor de despacho y última fecha. Mantener congelada toda serie sin evidencia de su último envío. No reasignar clave ni secuencial ante incertidumbre.
+3. En DELIVERIES reconstruir también solicitudes no terminales de documentos finales. Sin resultado ni evento conservar UNCERTAIN y bloquear el reenvío ciego.
+4. Correo verifica el destino y sella el ingreso en g+1 con `S3_THEN_TABLE`. Drenar g durante 90 segundos desde el sello. Repetir `cutover` y exigir C1 completo, incluidas generaciones anteriores. Verificar C2 hasta una pasada limpia. Con `reopen`, comprobar listas completas desde una hora antes del punto, barreras y pendientes por proveedor. Mantener pausado cada proveedor sin evidencia. Registrar cualquier envío posterior al corte para impedir duplicados al volver.
+
+## Compuerta 3 · Cambiar y reabrir
+
+Operaciones comprueba la conciliación, la lista de series excluidas, el destino del ingreso, los conteos, las alarmas y el registro del último retorno. Obtener la tercera aprobación antes de `execute(SWITCH, ...)`. El cambio externo debe poder repetirse sin doble escritura. Si se interrumpe entre el cambio y su constancia, leer primero qué destino recibe escrituras. Un registro de inicio no demuestra un cambio consumado.
+
+| Situación | Acción segura |
+|---|---|
+| Antes de admitir tráfico nuevo | Mantener el ERP detenido. Si se vuelve al origen, pausar de nuevo correo, drenar, conciliar también los eventos y efectos de g+1, verificar un solo destino y registrar la generación vigente antes de reabrir. |
+| Destino incierto o ambos destinos activos | Congelar ambos caminos. Inventariar escrituras y efectos desde el último corte común. Prohibir el retorno hasta acreditar un único propietario por operación. |
+| Ya hay escrituras en destino | No redirigir al origen antiguo. Conservar el nuevo diario, fijar otro corte y recuperar hacia delante reconciliando el intervalo completo. |
+| Destino confirmado | Cambiar workers y generación, comprobar que los anteriores no procesan trabajo y habilitar solo series conciliadas. Reanudar publicadores y acordar el reinicio del ERP. Verificar replay, feed sin huecos, efectos únicos, colas y alarmas antes de cerrar. |
+
+Entregar a Operaciones la relación de exclusiones. Un cierre parcial mantiene las series afectadas bloqueadas y el incidente abierto. El recorrido sintético está en [T5.14](../reports/T5.14.md).
