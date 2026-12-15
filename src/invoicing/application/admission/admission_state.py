@@ -34,8 +34,15 @@ from invoicing.application.admission.credit_tax_bases import (
     NOTE_VAT_BASE,
     RESERVED_VAT_BASE,
 )
-from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
+from invoicing.application.admission.invoice_request import (
+    MODIFIED_DATE,
+    MODIFIED_DOCUMENT_ID,
+    MODIFIED_NUMBER,
+    InvoiceRequest,
+)
 from invoicing.application.admission.pending_admission import PendingAdmission
+from invoicing.application.batches.batch_lifecycle import schedule_batch
+from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.document_actions.cancellation_state import guard_credit_reservation
 from invoicing.application.document_effects import (
     ABSENT,
@@ -135,6 +142,39 @@ class AdmissionState:
         if credit_limit is not None:
             operations += (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
         self._store.transact(operations)
+
+    def batch_document(
+        self, request: InvoiceRequest, row: ImportRow, limit: NoteReservation | None, at: datetime
+    ) -> tuple[StateOperation, ...]:
+        scope = request.scope
+        fields = _batch_fields(request, row, limit)
+        progress = DocumentProgress(scope.target, row.document_id, INITIAL_REVISION)
+        intent = enqueue_turn(progress, at)
+        intent.state_item.attributes["batchId"] = row.checkpoint.batch_id
+        reference = _create(
+            request.reservation_key,
+            {
+                "state": ReservationState.ACTIVE,
+                "resourceId": row.document_id,
+                "ownerAdmissionKey": request.admission_key,
+                "payloadHash": request.digest,
+            },
+        )
+        number = request.number.series.number(request.number.sequential)
+        index = (
+            ()
+            if self._store.get_strong(number)
+            else (_create(number, {"documentId": row.document_id}),)
+        )
+        guards = (guard_credit_reservation(limit.reserve(scope.target)),) if limit else ()
+        return (
+            _create(document_header_key(row.document_id), fields),
+            reference,
+            *index,
+            *guards,
+            intent,
+            *append_feed(self._store, progress, FiscalStatus.ACCEPTED, at),
+        )
 
     def _reserve_header(
         self,
@@ -245,7 +285,14 @@ class AdmissionState:
         header_key = batch_header_key if batch else document_header_key
         header = _change(
             header_key(document.identifier),
-            {"fiscalStatus": accepted},
+            {
+                "fiscalStatus": accepted,
+                **(
+                    schedule_batch(document.target.environment, document.identifier, at)
+                    if batch
+                    else {}
+                ),
+            },
             {"admissionKey": key, "fiscalStatus": FiscalStatus.ADMISSION_PENDING},
         )
         if batch:
@@ -474,3 +521,30 @@ def _credit_reference(request: InvoiceRequest, limit: NoteReservation) -> dict[s
             if field.startswith(RESERVED_VAT_BASE)
         },
     }
+
+
+def _batch_fields(
+    request: InvoiceRequest, row: ImportRow, limit: NoteReservation | None
+) -> dict[str, StateValue]:
+    scope = request.scope
+    anchor = AdmissionAnchor(
+        row.document_id,
+        request.digest,
+        scope.activation_generation,
+        scope.client_id,
+        request.external_id,
+    )
+    fields = _pending_header(request, anchor, limit).state_item.attributes
+    fields.update(
+        batchId=row.checkpoint.batch_id,
+        batchPosition=row.position,
+        fiscalStatus=FiscalStatus.ACCEPTED,
+    )
+    fields.update(
+        {
+            name: str(request.payload[name])
+            for name in (MODIFIED_NUMBER, MODIFIED_DATE)
+            if name in request.payload
+        }
+    )
+    return fields

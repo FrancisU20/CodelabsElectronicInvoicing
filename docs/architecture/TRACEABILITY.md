@@ -212,3 +212,12 @@
 | §4.1, §7.1 | Rechazar ambiente ajeno y cabecera sin activar | `test_import_rejects_wrong_environment_and_inactive_header` |
 | §4.1, §7.1, §7.5 | Controlar la publicación y cortar con 120 s de margen conservando la identidad del intento | `test_import_waits_for_publication_and_redrives_same_intent_at_margin` |
 | §7.1, §7.5, §8 | Reanudar tras fallo antes o después del checkpoint y confirmar el avance final junto a DONE | `test_batch_import_recovers_across_checkpoint_without_repeating_rows`, `test_done_and_final_checkpoint_share_the_transaction`, `test_resume_rejects_a_row_owned_by_another_document` |
+
+### T4.8 · Filas, contadores y retención
+
+| Sección | Comportamiento | Prueba |
+|---|---|---|
+| §4.1, §6.1, §6.2 | Transacción, replay cruzado, duplicado y conflicto | `test_batch_row_and_individual_route_share_external_id` |
+| §4.1, §7.1 | Fallo de XML o tamaño previo a la numeración | `test_batch_validation_failure_stops_before_number_and_feed` |
+| §7.1, §8 | Concurrencia y corrección posterior al cierre | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
+| §7.5, §13 | Renovación, cierre y versión protegida | `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |

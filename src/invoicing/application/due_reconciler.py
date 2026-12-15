@@ -2,7 +2,8 @@ from collections.abc import Callable
 from logging import getLogger
 
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
-from invoicing.application.admission.admission_records import admission_key_from_state
+from invoicing.application.admission.admission_records import BATCH_PREFIX, admission_key_from_state
+from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import epoch_ms
@@ -28,6 +29,7 @@ class DueReconciler:
         suppressions: Callable[[StateKey], bool] | None = None,
         document_actions: ActionAdmission | None = None,
         rejections: RejectionMonitor | None = None,
+        batches: BatchLifecycle | None = None,
     ) -> None:
         self._store = store
         self._admissions = admissions
@@ -36,6 +38,7 @@ class DueReconciler:
         self._suppressions = suppressions
         self._document_actions = document_actions
         self._rejections = rejections
+        self._batches = batches
 
     def reconcile_shard(
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
@@ -45,6 +48,12 @@ class DueReconciler:
         return applied, page.cursor
 
     def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        if (
+            self._batches
+            and key.partition_key.startswith(BATCH_PREFIX)
+            and key.sort_key == "HEADER"
+        ):
+            return self._batches.reconcile(key, environment)
         if admission_key_from_state(key) is not None:
             if self._document_actions is not None and self._document_actions.reconcile(
                 key, environment

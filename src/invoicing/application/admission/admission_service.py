@@ -38,6 +38,7 @@ from invoicing.application.admission.modified_document_reference import (
     prepare_note,
 )
 from invoicing.application.admission.prepare_correction import prepare_correction
+from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
@@ -52,7 +53,7 @@ from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
-from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
 type AdmissionRequest = InvoiceRequest | BatchRequest
@@ -178,6 +179,19 @@ class AdmissionService:
         if decision is not None:
             return anchor, decision
         return anchor, self._claim(request, anchor, limit)
+
+    def prepare_row(
+        self, request: InvoiceRequest, row: ImportRow
+    ) -> tuple[str | None, tuple[StateOperation, ...]]:
+        existing = self._state.reservation_for(request.reservation_key)
+        if existing is not None:
+            if existing.state != ReservationState.ACTIVE:
+                raise AdmissionError(IN_PROGRESS)
+            return self._business_replay(request, existing).document_id, ()
+        prepared, limit = self._prepare_invoice(request, None)
+        if limit is not None:
+            limit.require_capacity()
+        return None, self._state.batch_document(prepared, row, limit, self._clock.now())
 
     def _create_anchor(
         self, request: AdmissionRequest, before_anchor: Callable[[InvoiceRequest], None] | None

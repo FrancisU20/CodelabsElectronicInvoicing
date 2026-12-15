@@ -3,6 +3,7 @@ from secrets import randbits
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
+from invoicing.application.batches.batch_counters import combine, transition
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType
@@ -53,14 +54,20 @@ def append_feed(
             typed_event, (ABSENT,)
         )
     first = event, projection
+    changes = transition(store, document, status) if status != FiscalStatus.ACCEPTED else ()
     if following is None:
-        return _advance_feed_head(head, current, previous, sequence), *first
+        return _advance_feed_head(head, current, previous, sequence), *first, *changes
     successor, successor_status = following
     if successor.target != document.target or successor.identifier == document.identifier:
         raise ValueError("Grouped feed transitions require distinct documents in the same scope")
     following_sequence = sequence + 1
     second = _feed_records(successor, successor_status, at, following_sequence, None)
-    return _advance_feed_head(head, current, previous, following_sequence), *first, *second
+    return (
+        _advance_feed_head(head, current, previous, following_sequence),
+        *first,
+        *second,
+        *combine(changes, transition(store, successor, successor_status)),
+    )
 
 
 def _feed_records(
