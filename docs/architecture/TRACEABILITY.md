@@ -223,6 +223,12 @@
 | §7.1, §8 | Concurrencia y corrección posterior al cierre | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
 | §7.5, §13 | Renovación, cierre y versión protegida | `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |
 
+### T4.25
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1–5, §17 | Recuperación de esperas previas | `test_expired_legacy_hold_recovers_once_without_an_extra_feed_event` |
+
 ### T4.9 · Despacho masivo
 
 | Sección | Comportamiento | Pruebas |
@@ -328,6 +334,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §7.2 | Corrección T4.19 | `test_guarded_hold_excludes_declared_cases`, `test_predecessor_index_reassignment_rejects_the_wait`, `test_conflict_wake_rejects_a_successor_that_changed_after_reading`, `test_conflict_wake_clears_the_delegation_marker` |
 | §7.1, §7.2, §17 P-14 | Un solo sucesor en espera periódica en el tramo contiguo, llegada directa e inversa y replay sobre DONE | `test_contiguous_bulk_waits_leave_only_the_first_successor_polling` |
 | §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
 | §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
