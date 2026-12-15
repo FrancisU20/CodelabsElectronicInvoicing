@@ -6,11 +6,17 @@ import pytest
 
 from invoicing.application.admission.admission_error import (
     DOCUMENT_TOO_LARGE,
+    IN_PROGRESS,
     UNAVAILABLE,
     AdmissionError,
 )
-from invoicing.application.admission.admission_records import batch_header_key, document_header_key
-from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.admission_reconciler import AdmissionReconciler
+from invoicing.application.admission.admission_records import (
+    admission_state_key,
+    batch_header_key,
+    document_header_key,
+)
+from invoicing.application.admission.admission_service import AFTER_RESERVATION, AdmissionService
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batches.batch_counters import counts, move_row
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
@@ -19,8 +25,10 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.batch_row import row_document_id
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
@@ -204,3 +212,50 @@ def test_row_payload_rejects_a_header_with_another_position() -> None:
     with pytest.raises(AdmissionError) as failure:
         rig.journal.payload(SCOPE.target, rig.request.admission_key, identifier, header=header)
     assert failure.value.code == UNAVAILABLE
+
+
+def _resolve_individual(rig: ImportRig, abandon: bool) -> str | None:
+    if not abandon:
+        client = _client(rig.objects, rig.store, MemoryFaultInjector(), rig.clock)
+        accepted = client.post(SCOPE, "initial", BODY)
+        assert accepted.status_code == 202
+        return str(json.loads(accepted.body)["id"])
+    reservation = rig.store.get_strong(BUSINESS_KEY)
+    assert reservation
+    owner = str(reservation.attributes["ownerAdmissionKey"])
+    rig.clock.advance(timedelta(minutes=16))
+    reconciler = AdmissionReconciler(
+        rig.store, rig.objects, rig.clock, MemoryFaultInjector(), observer=rig.observer
+    )
+    assert reconciler.reconcile(admission_state_key(owner), SCOPE.environment)
+    return None
+
+
+@pytest.mark.parametrize("abandon", [True, False], ids=["abandoned", "confirmed"])
+def test_batch_row_waits_for_a_pending_individual_reservation(abandon: bool) -> None:
+    rig = ImportRig()
+    faults = MemoryFaultInjector(frozenset({AFTER_RESERVATION}))
+    with pytest.raises(InjectedFault):
+        _client(rig.objects, rig.store, faults, rig.clock).post(SCOPE, "initial", BODY)
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    effects = BatchMaterializer(rig.service(), SCOPE).effects
+    with pytest.raises(AdmissionError, match=IN_PROGRESS):
+        rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, effects)
+    key = StateKey(f"BATCH#{rig.batch_id}", "ITEM#00001")
+    assert rig.store.get_strong(key) is None and rig.position() == 0
+    assert rig.intent().state == IntentStatus.PUBLISHED
+    existing = _resolve_individual(rig, abandon)
+    assert (
+        rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, effects)
+        == OutboxEffectOutcome.APPLIED
+    )
+    row = rig.store.get_strong(key)
+    assert row
+    if existing is not None:
+        assert row.attributes["rowState"] == "DUPLICATE"
+        assert row.attributes["existingDocumentId"] == existing
+        return
+    assert row.attributes["rowState"] == "ACCEPTED"
+    reference = rig.store.get_strong(BUSINESS_KEY)
+    assert reference and reference.attributes["ownerAdmissionKey"] == rig.request.admission_key
+    assert reference.attributes["resourceId"] == row.attributes["documentId"]
