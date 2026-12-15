@@ -204,6 +204,12 @@
 | §3, §4.1, §6.2, §7.5 | `ManifestAdmission`, `S3ObjectStore.copy_manifest`, `manifest_rows` | `test_manifest_line_over_limit_is_rejected_before_anchor`, `tests/unit/test_manifest_admission.py`, `tests/unit/adapters/test_manifest_store.py` | T4.5 |
 | §4.1, §7.5, §13 | `ManifestAdmission.protect`, `extend_closed_manifest`, `S3ObjectStore.extend_retention` | `test_manifest_abandoned_after_protection_expires_with_its_retention`, `test_committed_manifest_expires_after_its_retention`, `test_batch_commit_after_due_is_rejected`, `tests/unit/test_manifest_retention.py`, `tests/unit/adapters/test_manifest_store.py` | T4.6 |
 
+### T4.23
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §6.1 | Contención de feed | `test_feed_racing_pairs_have_contiguous_sequences_and_exact_counts` |
+
 ### T4.7 · Fuente y avance de la importación
 
 | Sección | Comportamiento | Pruebas |
