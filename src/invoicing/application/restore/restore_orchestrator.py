@@ -1,10 +1,11 @@
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 from json import loads
 from re import fullmatch
 
 from invoicing.application.restore.freeze_proof import FreezeProof
+from invoicing.application.restore.ingress_cutover import INGRESS_DRAIN, IngressCutover
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
@@ -12,16 +13,16 @@ from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_by
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
-from invoicing.ports.services.control_params import ControlParams
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
+from invoicing.ports.services.restore_control import RestoreControl
 
 CONTROL_DRAIN = timedelta(seconds=10)
 
 
 class RestoreOrchestrator:
     def __init__(
-        self, run: RestoreRun, objects: ObjectStore, controls: ControlParams, clock: Clock
+        self, run: RestoreRun, objects: ObjectStore, controls: RestoreControl, clock: Clock
     ) -> None:
         self.run = run
         self._objects = objects
@@ -51,11 +52,37 @@ class RestoreOrchestrator:
             raise ValueError("Expected a frozen restore run")
         self._bind("table/target", {"digest": sha256(recovery.destination.encode()).hexdigest()})
 
+    def cutover(self, ingress: IngressCutover) -> int:
+        self._bind_table(ingress.recovery)
+        step = RestoreStep.CUTOVER
+        resumed = self._evidence(step, "started") is not None
+
+        def apply() -> int:
+            if self._evidence(step, "sealed") is None:
+                ingress.seal(self._controls, resumed=resumed)
+                self._record(step, "sealed", self.run.generation)
+            ingress.require_sealed(self._controls)
+            sealed = self._evidence(step, "sealed")
+            if not sealed or sealed[1] != self.run.generation:
+                raise ValueError("Missing ingress seal")
+            if self._clock.now() < sealed[0] + INGRESS_DRAIN:
+                raise ValueError("Ingress drain pending")
+            totals = ingress.replay(self._objects)
+            if totals.enumerated != totals.applied:
+                raise ValueError("Incomplete C1 suppression replay")
+            ingress.require_sealed(self._controls)
+            self._bind("cutover/c1", {"enumerated": totals.enumerated, "applied": totals.applied})
+            return totals.applied
+
+        return self._execute(step, apply, "")
+
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""
     ) -> int:
         if step == RestoreStep.FREEZE:
             raise ValueError("Use freeze with evidence")
+        if step == RestoreStep.CUTOVER:
+            raise ValueError("Use cutover with a bound destination")
         return self._execute(step, apply, approval_digest)
 
     def _execute(self, step: RestoreStep, apply: Callable[[], int], approval: str) -> int:
@@ -69,7 +96,7 @@ class RestoreOrchestrator:
         completed = self._count(step)
         if completed is not None:
             return completed
-        if step not in (RestoreStep.CATCH_UP, RestoreStep.SWITCH):
+        if step not in (RestoreStep.CUTOVER, RestoreStep.CATCH_UP, RestoreStep.SWITCH):
             self._require_pause()
         self._record(step, "started", 0)
         count = apply()
@@ -112,10 +139,14 @@ class RestoreOrchestrator:
                 raise
 
     def _count(self, step: RestoreStep) -> int | None:
-        entry = self._objects.get(f"{self.run.prefix}{step}/completed.json")
+        evidence = self._evidence(step, "completed")
+        return evidence[1] if evidence else None
+
+    def _evidence(self, step: RestoreStep, phase: str) -> tuple[datetime, int] | None:
+        entry = self._objects.get(f"{self.run.prefix}{step}/{phase}.json")
         if not entry:
             return None
         match loads(entry.content):
-            case {"count": int(count), "at": str()} if type(count) is int and count >= 0:
-                return count
+            case {"count": int(count), "at": str(stamp)} if type(count) is int and count >= 0:
+                return datetime.fromisoformat(stamp), count
         raise ValueError("Invalid restore evidence")

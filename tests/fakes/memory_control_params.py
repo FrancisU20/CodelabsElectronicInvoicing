@@ -14,3 +14,11 @@ class MemoryControlParams:
         if control is None:
             raise ControlUnavailable("Email control parameter is unavailable")
         return control
+
+    def read_current_email_control(self) -> EmailControl:
+        return self.read_email_control()
+
+    def transition_email_control(self, expected: EmailControl, target: EmailControl) -> None:
+        if self.read_current_email_control() != expected:
+            raise ControlUnavailable("Unexpected email control")
+        self.replace_email_control(target)
