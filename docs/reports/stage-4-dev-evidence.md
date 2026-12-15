@@ -44,3 +44,49 @@ La primera verificación no pasó. Las series sintéticas elegidas para P-02 y P
 Pasó test_dev_measures_mixed_series_with_attempt_evidence tras la recuperación. IMPORT DONE con publishCount=2, tres AUTHORIZED con huellas `faa00e146fd4`, `7e546e93828a` y `43b88a7f0a6d`. Tasas observadas de 0,343 y 0,705 por segundo para principal y control. El resultado demuestra orden y evidencia de intentos. La recuperación impide usar las tasas como referencia de rendimiento. Las doce colas quedaron vacías antes de P-15.
 
 Con esta evidencia se cumplen los criterios de #111 y #113 del [dictamen](../reviews/block-4c.md#condiciones-para-reintentar-el-despliegue-de-la-etapa-4). El [intento de carga](T4.17.md#intento-en-dev-del-15-de-diciembre) no acredita el cierre de #115 ni de #83.
+
+## Recuperación bajo contención
+
+### Despliegue y alcance
+
+El 15 de diciembre se aplicó el [dictamen sobre el diff de dev](../reviews/block-4c.md#diferencia-del-cdk-diff-antes-de-desplegar-1e21bdd) del [PR #140](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/140). STS confirmó dev antes de operar. El worktree limpio de `1e21bdd` cambia únicamente batch_importer.py, batch_source.py y row_contention.py en el producto frente a `446b8d8`. Sin código de etapa 5.
+
+Foundation, OIDC y Simulators sin diferencias. En Stage 2 se comprobaron las 18 parejas Code.S3Key y aws:asset:path, la sustitución de la versión del adaptador y FunctionVersion de active. Sin más diferencias ni variable de corte. Se desplegó solo Stage 2 desde el ensamblado comparado. CloudFormation confirmó UPDATE_COMPLETE. El cotejo estructural de la plantilla original desplegada y la sintetizada no encontró diferencias. El alias active pasó de 9 a 10, coincidiendo con la versión del recurso de la stack.
+
+### Importación del lote anterior
+
+Huella `f9efe4a9a443`. Recuperación espontánea del lote admitido anteriormente. Sin repetir el POST ni alterar la tabla, las series o las colas. Ventana de observación en UTC, con lecturas fuertes y sin retrocesos. Se muestran la línea base y la primera lectura de cada valor distinto.
+
+| Hora UTC | importedThrough |
+|---|---:|
+| 17:03:54 | 0 |
+| 17:06:32 | 854 |
+| 17:07:45 | 1.757 |
+| 17:09:47 | 3.358 |
+| 17:10:45 | 4.071 |
+| 17:11:37 | 4.708 |
+| 17:15:32 | 7.105 |
+| 17:17:39 | 9.363 |
+| 17:19:19 | 10.000 |
+
+IMPORT quedó DONE con importedThrough = rowCount = 10.000 y publishCount acumulado de 27. Desde la actualización del importador hasta la lectura de las 17:20 UTC, sus logs registraron 2.599 unidades de FeedWriteConflict, 19 RETRY, un APPLIED y cero intent_consumer_failure. No se observó RowContention propagado ni PreconditionFailed en ese consumidor.
+
+La comprobación paginada de las 17:19 UTC encontró 10.000 ITEM# consecutivos vinculados al documentId esperado. Las cuatro series tenían 2.500 registros NUMBER# cada una, todos correspondientes al documento de su posición. Se verificaron 12.908 secuencias consecutivas de feed desde la línea base. Es una comprobación de reservas e integridad del feed del emisor, no de autorización de cada documento.
+
+### Piloto y procesamiento fiscal
+
+Tras UPDATE_COMPLETE pasaron dos de tres pruebas de test_dev_pilot.py, el replay y la caducidad de la URL de descarga. test_dev_second_client_uses_the_core_without_codelabs_integration excedió 300 segundos de espera de AUTHORIZED y SENT. No se alcanzó la comprobación final de aislamiento del adaptador en esa prueba. La lectura posterior encontró NUMBER_CLAIMED y luego SUBMITTING. No se reenvió la factura.
+
+En la lectura de las 17:19 UTC solo 284 filas eran terminales. Sin closedAt y con countsAreFinal falso. La DLQ del importador estaba vacía. La alarma de la DLQ de issue-bulk ya estaba activa a las 17:03:23 UTC, antes del comienzo de la actualización a las 17:05 UTC. Se observó un mensaje en esa DLQ. El procedimiento de reenvío de IMPORT no aplica a la cola fiscal.
+
+De las 1.878 observaciones intent_processed del carril masivo en los tres minutos anteriores a las 17:20 UTC, 1.876 fueron RETRY y dos APPLIED. El número de reintentos no equivale al de documentos distintos. SeriesTurns._wait difiere los turnos posteriores al actual y OutboxPublisher._defer_effect vuelve a publicarlos. Estos datos requieren revisar la contención y el tiempo de espera del carril antes de repetir la carga.
+
+### Diagnóstico posterior y condiciones pendientes
+
+A las 17:24 UTC, la factura del piloto ya estaba AUTHORIZED. Una verificación de lectura sobre el mismo documento confirmó SENT, proveedor simulado, adjunto PDF y selección base. La consulta de Invocations de active entre las 17:10 y las 17:24 UTC no devolvió muestras. El resultado del piloto sigue siendo 2/3 por el plazo excedido.
+
+El checkpoint siguió en 10.000 y la consulta de las 17:24 UTC devolvió 286 filas AUTHORIZED. No se acreditó el cierre fiscal. Durante los primeros 19 periodos de un minuto, las métricas de la cola issue-bulk sumaron 25.799 envíos, 11.670 recepciones y 7.036 eliminaciones. La edad máxima observada fue de 1.020 segundos. Son operaciones de SQS, no documentos. El crecimiento y los RETRY son compatibles con republicaciones mientras se espera el turno de serie. Falta aislar el peso de los retrasos de turno, la contención de las transacciones y las republicaciones por vencimiento.
+
+El reconciliador registró 1.515 Throttles, dos AsyncEventsDropped y cero Errors en 17 periodos de un minuto. En la lectura de las 17:23 UTC se observaron tres mensajes en su DLQ y uno en la DLQ de issue-bulk. Ambas alarmas estaban activas a las 17:24 UTC. No se inspeccionaron sobres de las colas ni se atribuyó causalidad individual a los mensajes. Las consultas de logs de los cinco consumidores hasta las 17:23 UTC no mostraron intent_consumer_failure con error_type. No se ejecutó ningún move task.
+
+La recuperación del importador está acreditada. El drenaje operativo permanece abierto. Faltan el estado terminal de todas las filas, closedAt, countsAreFinal, el cotejo al cierre de las series y el feed, las doce colas vacías y las alarmas de DLQ en OK. El lote sigue bajo procesamiento automático. No se activó el corte de prueba ni se envió otra carga. Esta evidencia pertenece a la recuperación y no constituye una repetición de P-15.

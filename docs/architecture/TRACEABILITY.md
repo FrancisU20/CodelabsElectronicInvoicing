@@ -318,3 +318,9 @@
 | §4.1, §6.2, §7.2, §7.4, §17 P-02(e) · T5.6 | Abandono de A, recuperación de B y un avance de serie en tres variantes. Conservar SUPERSEDED, bloquear ante doble commit o ausencia de evidencia y comprobar dueño y estado al borrar | `test_restore_activates_the_committed_winner_after_abandonment`, `test_restore_preserves_superseded_owner_decision`, `test_restore_blocks_when_the_owner_cannot_be_released`, `test_restore_release_is_conditional_at_write_time`, `test_restore_owners_gate_rechecks_the_winner_without_repairing_it` |
 | §5.1, §7.2–4, §17 P-05 · T5.7 | Serie restaurada antes del 1042, permiso pendiente en competencia con 1043, revisión autorizada y bloqueo ante evidencia incompleta | `test_restore_rebuilds_the_pending_correction_before_racing_the_next_turn`, `test_restore_reconciles_an_already_authorized_correction_as_done`, `test_restore_does_not_qualify_a_series_without_last_dispatch_evidence` |
 | §6.2, §7.4, §17 P-09 · T5.8 | Día 30 y PITR, referencias de corrección, reentrega, anulación y dos variantes de lote. Replay con dos claves, rechazo de cambios y recuperación desde antes de la factura con evidencia fiscal | `test_document_references_replay_at_day_thirty_and_after_restore`, `test_batch_references_replay_at_day_thirty_and_after_restore`, `test_correction_restores_from_before_the_original_admission` |
+
+### T4.18 · Amplificación masiva
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.2, §8, §17 P-14 | Entrega demorada, recuperación única al vencer la publicación, espera sin recepción y despertar del sucesor tras liberar el turno | `test_bulk_wait_republishes_without_advancing_the_series` |
