@@ -55,15 +55,15 @@ class BatchImporter:
     ) -> int:
         if remaining_ms() <= CHECKPOINT_MARGIN_MS:
             return checkpoint.position
-        rows = self._source.rows(checkpoint)
+        rows = self._source.entries(checkpoint)
         positions = range(checkpoint.position + 1, checkpoint.count + 1)
         available = takewhile(lambda position: remaining_ms() > CHECKPOINT_MARGIN_MS, positions)
 
         def read(position: int) -> ImportRow:
-            payload = next(rows, None)
-            if payload is None:
+            row = next(rows, None)
+            if row is None or row.position != position:
                 raise ValueError("Incomplete batch")
-            return ImportRow(checkpoint, position, payload)
+            return row
 
         def write(row: ImportRow) -> int:
             self._source.materialize(row, effects)

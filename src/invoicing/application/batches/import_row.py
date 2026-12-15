@@ -12,6 +12,7 @@ class ImportRow:
     checkpoint: BatchCheckpoint
     position: int
     payload: dict[str, JsonValue]
+    span: range | None = None
 
     @property
     def key(self) -> StateKey:

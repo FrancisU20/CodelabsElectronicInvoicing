@@ -16,6 +16,7 @@ from invoicing.application.outbox.outbox_intent import (
     OutboxIntent,
 )
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.batch_row import ROW_IDENTIFIER
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
@@ -46,9 +47,11 @@ class OutboxPublisher:
         authorization_queue: Queue | None = None,
         delivery_queue: Queue | None = None,
         import_queue: Queue | None = None,
+        bulk_queue: Queue | None = None,
     ) -> None:
         self._store = store
         self._queue = queue
+        self._bulk_queue = bulk_queue
         self._import_queue = import_queue
         self._authorization_queue = authorization_queue
         self._delivery_queue = delivery_queue
@@ -223,6 +226,8 @@ class OutboxPublisher:
             return (delivery, 0) if delivery is not None else None
         authorization = intent.operation == AUTHORIZATION_OPERATION
         queue = self._authorization_queue if authorization else self._queue
+        if not authorization and ROW_IDENTIFIER.fullmatch(intent.message.resource_id):
+            queue = self._bulk_queue
         if queue is None or (authorization and intent.due_at is None):
             return None
         if intent.due_at is None or (not authorization and intent.state != IntentStatus.PUBLISHED):

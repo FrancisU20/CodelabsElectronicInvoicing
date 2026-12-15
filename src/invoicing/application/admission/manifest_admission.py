@@ -2,9 +2,9 @@ import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
-from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_BYTES, BatchEnvelope
@@ -19,6 +19,9 @@ from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
+
+if TYPE_CHECKING:
+    from invoicing.application.admission.admission_journal import AdmissionJournal
 
 BEFORE_MANIFEST_COPY = FaultPoint("admission.before_manifest_copy")
 AFTER_MANIFEST_COPY = FaultPoint("admission.after_manifest_copy")
@@ -54,7 +57,7 @@ class ManifestAdmission:
         self._faults.hit(AFTER_MANIFEST_COPY)
         return replace(request, payload={**request.payload, "manifest": _reference(copied)})
 
-    def protect(self, journal: AdmissionJournal, pending: PendingAdmission) -> None:
+    def protect(self, journal: "AdmissionJournal", pending: PendingAdmission) -> None:
         reference = _pinned(journal, pending)
         if reference is None:
             return
@@ -69,7 +72,7 @@ def _destination(target: AdmissionTarget, identifier: str) -> str:
     return f"manifests/{target.environment}/{target.issuer_id}/{identifier}.jsonl"
 
 
-def _pinned(journal: AdmissionJournal, pending: PendingAdmission) -> ObjectRef | None:
+def _pinned(journal: "AdmissionJournal", pending: PendingAdmission) -> ObjectRef | None:
     payload = journal.payload(pending.target, pending.admission_key, pending.document_id)
     if isinstance(payload.get("rows"), list) and "manifest" not in payload:
         return None
@@ -103,4 +106,18 @@ def manifest_reference(payload: dict[str, JsonValue]) -> ObjectRef:
 
 
 def manifest_rows(objects: ObjectStore, reference: ObjectRef) -> Iterator[PayloadValue]:
-    return (json.loads(line, object_pairs_hook=json_object) for line in objects.lines(reference))
+    return (row for row, _ in manifest_entries(objects, reference))
+
+
+def manifest_entries(
+    objects: ObjectStore, reference: ObjectRef, span: range | None = None
+) -> Iterator[tuple[PayloadValue, range]]:
+    offset = span.start if span is not None else 0
+
+    def locate(line: str) -> tuple[PayloadValue, range]:
+        nonlocal offset
+        start = offset
+        offset += len(line.encode("utf-8"))
+        return json.loads(line, object_pairs_hook=json_object), range(start, offset)
+
+    return map(locate, objects.lines(reference, span=span))

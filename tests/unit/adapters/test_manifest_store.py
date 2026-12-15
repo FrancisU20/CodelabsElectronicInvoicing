@@ -151,3 +151,18 @@ def test_manifest_stream_limits_bytes_before_decoding_or_reading_the_whole_line(
     ):
         tuple(S3ObjectStore(client, BUCKETS).lines(SOURCE))
     assert sum(len(call.args[0]) for call in read.call_args_list) < len(content)
+
+
+def test_pinned_manifest_span_reads_only_the_selected_utf8_row() -> None:
+    client = Mock()
+    content = "ñ".encode()
+    client.get_object.return_value = {
+        "VersionId": TARGET.version_id,
+        "ContentLength": len(content),
+        "Body": StreamingBody(BytesIO(content), len(content)),
+    }
+    store = S3ObjectStore(client, BUCKETS)
+    assert tuple(store.lines(TARGET, span=range(57, 59))) == ("ñ",)
+    client.get_object.assert_called_once_with(
+        Bucket="journal", Key=TARGET.key, VersionId=TARGET.version_id, Range="bytes=57-58"
+    )

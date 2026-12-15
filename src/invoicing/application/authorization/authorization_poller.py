@@ -30,6 +30,7 @@ from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
 from invoicing.application.series.turn_receipt import TurnReceipt
 from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
+from invoicing.domain.batch_row import ROW_IDENTIFIER
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
@@ -121,6 +122,8 @@ class AuthorizationPoller:
         existing = self._archive.read(state, signed)
         if existing is not None:
             return self._complete(state, existing)
+        if ROW_IDENTIFIER.fullmatch(progress.identifier):
+            lane = DispatchLane.BULK
         return self._query(state, signed, lane, leases)
 
     def _mark_pending(

@@ -161,7 +161,9 @@ def _correct_credit(
     correction = request.correction
     if not isinstance(previous, str) or correction is None:
         raise AdmissionError(UNAVAILABLE)
-    original = journal.payload(request.scope.target, previous, correction.document_id)
+    original = journal.payload(
+        request.scope.target, previous, correction.document_id, header=header
+    )
     fields = (
         MODIFIED_DOCUMENT_ID,
         "total",
