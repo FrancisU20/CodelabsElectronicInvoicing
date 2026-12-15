@@ -288,6 +288,13 @@
 | P-08, §6, §7.2 | Conflicto de numeración tras el 202, consulta, fila, contadores y evento contiguo | `test_p08_batch_number_conflict_is_visible_after_acceptance` |
 | P-08, §6.1, §7.1 | Detección de hueco y resincronización con código de conflicto en el snapshot | `test_p08_resync_preserves_the_conflict_code_after_a_feed_gap` |
 
+### T4.28
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §17 P-15 | Corrección T4.28 | `test_load_requires_quiet_alarms` |
+| §17 P-15 | Repetición exclusiva | `test_load_requires_all_depths_on_every_queue`, `test_load_refuses_a_previous_batch_without_closure`, `test_load_requires_enabled_recovery_routes` |
+
 ### T4.12 · Infraestructura de lotes
 
 | Sección | Comportamiento | Pruebas |
