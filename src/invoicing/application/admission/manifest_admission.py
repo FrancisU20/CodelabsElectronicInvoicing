@@ -49,7 +49,7 @@ class ManifestAdmission:
         if "manifest" not in request.payload:
             return request
         source = manifest_reference(request.payload)
-        destination = _destination(request.scope.target, identifier)
+        destination = manifest_destination(request.scope.target, identifier)
         self._faults.hit(BEFORE_MANIFEST_COPY)
         copied = self._objects.copy_manifest(
             source, destination, self._clock.now() + ORPHAN_RETENTION
@@ -68,7 +68,7 @@ class ManifestAdmission:
             raise AdmissionError(UNAVAILABLE) from None
 
 
-def _destination(target: AdmissionTarget, identifier: str) -> str:
+def manifest_destination(target: AdmissionTarget, identifier: str) -> str:
     return f"manifests/{target.environment}/{target.issuer_id}/{identifier}.jsonl"
 
 
@@ -80,7 +80,7 @@ def _pinned(journal: "AdmissionJournal", pending: PendingAdmission) -> ObjectRef
         reference = manifest_reference(payload)
     except ValueError:
         raise AdmissionError(UNAVAILABLE) from None
-    if reference.key != _destination(pending.target, pending.document_id):
+    if reference.key != manifest_destination(pending.target, pending.document_id):
         raise AdmissionError(UNAVAILABLE)
     return reference
 

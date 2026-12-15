@@ -7,7 +7,7 @@ from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.batch_content import batch_entries
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
-    _destination,
+    manifest_destination,
 )
 from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.import_row import ImportRow
@@ -89,7 +89,7 @@ class BatchSource:
         rows = payload.get("rows")
         if isinstance(rows, list) and len(rows) != checkpoint.count:
             raise ValueError("Invalid inline batch")
-        destination = _destination(checkpoint.target, checkpoint.batch_id)
+        destination = manifest_destination(checkpoint.target, checkpoint.batch_id)
         source = batch_entries(self._objects, payload, destination)
         remaining = islice(source, checkpoint.position, None)
         return (

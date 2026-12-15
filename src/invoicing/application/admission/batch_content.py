@@ -6,7 +6,7 @@ from invoicing.application.admission.batch_envelope import MANIFEST_MAX_LINE_BYT
 from invoicing.application.admission.batch_rows import normalize_batch_row
 from invoicing.application.admission.invoice_request import MODIFIED_DATE, MODIFIED_NUMBER
 from invoicing.application.admission.manifest_admission import (
-    _destination,
+    manifest_destination,
     manifest_entries,
     manifest_reference,
 )
@@ -55,7 +55,7 @@ def row_payload(
     if not isinstance(batch, str) or type(position) is not int or position < 1:
         raise ValueError("Invalid row location")
     span = _span(header) if "manifest" in payload else None
-    entries = batch_entries(objects, payload, _destination(target, batch), span)
+    entries = batch_entries(objects, payload, manifest_destination(target, batch), span)
     if span is None:
         row, _ = next(islice(entries, position - 1, None), (None, None))
     else:
