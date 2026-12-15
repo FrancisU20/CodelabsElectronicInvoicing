@@ -54,7 +54,11 @@ def _lifecycle(purpose: StorageKind, replica: bool) -> list[s3.LifecycleRule]:
         case StorageKind.STAGING:
             return [_expire("staging/", 7), _expire("raw-sensitive/", 1)]
         case StorageKind.JOURNAL:
-            rules = [_expire("email-events/", 90), _expire("manifests/", 1)]
+            rules = [
+                _expire("email-events/", 90),
+                _expire("manifests/", 1),
+                _expire("restores/", 400),
+            ]
             if replica:
                 rules.append(
                     s3.LifecycleRule(

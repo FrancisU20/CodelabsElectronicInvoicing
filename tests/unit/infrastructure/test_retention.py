@@ -18,7 +18,7 @@ def _expiring(prefix: str, days: int) -> Matcher:
     ("purpose", "rules"),
     [
         ("staging", [("staging/", 7), ("raw-sensitive/", 1)]),
-        ("journal", [("email-events/", 90), ("manifests/", 1)]),
+        ("journal", [("email-events/", 90), ("manifests/", 1), ("restores/", 400)]),
         (
             "fiscal",
             [
@@ -100,3 +100,21 @@ def test_dev_trust_requires_exact_dev_subject(dev_oidc: Template) -> None:
             },
         },
     )
+
+
+@pytest.mark.arch("§7.4.3 §9")
+def test_inventory_policy_is_scoped_to_restore_coordinator(dev_foundation: Template) -> None:
+    (policy,) = dev_foundation.find_resources("AWS::IAM::ManagedPolicy").values()
+    statements = policy["Properties"]["PolicyDocument"]["Statement"]
+    assert all(
+        entry["Condition"]["ArnEquals"]["aws:PrincipalArn"]["Fn::Join"][1][-1].endswith(
+            "/invoicing-dev-restore-orchestrator"
+        )
+        for entry in statements
+    )
+    listing, reading, writing, encryption = statements
+    assert listing["Condition"]["StringLike"]["s3:prefix"] == ["admissions/*", "restores/*"]
+    assert reading["Action"] == "s3:GetObject"
+    assert writing["Action"] == "s3:PutObject" and "restores/*" in str(writing["Resource"])
+    assert "admissions/" not in str(writing["Resource"])
+    assert "kms:ViaService" in encryption["Condition"]["StringEquals"]

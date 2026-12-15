@@ -1,9 +1,12 @@
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 
+from invoicing.application.admission.admission_activator import AdmissionActivator
+from invoicing.application.admission.admission_error import UNAVAILABLE
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import (
     AFTER_ACTIVATION,
@@ -432,3 +435,26 @@ def test_admission_persists_the_same_client_in_the_header_and_recovery_anchor() 
     assert (
         json.loads(anchor.content)["clientId"] == header.attributes["clientId"] == SCOPE.client_id
     )
+
+
+@pytest.mark.arch("§4.1 §7.4.3")
+def test_resolution_rejects_decision_digest_that_differs_from_anchor() -> None:
+    objects, state = MemoryObjectStore(), MemoryStateStore()
+    handler = _client(objects, state, MemoryFaultInjector(frozenset({AFTER_ANCHOR})))
+    with pytest.raises(InjectedFault):
+        handler.post(SCOPE, "request-alpha", BODY)
+    identifier = _anchor_id(objects)
+    content = {
+        "outcome": "COMMITTED",
+        "id": identifier,
+        "hash": "b" * 64,
+        "at": "2026-12-10T00:00:00Z",
+    }
+    objects.put_if_absent(
+        f"{_journal_root('request-alpha')}/decision.json", json.dumps(content).encode()
+    )
+    with patch.object(AdmissionActivator, "apply", autospec=True) as activate:
+        replay = handler.post(SCOPE, "request-alpha", BODY)
+    assert replay.status_code == 503 and json.loads(replay.body)["code"] == UNAVAILABLE
+    activate.assert_not_called()
+    assert state.get_strong(BUSINESS_KEY) is None and not _intents(state, identifier)

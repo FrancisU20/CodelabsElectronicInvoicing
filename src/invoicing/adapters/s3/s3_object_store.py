@@ -9,6 +9,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.application.admission.manifest_lines import manifest_lines
+from invoicing.ports.objects.listing_view import ListingView
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_unavailable import ObjectUnavailable
@@ -43,18 +44,31 @@ class S3ObjectStore:
         tags: "Mapping[str, str] | None" = None,
         retain_until: datetime | None = None,
     ) -> ObjectRef:
-        request: PutObjectRequestTypeDef = {
-            "Bucket": self._buckets.select(key),
-            "Key": key,
-            "Body": content,
-            "IfNoneMatch": "*",
-            "ChecksumAlgorithm": "SHA256",
-        }
+        request = self._request(key, content)
+        request["IfNoneMatch"] = "*"
         if retain_until is not None:
             request["ObjectLockMode"] = "GOVERNANCE"
             request["ObjectLockRetainUntilDate"] = retain_until
         if tags:
             request["Tagging"] = urlencode(tags)
+        return self._put(request)
+
+    def put_if_match(self, key: str, content: bytes, etag: str) -> ObjectRef:
+        if not etag or etag == "*":
+            raise ValueError("Expected a specific entity tag")
+        request = self._request(key, content)
+        request["IfMatch"] = etag
+        return self._put(request)
+
+    def _request(self, key: str, content: bytes) -> "PutObjectRequestTypeDef":
+        return {
+            "Bucket": self._buckets.select(key),
+            "Key": key,
+            "Body": content,
+            "ChecksumAlgorithm": "SHA256",
+        }
+
+    def _put(self, request: "PutObjectRequestTypeDef") -> ObjectRef:
         try:
             response = self._client.put_object(**request)
         except ClientError as error:
@@ -65,7 +79,7 @@ class S3ObjectStore:
                     raise WriteConflict() from None
                 case _:
                     raise
-        return ObjectRef(key, _required_version(response.get("VersionId")))
+        return ObjectRef(request["Key"], _required_version(response.get("VersionId")))
 
     def get(self, key: str, *, version_id: str | None = None) -> StoredObject | None:
         bucket = self._buckets.select(key)
@@ -81,12 +95,24 @@ class S3ObjectStore:
         with item["Body"] as stream:
             content = stream.read()
         version = _required_version(item.get("VersionId"))
+        if key.startswith("restores/") or key.endswith("/decision.json"):
+            return StoredObject(ObjectRef(key, version), content, etag=item.get("ETag"))
         tags = self._client.get_object_tagging(Bucket=bucket, Key=key, VersionId=version)
         return StoredObject(
-            ObjectRef(key, version), content, {tag["Key"]: tag["Value"] for tag in tags["TagSet"]}
+            ObjectRef(key, version),
+            content,
+            {tag["Key"]: tag["Value"] for tag in tags["TagSet"]},
+            item.get("ETag"),
         )
 
-    def list_prefix(self, prefix: str, *, limit: int, cursor: str | None = None) -> ObjectPage:
+    def list_prefix(
+        self,
+        prefix: str,
+        *,
+        limit: int,
+        cursor: str | None = None,
+        view: ListingView = ListingView.REFERENCES,
+    ) -> ObjectPage:
         bucket = self._buckets.select(prefix)
         request: ListObjectsV2RequestTypeDef = {
             "Bucket": bucket,
@@ -95,10 +121,21 @@ class S3ObjectStore:
         }
         if cursor is not None:
             request["ContinuationToken"] = cursor
+        if view == ListingView.PREFIXES:
+            request["Delimiter"] = "/"
         listing = self._client.list_objects_v2(**request)
+        if listing.get("IsTruncated") and not listing.get("NextContinuationToken"):
+            raise ValueError("Incomplete listing")
+        entries = listing.get("Contents", ())
         return ObjectPage(
-            tuple(self._head(bucket, entry["Key"]) for entry in listing.get("Contents", ())),
+            ()
+            if view != ListingView.REFERENCES
+            else tuple(self._head(bucket, entry["Key"]) for entry in entries),
             listing.get("NextContinuationToken"),
+            tuple(entry["Prefix"] for entry in listing.get("CommonPrefixes", ())),
+            {entry["Key"]: entry["LastModified"] for entry in entries}
+            if view == ListingView.MODIFIED
+            else {},
         )
 
     def set_tags(self, reference: ObjectRef, tags: "Mapping[str, str]") -> None:
