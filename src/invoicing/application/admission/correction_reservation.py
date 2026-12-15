@@ -130,6 +130,7 @@ def _obsolete_header_fields(header: StateItem, updates: dict[str, StateValue]) -
         if field.startswith((INVOICE_VAT_BASE, RESERVED_VAT_BASE))
     )
     return stale_vat_fields | {
+        "finalAt",
         "currentAttemptId",
         "errorCode",
         "authorizedKey",

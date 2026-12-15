@@ -20,6 +20,7 @@ from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms, monitor_staging
 from infra.stage2_functions import (
+    ADMISSION_SWEEPER,
     BATCH_IMPORTER,
     create_codelabs_mapper,
     create_functions,
@@ -73,6 +74,7 @@ class Stage2Stack(Stack):
         )
         self._wire_publishers(functions, queues, target, alarm_topic)
         self._wire_reconciler(functions, target, alarm_topic)
+        self._wire_sweep(functions[ADMISSION_SWEEPER], target)
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
         wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
@@ -197,6 +199,30 @@ class Stage2Stack(Stack):
         )
 
         _wire_redrive(functions, queues)
+
+    def _wire_sweep(self, worker: lambda_.Function, target: Stage2Target) -> None:
+        rule = events.Rule(
+            self,
+            "AdmissionSweep",
+            enabled=target.active,
+            schedule=events.Schedule.rate(Duration.days(1)),
+        )
+        rule.add_target(
+            targets.LambdaFunction(worker, event=events.RuleTargetInput.from_object({}))
+        )
+        worker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["lambda:InvokeFunction"],
+                resources=[
+                    self.format_arn(
+                        service="lambda",
+                        resource="function",
+                        resource_name=f"invoicing-{target.name}-{ADMISSION_SWEEPER}",
+                        arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
 
     def _wire_reconciler(
         self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic

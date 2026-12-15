@@ -5,6 +5,7 @@ from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.correction_identity import CORRECTION_OWNER
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.authorization.archived_authorization import ArchivedAuthorization
 from invoicing.application.authorization.authorization_archive import AuthorizationArchive
 from invoicing.application.authorization.authorization_schedule import AuthorizationSchedule
@@ -209,7 +210,12 @@ class AuthorizationPoller:
         update = StatePatch(
             state.header.key,
             StateChanges(
-                assign={"fiscalStatus": status, **evidence.fields(), **rejection},
+                assign={
+                    "fiscalStatus": status,
+                    **evidence.fields(),
+                    **rejection,
+                    **terminal_fields(status, now),
+                },
                 remove=frozenset({NEXT_POLL, CORRECTION_OWNER}),
             ),
             (state.condition(),),

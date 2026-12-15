@@ -10,6 +10,7 @@ from constructs import Construct
 from infra.worker_spec import WorkerSpec
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 
+ADMISSION_SWEEPER = "admission-sweeper"
 BATCH_IMPORTER = "batch-importer"
 IMPORT_TIMEOUT = 300
 IMPORT_RESERVED = 2
@@ -22,6 +23,7 @@ CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
 WORKERS = (
+    WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
     WorkerSpec(BATCH_IMPORTER, "batch_import.handler", IMPORT_TIMEOUT, IMPORT_RESERVED),
     WorkerSpec("api", "api.handler", 28),
     WorkerSpec("signer", "signer.handler", 25),
@@ -117,6 +119,6 @@ def _function(
         reserved_concurrent_executions=spec.reserved,
         environment=dict(variables),
         recursive_loop=lambda_.RecursiveLoop.ALLOW
-        if spec.component in {"reconciler", BATCH_IMPORTER}
+        if spec.component in {"reconciler", BATCH_IMPORTER, ADMISSION_SWEEPER}
         else None,
     )

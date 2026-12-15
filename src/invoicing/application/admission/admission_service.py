@@ -76,7 +76,7 @@ class AdmissionService:
         validate_size: Callable[[InvoiceRequest], None] | None = None,
     ) -> None:
         self._store = state
-        self._journal = AdmissionJournal(objects)
+        self._journal = AdmissionJournal(objects, clock)
         self._manifests = ManifestAdmission(objects, clock, faults)
         self._state = AdmissionState(state, observer)
         self._resolution = AdmissionResolution(
