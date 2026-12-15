@@ -9,6 +9,7 @@ from invoicing.application.document_actions.action_admission import ActionAdmiss
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
+from invoicing.domain.batch_row import is_batch_row
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.due_cursor import DueCursor
@@ -44,8 +45,11 @@ class DueReconciler:
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
     ) -> tuple[int, DueCursor | None]:
         page = self._store.query_due(shard, epoch_ms(self._clock.now()), cursor)
-        applied = sum(self._reconcile(key, environment) for key in page.keys)
-        return applied, page.cursor
+        return self.reconcile_page(environment, page.keys), page.cursor
+
+    def reconcile_page(self, environment: FiscalEnvironment, keys: tuple[StateKey, ...]) -> int:
+        ordered = sorted(keys, key=_bulk_candidate)
+        return sum(self._reconcile(key, environment) for key in ordered)
 
     def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
         if (
@@ -68,3 +72,10 @@ class DueReconciler:
             return self._rejections.reconcile(key, environment)
         LOGGER.warning("unknown_due_record")
         return False
+
+
+def _bulk_candidate(key: StateKey) -> bool:
+    return key.sort_key.startswith(INTENT_PREFIX) and (
+        key.partition_key.startswith(BATCH_PREFIX)
+        or is_batch_row(key.partition_key.removeprefix("DOC#"))
+    )

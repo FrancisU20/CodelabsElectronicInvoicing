@@ -1,0 +1,148 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import timedelta
+
+from invoicing.application.due_index import DUE_SHARDS, epoch_ms
+from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.due_page import DuePage
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_condition import StateCondition
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_store import StateStore
+from invoicing.ports.write_conflict import WriteConflict
+
+PAGE_BUDGET = 4
+MINUTE_MS = 60_000
+CURSOR_FIELDS = frozenset({"position", "partition", "sort", "horizon"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationWindow:
+    store: StateStore
+    clock: Clock
+    environment: FiscalEnvironment
+    shard: int
+
+    def run(
+        self, visit: Callable[[tuple[StateKey, ...]], None], *, lookahead: timedelta = timedelta()
+    ) -> int:
+        if not 0 <= self.shard < DUE_SHARDS:
+            raise ValueError("Invalid shard")
+        mode = "WATCH" if lookahead else "WORK"
+        key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{self.shard:02d}")
+        now = self.clock.now()
+        instant = epoch_ms(now)
+        window = instant // MINUTE_MS
+        stored = self.store.get_strong(key)
+        start = _start(stored, window, instant)
+        if start is None:
+            return 0
+        version, cursor = start
+        horizon = _horizon(stored, epoch_ms(now + lookahead))
+        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        page = self.store.query_due(shard, horizon, cursor)
+        if (
+            not page.keys
+            and not page.cursor
+            and not cursor
+            and not (stored and "horizon" in stored.attributes)
+        ):
+            return 0
+        lease = _lease(window, instant, version, horizon)
+        expected = _owner(stored, version)
+        if not self._save(StatePatch(key, lease, (expected,))):
+            return 0
+        return self._consume(visit, key, (version + 1, horizon, PAGE_BUDGET), page)
+
+    def _consume(
+        self,
+        visit: Callable[[tuple[StateKey, ...]], None],
+        key: StateKey,
+        position: tuple[int, int, int],
+        page: DuePage,
+    ) -> int:
+        version, horizon, remaining = position
+        visit(page.keys)
+        cursor = page.cursor
+        changes = _checkpoint(cursor, version + 1, remaining == 1)
+        expected = StateCondition(equal={"version": version})
+        if not self._save(StatePatch(key, changes, (expected,))):
+            return 0
+        if not cursor or remaining == 1:
+            return 1
+        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        following = self.store.query_due(shard, horizon, cursor)
+        return 1 + self._consume(visit, key, (version + 1, horizon, remaining - 1), following)
+
+    def _save(self, patch: StatePatch) -> bool:
+        try:
+            self.store.transact((patch,))
+        except (PreconditionFailed, WriteConflict):
+            return False
+        return True
+
+
+def _start(
+    stored: StateItem | None, window: int, instant: int
+) -> tuple[int, DueCursor | None] | None:
+    if stored is None:
+        return 0, None
+    match stored.attributes:
+        case {"version": int(version), "window": int(previous), "leaseUntil": int(until)}:
+            if previous >= window or until > instant:
+                return None
+        case _:
+            raise ValueError("Invalid reconciliation ownership")
+    match stored.attributes:
+        case {
+            "position": int(due),
+            "partition": str(partition),
+            "sort": str(sort),
+            "horizon": int(),
+        }:
+            return version, DueCursor(due, StateKey(partition, sort))
+        case _:
+            if (CURSOR_FIELDS - {"horizon"}).intersection(stored.attributes):
+                raise ValueError("Incomplete reconciliation cursor")
+            return version, None
+
+
+def _horizon(stored: StateItem | None, fallback: int) -> int:
+    horizon = stored.attributes.get("horizon") if stored else None
+    return horizon if type(horizon) is int else fallback
+
+
+def _checkpoint(cursor: DueCursor | None, version: int, last: bool) -> StateChanges:
+    if cursor is None:
+        return StateChanges(assign={"version": version, "leaseUntil": 0}, remove=CURSOR_FIELDS)
+    return StateChanges(
+        assign={
+            "version": version,
+            "position": cursor.due_at,
+            "partition": cursor.key.partition_key,
+            "sort": cursor.key.sort_key,
+            **({"leaseUntil": 0} if last else {}),
+        }
+    )
+
+
+def _lease(window: int, instant: int, version: int, horizon: int) -> StateChanges:
+    return StateChanges(
+        assign={
+            "window": window,
+            "leaseUntil": instant + MINUTE_MS,
+            "version": version + 1,
+            "horizon": horizon,
+        }
+    )
+
+
+def _owner(stored: StateItem | None, version: int) -> StateCondition:
+    if stored is None:
+        return StateCondition(item_exists=False)
+    return StateCondition(equal={"version": version})

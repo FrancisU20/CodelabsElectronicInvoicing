@@ -1,4 +1,3 @@
-from dataclasses import replace
 from datetime import timedelta
 from functools import cache
 
@@ -21,6 +20,7 @@ from invoicing.application.dispatch.rejection_monitor import RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import DUE_SHARDS, DUE_TIME, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
+from invoicing.application.reconciliation_window import ReconciliationWindow
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
 from invoicing.composition.reconcile_cursor import ReconcileCursor
@@ -28,7 +28,6 @@ from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.services.control_unavailable import ControlUnavailable
 from invoicing.ports.services.email_control_mode import EmailControlMode
-from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_key import StateKey
 
 PENDING_ALERT = timedelta(minutes=5)
@@ -68,14 +67,16 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
         tuple(map(lambda shard: _enqueue_shard(runtime, shard), range(DUE_SHARDS)))
         return {}
     page = ReconcileCursor.from_event(event)
-    shard_key = f"DUE#{runtime.environment}#{page.shard:02d}"
+    window = ReconciliationWindow(runtime.store, runtime.clock, runtime.environment, page.shard)
     if page.monitor:
-        cursor = _watch_admissions(runtime, shard_key, page.cursor)
+        window.run(lambda keys: _watch_admissions(runtime, keys), lookahead=ADMISSION_TIMEOUT)
     else:
-        _, cursor = reconciler.reconcile_shard(runtime.environment, shard_key, page.cursor)
-    if cursor is not None and cursor != page.cursor:
-        _schedule(runtime, replace(page, cursor=cursor))
+        window.run(lambda keys: _work(reconciler, runtime, keys))
     return {}
+
+
+def _work(reconciler: DueReconciler, runtime: Runtime, keys: tuple[StateKey, ...]) -> None:
+    reconciler.reconcile_page(runtime.environment, keys)
 
 
 def _enqueue_shard(runtime: Runtime, shard: int) -> None:
@@ -107,12 +108,8 @@ def _sample_control(runtime: Runtime) -> None:
             )
 
 
-def _watch_admissions(runtime: Runtime, shard: str, cursor: DueCursor | None) -> DueCursor | None:
-    now = runtime.clock.now()
-    horizon = epoch_ms(now + ADMISSION_TIMEOUT)
-    page = runtime.store.query_due(shard, horizon, cursor)
-    tuple(map(lambda key: _watch_record(runtime, key), page.keys))
-    return page.cursor
+def _watch_admissions(runtime: Runtime, keys: tuple[StateKey, ...]) -> None:
+    tuple(map(lambda key: _watch_record(runtime, key), keys))
 
 
 def _watch_record(runtime: Runtime, key: StateKey) -> None:
