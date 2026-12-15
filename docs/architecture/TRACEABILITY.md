@@ -252,6 +252,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §17 P-15 | Corrección T4.28 | `test_load_requires_quiet_alarms` |
 | §17 P-15 | Repetición exclusiva | `test_load_requires_all_depths_on_every_queue`, `test_load_refuses_a_previous_batch_without_closure`, `test_load_requires_enabled_recovery_routes` |
 
 ### T4.12 · Infraestructura de lotes
