@@ -323,3 +323,12 @@
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
 | §7.1, §7.2, §8, §17 P-14 | Entrega demorada, recuperación única al vencer la publicación, espera sin recepción y despertar del sucesor tras liberar el turno | `test_bulk_wait_republishes_without_advancing_the_series` |
+
+### T4.19 · Turnos de lote
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.2, §17 P-14 | Un solo sucesor en espera periódica en el tramo contiguo, llegada directa e inversa y replay sobre DONE | `test_contiguous_bulk_waits_leave_only_the_first_successor_polling` |
+| §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
+| §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
+| §7.4, §17 P-05 | El avance del cursor restaurado reactiva una fila en espera una sola vez | `test_restored_cursor_rearms_a_waiting_bulk_row_once` |
