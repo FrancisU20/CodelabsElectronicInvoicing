@@ -15,6 +15,7 @@ from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_value import StateValue
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import DUE_PAGE_SIZE, MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -153,7 +154,7 @@ def test_reconciliation_page_serves_interactive_records_before_bulk_ones() -> No
     ]
 
 
-@pytest.mark.parametrize("broken", ["position", "version", "horizon"])
+@pytest.mark.parametrize("broken", ["position", "version", "horizon", "list", "dict"])
 def test_invalid_checkpoint_restarts_the_pass_without_operator_repair(
     broken: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -161,9 +162,20 @@ def test_invalid_checkpoint_restarts_the_pass_without_operator_repair(
     observer = RecordingTransitionObserver()
     window = replace(window, observer=observer)
     key = StateKey(f"RECONCILE#{ENVIRONMENT}", "WORK#00")
-    stored = StateItem(key, {"version": 3, "leaseUntil": 0, "window": 1, broken: "invalid"})
+    collections: dict[str, StateValue] = {"list": [], "dict": {}}
+    field = "version" if broken in collections else broken
+    stored = StateItem(
+        key, {"version": 3, "leaseUntil": 0, "window": 1, field: collections.get(broken, "invalid")}
+    )
     window.store.transact((StatePut(stored),))
     visited: list[StateKey] = []
+    if broken in collections:
+        with pytest.raises(ValueError, match="Non-scalar checkpoint version"):
+            window.run(visited.extend)
+        assert observer.metrics == ["ReconcileRecordFailure"]
+        assert window.store.get_strong(key) == stored
+        assert not visited
+        return
     assert window.run(visited.extend) == 1
     assert visited == [_pending(0, 0).key]
     assert observer.metrics == ["ReconcileRecordFailure"]
