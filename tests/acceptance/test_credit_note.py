@@ -190,7 +190,8 @@ def test_credit_note_validates_against_the_header_after_the_admission_anchor_exp
     original = _authorized_invoice(rig)
     header = rig.series.attributes(document_header_key(original))
     objects.expire(
-        f"admissions/{SCOPE.environment}/{SCOPE.issuer_id}/{header['admissionKey']}/anchor.json"
+        f"admissions/{SCOPE.environment}/{SCOPE.issuer_id}/{header['admissionKey']}/anchor.json",
+        at=max(objects.retention.values()),
     )
 
     mismatch = _post_note(rig, original, identificacionComprador="TEST-BUYER-02")

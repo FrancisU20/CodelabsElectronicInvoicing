@@ -3,6 +3,7 @@ from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.credit_release import release_credit
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
@@ -414,7 +415,10 @@ class SeriesTurns:
         )
         patch = update_document(
             document,
-            StateChanges(assign={"fiscalStatus": status, "errorCode": code}, remove=HOLD_FIELDS),
+            StateChanges(
+                assign={"fiscalStatus": status, "errorCode": code, **terminal_fields(status, now)},
+                remove=HOLD_FIELDS,
+            ),
         )
         credit_release = (
             release_credit(self._store.get_strong(patch.key), document.progress.target)

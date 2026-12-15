@@ -6,7 +6,7 @@ from aws_cdk import aws_s3 as s3
 from infra.certificate_access_target import CertificateAccessTarget
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
-from infra.stage2_functions import BATCH_IMPORTER
+from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
 from infra.state_access import QUERY, TRANSACTION_WRITES, worker_access
 from infra.storage_kind import StorageKind
 from invoicing.application.templates.template_scope import TemplateScope
@@ -145,6 +145,7 @@ def _evidence(
         "template-publisher": (template_prefix,) if template_prefix is not None else (),
     }.get(name, ())
     read_journal = {
+        ADMISSION_SWEEPER: ("admissions/*",),
         "api": ("admissions/*",),
         "admission-activator": ("admissions/*",),
         "reconciler": ("admissions/*", "suppressions/*"),
@@ -168,6 +169,20 @@ def _evidence(
         CREATE_TAGGED_OBJECT if name in {"ride-generator", "template-publisher"} else PUT_OBJECT,
         [*map(fiscal.arn_for_objects, write_fiscal), *map(journal.arn_for_objects, write_journal)],
     )
+    admissions = journal.arn_for_objects("admissions/*")
+    if name in {"api", "reconciler", ADMISSION_SWEEPER}:
+        _allow(function, ("s3:PutObjectRetention",), [admissions])
+    if name in {"reconciler", ADMISSION_SWEEPER}:
+        _allow(function, ("s3:GetObjectRetention",), [admissions])
+    if name == ADMISSION_SWEEPER:
+        _allow(function, ("s3:DeleteObjectVersion",), [admissions])
+        function.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["s3:ListBucketVersions"],
+                resources=[journal.bucket_arn],
+                conditions={"StringLike": {"s3:prefix": "admissions/*"}},
+            )
+        )
     if name == "admission-activator":
         _allow(function, ("s3:PutObjectVersionTagging",), [journal.arn_for_objects("admissions/*")])
     _list_for_missing_objects(function, fiscal, read_fiscal)

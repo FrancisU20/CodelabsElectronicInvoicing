@@ -29,7 +29,7 @@ class AdmissionReconciler:
         observer: TransitionObserver,
     ) -> None:
         self._state = AdmissionState(state, observer)
-        self._journal = AdmissionJournal(objects)
+        self._journal = AdmissionJournal(objects, clock)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock
         self._faults = faults
@@ -44,7 +44,7 @@ class AdmissionReconciler:
         if pending.due_at is None or pending.due_at > epoch_ms(self._clock.now()):
             return False
         try:
-            abandoned = AdmissionDecision(DecisionOutcome.ABANDONED)
+            abandoned = AdmissionDecision(DecisionOutcome.ABANDONED, decided_at=self._clock.now())
             observed = self._journal.record(pending.target, admission_key, abandoned)
             if observed.outcome == DecisionOutcome.COMMITTED:
                 return self._activator.activate_pending(pending, observed)

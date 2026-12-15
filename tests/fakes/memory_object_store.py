@@ -6,8 +6,10 @@ from threading import RLock
 from types import MappingProxyType
 
 from invoicing.application.admission.manifest_lines import manifest_lines
+from invoicing.application.admission.retention_window import INITIAL_RETENTION
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
+from invoicing.ports.objects.object_version import ObjectVersion
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.precondition_failed import PreconditionFailed
 from tests.fakes.scripted_write_conflicts import ScriptedWriteConflicts
@@ -18,6 +20,7 @@ class MemoryObjectStore:
         self._objects: dict[str, ObjectRef] = {}
         self._stored: dict[ObjectRef, StoredObject] = {}
         self.retention: dict[ObjectRef, datetime] = {}
+        self.created: dict[ObjectRef, datetime] = {}
         self._versions = count(start=1)
         self._lock = RLock()
         self._conflicts = ScriptedWriteConflicts()
@@ -40,7 +43,12 @@ class MemoryObjectStore:
             del self._objects[key]
 
     def put_if_absent(
-        self, key: str, content: bytes, *, tags: Mapping[str, str] | None = None
+        self,
+        key: str,
+        content: bytes,
+        *,
+        tags: Mapping[str, str] | None = None,
+        retain_until: datetime | None = None,
     ) -> ObjectRef:
         with self._lock:
             self._conflicts.raise_if_armed()
@@ -48,6 +56,9 @@ class MemoryObjectStore:
                 raise PreconditionFailed("Object already exists")
             reference = ObjectRef(key, str(next(self._versions)))
             self._objects[key] = reference
+            if retain_until:
+                self.retention[reference] = retain_until
+                self.created[reference] = retain_until - INITIAL_RETENTION
             self._stored[reference] = StoredObject(
                 reference, content, MappingProxyType(dict(tags or {}))
             )
@@ -105,8 +116,34 @@ class MemoryObjectStore:
             self.retention[copied] = retain_until
             return copied
 
+    def versions(self, prefix: str, after: str = "") -> Iterator[ObjectVersion]:
+        with self._lock:
+            return iter(
+                sorted(
+                    (
+                        ObjectVersion(ref, stamp)
+                        for ref, stamp in self.created.items()
+                        if ref.key.startswith(prefix) and ref.key > after and ref in self._stored
+                    ),
+                    key=lambda entry: entry.reference.key,
+                )
+            )
+
+    def protected_until(self, reference: ObjectRef) -> datetime | None:
+        return self.retention.get(reference)
+
+    def delete_version(self, reference: ObjectRef) -> None:
+        with self._lock:
+            if self._objects.get(reference.key) == reference:
+                del self._objects[reference.key]
+            self._stored.pop(reference, None)
+            self.retention.pop(reference, None)
+            self.created.pop(reference, None)
+
     def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
         with self._lock:
+            if reference in self._stored and reference.key.startswith("admissions/"):
+                self.retention.setdefault(reference, until)
             if reference not in self.retention:
                 raise PreconditionFailed("Missing object retention")
             self.retention[reference] = max(self.retention[reference], until)

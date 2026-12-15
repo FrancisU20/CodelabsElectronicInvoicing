@@ -54,7 +54,7 @@ class ActionAdmission:
         self, store: StateStore, objects: ObjectStore, clock: Clock, faults: FaultInjector
     ) -> None:
         self._store = store
-        self._journal = AdmissionJournal(objects)
+        self._journal = AdmissionJournal(objects, clock)
         self._clock = clock
         self._faults = faults
 

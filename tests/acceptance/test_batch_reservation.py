@@ -97,7 +97,9 @@ def test_batch_reservation_supersedes_losing_anchor(monkeypatch: pytest.MonkeyPa
     assert anchor is not None and anchor.document_id != loser
     winner = anchor.document_id
     assert isinstance(rejected, tuple)
-    assert rejected[1] == AdmissionDecision(DecisionOutcome.SUPERSEDED, winner)
+    assert rejected[1] == AdmissionDecision(
+        DecisionOutcome.SUPERSEDED, winner, decided_at=rig.clock.now()
+    )
     assert rig.journal.decision(SCOPE.target, contender.admission_key) == rejected[1]
     assert rig.store.get_strong(batch_header_key(loser)) is None
     assert rig.store.get_strong(admission_state_key(contender.admission_key)) is None

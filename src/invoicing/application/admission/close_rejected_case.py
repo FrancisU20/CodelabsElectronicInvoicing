@@ -1,10 +1,12 @@
 import re
+from datetime import datetime
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.prepare_correction import CORRECTABLE_STATES
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.batch_counters import CLOSED, move_row
 from invoicing.application.document_effects import ABSENT
 from invoicing.domain.dispatch.correction_class import CorrectionClass
@@ -51,6 +53,7 @@ class CloseRejectedCase:
         status = header.attributes.get("fiscalStatus")
         if type(revision) is not int or not isinstance(status, str):
             return False
+        now = self._clock.now()
         audit = StatePut(
             StateItem(
                 StateKey(key.partition_key, f"CLOSE#rev-{revision}"),
@@ -58,12 +61,12 @@ class CloseRejectedCase:
                     "cause": cause,
                     "evidenceRef": evidence,
                     OPERATOR_REFERENCE: operator,
-                    "closedAt": self._clock.now().isoformat(),
+                    "closedAt": now.isoformat(),
                 },
             ),
             (ABSENT,),
         )
-        close = _close_case(key, target, revision, status)
+        close = _close_case(header, target, revision, now)
         try:
             self._store.transact(
                 (
@@ -89,10 +92,14 @@ def _eligible(header: StateItem, target: AdmissionTarget) -> bool:
     )
 
 
-def _close_case(key: StateKey, target: AdmissionTarget, revision: int, status: str) -> StatePatch:
+def _close_case(
+    header: StateItem, target: AdmissionTarget, revision: int, now: datetime
+) -> StatePatch:
+    key = header.key
+    status = str(header.attributes["fiscalStatus"])
     return StatePatch(
         key,
-        StateChanges(assign={CLOSED_WITHOUT_CORRECTION: True}),
+        StateChanges(assign={CLOSED_WITHOUT_CORRECTION: True, **terminal_fields(CLOSED, now)}),
         (
             StateCondition(
                 equal={

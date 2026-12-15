@@ -13,7 +13,9 @@ FISCAL_EXPIRY_DAYS = FISCAL_RETENTION_YEARS * 365 + 2
 FISCAL_EXPIRING_PREFIXES = ("signed/", "attempts/", "authorized/", "delivered/", "deliveries/")
 
 
-def create_bucket(scope: Construct, name: str, key: kms.IKey, purpose: StorageKind) -> s3.Bucket:
+def create_bucket(
+    scope: Construct, name: str, key: kms.IKey, purpose: StorageKind, *, replica: bool = False
+) -> s3.Bucket:
     locked = purpose in {StorageKind.JOURNAL, StorageKind.FISCAL}
     bucket = s3.Bucket(
         scope,
@@ -27,11 +29,12 @@ def create_bucket(scope: Construct, name: str, key: kms.IKey, purpose: StorageKi
         object_ownership=s3.ObjectOwnership.BUCKET_OWNER_ENFORCED,
         block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
         enforce_ssl=True,
-        lifecycle_rules=_lifecycle(purpose),
+        lifecycle_rules=_lifecycle(purpose, replica),
         removal_policy=RemovalPolicy.RETAIN,
     )
     if purpose is StorageKind.JOURNAL:
         _protect_retention(bucket, "manifests/*")
+        _protect_retention(bucket, "admissions/*")
     if purpose is StorageKind.FISCAL:
         resource = cast(s3.CfnBucket, bucket.node.default_child)
         resource.object_lock_configuration = s3.CfnBucket.ObjectLockConfigurationProperty(
@@ -46,12 +49,21 @@ def create_bucket(scope: Construct, name: str, key: kms.IKey, purpose: StorageKi
     return bucket
 
 
-def _lifecycle(purpose: StorageKind) -> list[s3.LifecycleRule]:
+def _lifecycle(purpose: StorageKind, replica: bool) -> list[s3.LifecycleRule]:
     match purpose:
         case StorageKind.STAGING:
             return [_expire("staging/", 7), _expire("raw-sensitive/", 1)]
         case StorageKind.JOURNAL:
-            return [_expire("email-events/", 90), _expire("manifests/", 1)]
+            rules = [_expire("email-events/", 90), _expire("manifests/", 1)]
+            if replica:
+                rules.append(
+                    s3.LifecycleRule(
+                        prefix="admissions/",
+                        expiration=Duration.days(120),
+                        noncurrent_version_expiration=Duration.days(120),
+                    )
+                )
+            return rules
         case StorageKind.FISCAL:
             return [_expire(prefix, FISCAL_EXPIRY_DAYS) for prefix in FISCAL_EXPIRING_PREFIXES]
         case _:

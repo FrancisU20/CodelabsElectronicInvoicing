@@ -1,9 +1,10 @@
 from datetime import datetime
 
-from invoicing.application.admission.admission_journal import AdmissionJournal
+from invoicing.application.admission.admission_journal import AdmissionJournal, admission_prefix
 from invoicing.application.admission.admission_records import BATCH_PREFIX
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.manifest_admission import extend_closed_manifest
+from invoicing.application.admission.retention_window import FINAL_RETENTION
 from invoicing.application.batch_counters import counts, counts_are_final
 from invoicing.application.batch_schedule import CHECK_INTERVAL, RENEW_AT, RENEW_INTERVAL
 from invoicing.application.due_index import (
@@ -78,7 +79,19 @@ class BatchLifecycle:
             extend_closed_manifest(self._objects, payload, now)
             updates[RENEW_AT] = epoch_ms(now + RENEW_INTERVAL)
         if closing:
+            prefix = admission_prefix(
+                AdmissionTarget(str(fields["issuerId"]), environment), str(fields["admissionKey"])
+            )
+            tuple(
+                map(lambda name: self._extend(f"{prefix}/{name}.json", now), ("anchor", "decision"))
+            )
             return StateChanges(
                 assign={CLOSED_AT: now.isoformat()}, remove=DUE_ATTRIBUTES | {RENEW_AT}
             )
         return StateChanges(assign=updates)
+
+    def _extend(self, key: str, now: datetime) -> None:
+        stored = self._objects.get(key)
+        if stored is None:
+            raise ValueError("Missing batch admission")
+        self._objects.extend_retention(stored.reference, now + FINAL_RETENTION)

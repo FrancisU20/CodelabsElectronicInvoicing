@@ -764,6 +764,8 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 
 ### 13.1 Escrituras S3 por flujo (origen)
 
+**Delta D4, 15-12-2026.** [R2](../reviews/stage-5-plan.md) no añade PUT de objetos al admitir. Se incluyen 97 días de retención en origen y dos comprobaciones de extensión por lote al cierre, con hasta dos PUT de retención si hace falta ampliar. Para 10.000 admisiones diarias, 1.800 LIST a USD 0,005 por mil son USD 0,009 diarios. Por cada 10.000 pares candidatos, tres GET (decisión y dos retenciones) a USD 0,0004 por mil añaden USD 0,012. El subtotal modelado de esas solicitudes es USD 0,021 diarios, antes de etiquetas, versiones adicionales, renovaciones, lecturas fuertes, ejecuciones, almacenamiento y réplica. DeleteObjectVersion no añade cargo de solicitud. Supuestos de [S3 Standard en us-east-1](https://aws.amazon.com/s3/pricing/), sin medición de facturación.
+
 | Flujo | Antes de SOAP | Después de SOAP | Entrega (2 avisos) | Total |
 |---|---|---|---|---|
 | **Individual** (1 admisión, 1 revisión, 1 intento, autorización, PDF) | anchor, decisión, `claim`, `signed`, `attempt.request` = 5 | `attempt.result`, `authorized`, `delivered` = 3 | `request` + 2 × (`attempt` + `result`) + 2 eventos = 7 | **15** |

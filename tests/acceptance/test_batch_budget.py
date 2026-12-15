@@ -156,7 +156,12 @@ def test_batch_origin_writes_match_catalog_budget(
     assert objects.copy_manifest.call_count == int(manifest)
     assert objects.set_tags.call_count == 1
     assert objects.set_tags.call_args.args[0].key.endswith("/anchor.json")
-    assert objects.extend_retention.call_count == 2 * int(manifest)
+    protected = [call.args[0].key for call in objects.extend_retention.call_args_list]
+    assert sum(key.startswith("manifests/") for key in protected) == 2 * int(manifest)
+    assert sorted(key.split("/")[-1] for key in protected if key.startswith("admissions/")) == [
+        "anchor.json",
+        "decision.json",
+    ]
     assert len(keys) + objects.copy_manifest.call_count == per_row * len(ROWS) + 2 + 2 * int(
         manifest
     )

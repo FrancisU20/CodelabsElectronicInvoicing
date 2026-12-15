@@ -1,5 +1,5 @@
 from infra.deployment_names import DEV_FOUNDATION
-from infra.stage2_functions import BATCH_IMPORTER
+from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
@@ -44,6 +44,7 @@ DISPATCH_ACCESS = {
 }
 
 WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
+    ADMISSION_SWEEPER: {GET: (DOCUMENT, BATCH, ADMISSION), UPDATE: (ADMISSION,)},
     BATCH_IMPORTER: {
         GET: (BATCH, DOCUMENT, ISSUER, SERIES, FEED),
         PUT: (BATCH, DOCUMENT, BUSINESS, SERIES, FEED),

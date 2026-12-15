@@ -12,6 +12,7 @@ from invoicing.application.admission.manifest_lines import manifest_lines
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_unavailable import ObjectUnavailable
+from invoicing.ports.objects.object_version import ObjectVersion
 from invoicing.ports.objects.stored_object import StoredObject
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.write_conflict import WriteConflict
@@ -23,6 +24,8 @@ if TYPE_CHECKING:
     from mypy_boto3_s3.type_defs import (
         GetObjectRequestTypeDef,
         ListObjectsV2RequestTypeDef,
+        ListObjectVersionsOutputTypeDef,
+        ListObjectVersionsRequestTypeDef,
         PutObjectRequestTypeDef,
     )
 
@@ -33,7 +36,12 @@ class S3ObjectStore:
         self._buckets = buckets
 
     def put_if_absent(
-        self, key: str, content: bytes, *, tags: "Mapping[str, str] | None" = None
+        self,
+        key: str,
+        content: bytes,
+        *,
+        tags: "Mapping[str, str] | None" = None,
+        retain_until: datetime | None = None,
     ) -> ObjectRef:
         request: PutObjectRequestTypeDef = {
             "Bucket": self._buckets.select(key),
@@ -42,6 +50,9 @@ class S3ObjectStore:
             "IfNoneMatch": "*",
             "ChecksumAlgorithm": "SHA256",
         }
+        if retain_until is not None:
+            request["ObjectLockMode"] = "GOVERNANCE"
+            request["ObjectLockRetainUntilDate"] = retain_until
         if tags:
             request["Tagging"] = urlencode(tags)
         try:
@@ -101,18 +112,62 @@ class S3ObjectStore:
         except (ClientError, BotoCoreError):
             raise ObjectUnavailable() from None
 
-    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
-        bucket = self._buckets.select(reference.key)
+    def versions(self, prefix: str, after: str = "") -> Iterator[ObjectVersion]:
+        request: ListObjectVersionsRequestTypeDef = {
+            "Bucket": self._buckets.select(prefix),
+            "Prefix": prefix,
+        }
+        if after:
+            request["KeyMarker"] = after
+        exhausted = False
+
+        def read_page() -> ListObjectVersionsOutputTypeDef | None:
+            nonlocal exhausted
+            if exhausted:
+                return None
+            listing = self._client.list_object_versions(**request)
+            exhausted = not listing["IsTruncated"]
+            if not exhausted:
+                request["KeyMarker"] = listing["NextKeyMarker"]
+                request["VersionIdMarker"] = listing["NextVersionIdMarker"]
+            return listing
+
+        pages = iter(read_page, None)
+        return (
+            ObjectVersion(ObjectRef(entry["Key"], entry["VersionId"]), entry["LastModified"])
+            for page in pages
+            for entry in page.get("Versions", [])
+        )
+
+    def protected_until(self, reference: ObjectRef) -> datetime | None:
         try:
-            current = self._client.get_object_retention(
-                Bucket=bucket,
+            retention = self._client.get_object_retention(
+                Bucket=self._buckets.select(reference.key),
                 Key=reference.key,
                 VersionId=reference.version_id,
             ).get("Retention", {})
-            protected = current.get("RetainUntilDate")
-            if current.get("Mode") != "GOVERNANCE" or protected is None:
+        except ClientError as error:
+            if error.response["Error"].get("Code") == "NoSuchObjectLockConfiguration":
+                return None
+            raise
+        if retention and retention.get("Mode") != "GOVERNANCE":
+            raise ObjectUnavailable()
+        return retention.get("RetainUntilDate")
+
+    def delete_version(self, reference: ObjectRef) -> None:
+        self._client.delete_object(
+            Bucket=self._buckets.select(reference.key),
+            Key=reference.key,
+            VersionId=reference.version_id,
+        )
+
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+        bucket = self._buckets.select(reference.key)
+        try:
+            protected = self.protected_until(reference)
+            if protected is None and not reference.key.startswith("admissions/"):
                 raise ObjectUnavailable()
-            if protected >= until:
+            if protected is not None and protected >= until:
                 return
             self._client.put_object_retention(
                 Bucket=bucket,

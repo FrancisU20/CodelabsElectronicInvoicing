@@ -1,5 +1,6 @@
 import json
-from datetime import datetime
+from dataclasses import replace
+from datetime import UTC, datetime
 
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_decision import AdmissionDecision
@@ -14,22 +15,28 @@ from invoicing.application.admission.batch_content import row_payload
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.retention_window import INITIAL_RETENTION
 from invoicing.application.document_actions.action_request import ActionRequest
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.clock import Clock
 from invoicing.ports.state.state_item import StateItem
 
 ANCHOR_TAG = "confirmed"
 
 
 class AdmissionJournal:
-    def __init__(self, objects: ObjectStore) -> None:
+    def __init__(self, objects: ObjectStore, clock: Clock | None = None) -> None:
+        self._clock = clock
         self._objects = objects
 
+    def _now(self) -> datetime:
+        return self._clock.now() if self._clock else datetime.now(UTC)
+
     def anchor(self, target: AdmissionTarget, key: str) -> AdmissionAnchor | None:
-        stored = self._objects.get(f"{_prefix(target, key)}/anchor.json")
+        stored = self._objects.get(f"{admission_prefix(target, key)}/anchor.json")
         if stored is None:
             return None
         match _record(stored.content):
@@ -64,7 +71,7 @@ class AdmissionJournal:
                 raise AdmissionError(UNAVAILABLE)
             if header.attributes.get("revision") == INITIAL_REVISION:
                 return self._batch_payload(target, document_id, header)
-        stored = self._objects.get(f"{_prefix(target, key)}/anchor.json")
+        stored = self._objects.get(f"{admission_prefix(target, key)}/anchor.json")
         if stored is None:
             raise AdmissionError(UNAVAILABLE)
         match _record(stored.content):
@@ -114,10 +121,13 @@ class AdmissionJournal:
             "clientId": request.scope.client_id,
             "activationGeneration": generation,
         }
-        key = f"{_prefix(request.scope.target, request.admission_key)}/anchor.json"
+        key = f"{admission_prefix(request.scope.target, request.admission_key)}/anchor.json"
         try:
             self._objects.put_if_absent(
-                key, canonical_json_bytes(record), tags={ANCHOR_TAG: "false"}
+                key,
+                canonical_json_bytes(record),
+                tags={ANCHOR_TAG: "false"},
+                retain_until=self._now() + INITIAL_RETENTION,
             )
         except PreconditionFailed:
             existing = self.anchor(request.scope.target, request.admission_key)
@@ -133,7 +143,7 @@ class AdmissionJournal:
         )
 
     def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
-        stored = self._objects.get(f"{_prefix(target, key)}/decision.json")
+        stored = self._objects.get(f"{admission_prefix(target, key)}/decision.json")
         if stored is None:
             return None
         match _record(stored.content):
@@ -146,6 +156,16 @@ class AdmissionJournal:
                 return AdmissionDecision(
                     DecisionOutcome.COMMITTED, identifier, digest, _instant(at)
                 )
+            case {
+                "outcome": DecisionOutcome.SUPERSEDED,
+                "winnerId": str(identifier),
+                "at": str(at),
+            }:
+                return AdmissionDecision(
+                    DecisionOutcome.SUPERSEDED, identifier, decided_at=_instant(at)
+                )
+            case {"outcome": DecisionOutcome.ABANDONED, "at": str(at)}:
+                return AdmissionDecision(DecisionOutcome.ABANDONED, decided_at=_instant(at))
             case {"outcome": DecisionOutcome.SUPERSEDED, "winnerId": str(identifier)}:
                 return AdmissionDecision(DecisionOutcome.SUPERSEDED, identifier)
             case {"outcome": DecisionOutcome.ABANDONED}:
@@ -156,9 +176,15 @@ class AdmissionJournal:
     def record(
         self, target: AdmissionTarget, admission_key: str, decision: AdmissionDecision
     ) -> AdmissionDecision:
-        key = f"{_prefix(target, admission_key)}/decision.json"
+        key = f"{admission_prefix(target, admission_key)}/decision.json"
+        if decision.outcome != DecisionOutcome.COMMITTED and not decision.decided_at:
+            decision = replace(decision, decided_at=self._now())
         try:
-            self._objects.put_if_absent(key, canonical_json_bytes(_decision_record(decision)))
+            self._objects.put_if_absent(
+                key,
+                canonical_json_bytes(_decision_record(decision)),
+                retain_until=self._now() + INITIAL_RETENTION,
+            )
         except PreconditionFailed:
             existing = self.decision(target, admission_key)
             if existing is None:
@@ -167,12 +193,12 @@ class AdmissionJournal:
         return decision
 
     def mark_confirmed(self, target: AdmissionTarget, admission_key: str) -> None:
-        stored = self._objects.get(f"{_prefix(target, admission_key)}/anchor.json")
+        stored = self._objects.get(f"{admission_prefix(target, admission_key)}/anchor.json")
         if stored is not None and stored.tags.get(ANCHOR_TAG) != "true":
             self._objects.set_tags(stored.reference, {**stored.tags, ANCHOR_TAG: "true"})
 
 
-def _prefix(target: AdmissionTarget, admission_key: str) -> str:
+def admission_prefix(target: AdmissionTarget, admission_key: str) -> str:
     return f"admissions/{target.environment}/{target.issuer_id}/{admission_key}"
 
 
@@ -195,8 +221,14 @@ def _instant(value: str) -> datetime:
 
 
 def _decision_record(decision: AdmissionDecision) -> JsonValue:
+    if not decision.decided_at:
+        raise ValueError("Missing decision timestamp")
     if decision.outcome == DecisionOutcome.SUPERSEDED:
-        return {"outcome": decision.outcome, "winnerId": decision.document_id}
+        return {
+            "outcome": decision.outcome,
+            "winnerId": decision.document_id,
+            "at": decision.decided_at.isoformat(),
+        }
     if decision.outcome == DecisionOutcome.COMMITTED and decision.decided_at is not None:
         return {
             "outcome": decision.outcome,
@@ -205,5 +237,5 @@ def _decision_record(decision: AdmissionDecision) -> JsonValue:
             "at": decision.decided_at.isoformat(),
         }
     if decision.outcome == DecisionOutcome.ABANDONED:
-        return {"outcome": decision.outcome}
+        return {"outcome": decision.outcome, "at": decision.decided_at.isoformat()}
     raise ValueError("Unsupported admission decision")

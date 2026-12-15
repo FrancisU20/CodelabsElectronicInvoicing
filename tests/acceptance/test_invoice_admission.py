@@ -173,7 +173,11 @@ def test_post_supersedes_interleaved_anchor_and_replays_winner(
     assert replay.headers["Idempotent-Replay"] == "true"
     decision = objects.get(f"{_journal_root('request-alpha')}/decision.json")
     assert decision is not None
-    assert json.loads(decision.content) == {"outcome": "SUPERSEDED", "winnerId": winner}
+    assert json.loads(decision.content) == {
+        "outcome": "SUPERSEDED",
+        "winnerId": winner,
+        "at": datetime(2026, 12, 10, tzinfo=UTC).isoformat(),
+    }
     assert first.get(SCOPE, loser).status_code == 404
     assert _intents(state, winner) == 1 and _intents(state, loser) == 0
 
