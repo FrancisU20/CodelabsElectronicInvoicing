@@ -169,3 +169,10 @@
 | §2, §4.1, §6.2 | 03 · Domicilio obligatorio, solo 05/06, rechazo de RUC y campos de comprador sin anclaje (#81), causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
 | §2, §7.2, §7.3 P-05 | XSD, firma, serie, corrección e identidad previa | `test_settlement_schema_signature_series_and_ride`, `test_settlement_correction_preserves_identity`, `test_debit_xml_bytes_remain_unchanged` |
 | §10.3, §10.5 | Entrega de XML y PDF o archivo físico | `test_settlement_uses_shared_delivery` |
+
+## Etapa 4 · Lotes
+
+| Sección | Comportamiento | Evidencia |
+|---|---|---|
+| §4.1, §6.2, Anexo 01 A1–A3 · T4.1 | Forma, posición, lote en línea y manifiesto, hash independiente del origen y límites | `test_batch_hash_is_ordered_and_independent_of_source`, `test_batch_rejects_invalid_envelope_or_rows`, `test_batch_requires_the_credit_note_reference_and_reason`, `test_batch_rejects_manifest_outside_row_limits`, `test_row_document_id_fixed_pair_matches_golden_vector` |
+| §1.1, §4.1, §9 · T4.1 | Puerta de familia y aislamiento | `test_batch_enforces_family_gate_before_reading_rows`, `test_batch_keeps_the_production_block_and_defers_supplier_policy`, `test_batch_scope_isolates_transport_business_key_and_hash` |
