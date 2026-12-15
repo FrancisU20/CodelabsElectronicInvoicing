@@ -10,7 +10,7 @@ Se permite cuando el secuencial supera en más de uno el cursor y el número inm
 
 ## Continuidad
 
-El primer sucesor conserva su espera periódica. Un tramo después de un número ausente conserva un vigilante. Los tramos de lotes o clientes distintos no delegan entre sí. La liberación ordinaria o por permiso y la resolución SKIP mantienen su despertar. Si el dueño de un número del lote entra en CONFLICT, la misma escritura despierta al sucesor en espera. Si este todavía no está indexado o sigue ACCEPTED se comprueba esa observación al confirmar. Así, ante una carrera, la espera y el conflicto no pueden confirmarse a partir de lecturas anteriores incompatibles. Al avanzar el cursor restaurado se rearma el titular en espera. El congelamiento sigue vigente.
+El primer sucesor conserva su espera periódica. Un tramo después de un número ausente conserva un vigilante. Los tramos de lotes o clientes distintos no delegan entre sí. La liberación ordinaria o por permiso y la resolución SKIP mantienen su despertar. Si el dueño de un número del lote entra en CONFLICT, la misma transacción despierta únicamente al sucesor con la marca interna opcional `delegatedTurn` y retira la marca. Su ausencia indica que no se delegó la espera y protege al vigilante periódico de un segundo despertar. La toma de turno también elimina la marca. Si este todavía no está indexado o sigue ACCEPTED se comprueba esa observación al confirmar. Así, ante una carrera, la espera y el conflicto no pueden confirmarse a partir de lecturas anteriores incompatibles. Al avanzar el cursor restaurado se rearma el titular en espera. El congelamiento sigue vigente.
 
 ## Consecuencias
 

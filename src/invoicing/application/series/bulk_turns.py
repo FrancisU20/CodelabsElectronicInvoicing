@@ -1,14 +1,16 @@
 from dataclasses import replace
 from datetime import datetime
 
-from invoicing.application.admission.admission_records import INITIAL_REVISION, document_header_key
+from invoicing.application.admission.admission_records import INITIAL_REVISION
 from invoicing.application.document_effects import ABSENT, enqueue_turn
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_identity import MAX_SEQUENTIAL, SeriesIdentity
 from invoicing.application.series.series_number import indexed_header
+from invoicing.application.series.series_updates import DELEGATED_TURN
 from invoicing.domain.batch_row import is_batch_row
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_patch import StatePatch
@@ -90,8 +92,9 @@ def guarded_hold(
             "frozen": False,
         }
     )
+    changes = replace(hold.changes, assign={**hold.changes.assign, DELEGATED_TURN: True})
     return (
-        replace(hold, any_condition=(condition,)),
+        replace(hold, changes=changes, any_condition=(condition,)),
         StateCheck(counter.key, (cursor,)),
         _ownership(document.series, document.sequential, identifier),
         *guards,
@@ -107,23 +110,38 @@ def wake_after_conflict(
     if not owner or owner.attributes.get("documentId") != document.progress.identifier:
         return ()
     number = document.sequential + 1
-    return wake_waiting_row(store, document.series, number, now)
-
-
-def wake_waiting_row(
-    store: StateStore, series: SeriesIdentity, number: int, now: datetime
-) -> tuple[StateOperation, ...]:
-    if number > MAX_SEQUENTIAL:
-        return ()
-    indexed = indexed_header(store, series, number)
+    indexed = indexed_header(store, document.series, number)
     if not indexed:
-        return (StateCheck(series.number(number), (ABSENT,)),)
+        return (StateCheck(document.series.number(number), (ABSENT,)),)
     successor, header = indexed
     if not is_batch_row(successor.identifier):
         return ()
     if header.attributes.get("fiscalStatus") == FiscalStatus.ACCEPTED:
         pending = StateCondition(equal={"fiscalStatus": FiscalStatus.ACCEPTED})
-        return (StateCheck(document_header_key(successor.identifier), (pending,)),)
-    if header.attributes.get("fiscalStatus") == FiscalStatus.ORDER_HOLD:
-        return (enqueue_turn(successor, now),)
-    return ()
+        return (StateCheck(header.key, (pending,)),)
+    if header.attributes.get(DELEGATED_TURN) is not True:
+        return ()
+    condition = StateCondition(
+        equal={
+            DELEGATED_TURN: True,
+            "revision": successor.revision,
+            "fiscalStatus": FiscalStatus.ORDER_HOLD,
+        }
+    )
+    clear = StateChanges(remove=frozenset({DELEGATED_TURN}))
+    return StatePatch(header.key, clear, (condition,)), enqueue_turn(successor, now)
+
+
+def wake_waiting_row(
+    store: StateStore, series: SeriesIdentity, number: int, now: datetime
+) -> tuple[StateOperation, ...]:
+    indexed = indexed_header(store, series, number)
+    if not indexed:
+        return ()
+    successor, header = indexed
+    if (
+        not is_batch_row(successor.identifier)
+        or header.attributes.get("fiscalStatus") != FiscalStatus.ORDER_HOLD
+    ):
+        return ()
+    return (enqueue_turn(successor, now),)

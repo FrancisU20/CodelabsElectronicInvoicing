@@ -150,3 +150,24 @@ def test_non_owner_of_a_bulk_number_does_not_delegate_its_wait() -> None:
     series.state.transact((owner,))
     assert series.start(second) == OutboxEffectOutcome.RETRY
     assert series.attributes(document_header_key(second))["fiscalStatus"] == FiscalStatus.ORDER_HOLD
+
+
+def test_conflict_does_not_duplicate_the_active_gap_watcher() -> None:
+    earlier = json.dumps({**json.loads(LAST), "fechaEmision": "09/12/2026"})
+    signed, _, batch = _mixed(earlier, _successor(1))
+    series = signed.series
+    bulk = _publisher(series)
+    receiver = reception_sequence(signed)
+    first, second = (row_document_id(batch.message.resource_id, index) for index in (2, 3))
+    assert series.start(second) == OutboxEffectOutcome.RETRY
+    (watcher,) = series.intents(second)
+    assert series.start(first) == OutboxEffectOutcome.APPLIED
+    assert series.attributes(document_header_key(first))["fiscalStatus"] == FiscalStatus.CONFLICT
+    assert series.intents(second) == (watcher,)
+    series.clock.advance(ORDER_HOLD_MAX)
+    assert series.process(watcher) == OutboxEffectOutcome.RETRY
+    series.clock.advance(ORDER_HOLD_MAX)
+    assert series.process(watcher) == OutboxEffectOutcome.RETRY
+    assert series.attributes(SERIES.counter)["gapDocumentId"] == second
+    assert bulk.delays().count(int(ORDER_HOLD_MAX.total_seconds())) == 3
+    receiver.receive.assert_not_called()
