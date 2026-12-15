@@ -4,6 +4,7 @@ from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.admission.correction_reservation import new_grant
 from invoicing.application.admission.prepare_correction import CORRECTABLE_STATES
 from invoicing.application.document_effects import ABSENT
+from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.restore.erp_entry import ErpEntry
 from invoicing.application.restore.erp_series import ErpSeries
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
@@ -11,6 +12,7 @@ from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.series_evidence import SeriesEvidence
 from invoicing.application.restore.verified_dispatch import VerifiedDispatch
+from invoicing.application.series.bulk_turns import wake_waiting_row
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.release_series_turn import IN_FLIGHT_FIELDS
@@ -62,8 +64,35 @@ class RestoreSeries:
         tuple(map(self._repair, ledger.entries, history))
         update.assign[RECONCILED_RUN] = run.run_id.hex
         condition = _condition(counter)
-        self._store.transact((StatePatch(counter.key, update, (condition,)),))
+        following = ledger.cut.sequential + 1
+        wake = (
+            wake_waiting_row(self._store, series, following, run.point)
+            if following > counter.next_number
+            else ()
+        )
+        self._store.transact((StatePatch(counter.key, update, (condition,)), *wake))
         return 1
+
+    def recover_predecessor(self, entry: ErpEntry, prior: DocumentProgress) -> None:
+        if (
+            prior != replace(entry.progress, revision=prior.revision)
+            or not 1 <= prior.revision <= entry.sent_revision
+        ):
+            raise ValueError("Incorrect reference predecessor")
+        header = prior.current_header(self._store)
+        document = SeriesDocument.read(header, prior) if header else None
+        if (
+            not header
+            or not document
+            or header.attributes.get("accessKey", entry.access_key) != entry.access_key
+        ):
+            raise ValueError("Missing prior fiscal identity")
+        if indexed_document(self._store, document.series, document.sequential) != prior:
+            raise ValueError("Missing prior series index")
+        verified = self._evidence.verify(document, entry, header)[prior.revision - 1]
+        fields: dict[str, StateValue] = {"accessKey": entry.access_key, **verified.fields}
+        patch = update_document(document, StateChanges(assign=fields))
+        self._store.transact((patch,))
 
     def _history(self, ledger: ErpSeries, entry: ErpEntry) -> tuple[VerifiedDispatch, ...]:
         header = entry.progress.current_header(self._store)

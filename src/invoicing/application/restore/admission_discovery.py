@@ -51,6 +51,13 @@ class AdmissionDiscovery:
             raise ValueError("Unexpected recovery run")
         return restore.execute(RestoreStep.OWNERS, lambda: self._apply(verify, verify_only=True))
 
+    def restore_references(self, restore: RestoreOrchestrator, operation: ApplyAdmission) -> int:
+        if restore.run != self._run:
+            raise ValueError("Unexpected recovery run")
+        return restore.execute(
+            RestoreStep.REFERENCES, lambda: self._apply(operation, verify_only=True)
+        )
+
     def _issuers(self) -> tuple[str, ...]:
         return tuple(
             prefix.removeprefix(self._root).removesuffix("/")

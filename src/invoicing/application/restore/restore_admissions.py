@@ -1,3 +1,5 @@
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from typing import cast
 
@@ -16,6 +18,10 @@ from invoicing.application.admission.batch_content import batch_entries
 from invoicing.application.admission.batch_request import BATCH_OPERATION, BatchRequest
 from invoicing.application.admission.batch_rows import BatchRows
 from invoicing.application.admission.business_reservation import BusinessReservation
+from invoicing.application.admission.correction_identity import (
+    CORRECTION_OPERATION,
+    CorrectionIdentity,
+)
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import (
     MODIFIED_DATE,
@@ -25,7 +31,11 @@ from invoicing.application.admission.invoice_request import (
 )
 from invoicing.application.admission.manifest_admission import manifest_destination
 from invoicing.application.admission.modified_document_reference import note_reservation
+from invoicing.application.admission.prepare_correction import correction_digest
+from invoicing.application.document_actions.action_kind import ActionKind
+from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.restore.plan_line import PlanLine
+from invoicing.application.restore.restore_action import confirmed_action, restore_action
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.domain.document_family import DocumentFamily
@@ -58,6 +68,8 @@ class RestoreAdmissions:
 
     def _reconcile(self, target: AdmissionTarget, line: PlanLine, *, verify_only: bool) -> None:
         anchor = self._evidence(target, line)
+        if anchor.operation == CORRECTION_OPERATION or anchor.operation in ActionKind:
+            return
         external = anchor.business_reference
         if not external or anchor.operation not in (*OPERATIONS.values(), BATCH_OPERATION):
             raise ValueError("Unsupported admission operation or missing business key")
@@ -145,16 +157,7 @@ class RestoreAdmissions:
         return True
 
     def _recreate(self, target: AdmissionTarget, line: PlanLine, anchor: AdmissionAnchor) -> None:
-        if not anchor.client_id:
-            raise ValueError("Missing admission client")
-        issuer = read_invoice_issuer(load_issuer_profile(self._store, target))
-        scope = AdmissionScope(
-            target.issuer_id,
-            anchor.client_id,
-            target.environment,
-            anchor.activation_generation,
-            issuer.ruc,
-        )
+        scope = self._scope(target, anchor)
         payload = self._journal.payload(target, line.admission_key, line.document_id)
         request = (
             self._batch(scope, line, payload)
@@ -173,6 +176,81 @@ class RestoreAdmissions:
             else None
         )
         self._state.reserve(request, anchor, line.at, credit_limit=limit)
+
+    def _scope(self, target: AdmissionTarget, anchor: AdmissionAnchor) -> AdmissionScope:
+        if not anchor.client_id:
+            raise ValueError("Missing admission client")
+        issuer = read_invoice_issuer(load_issuer_profile(self._store, target))
+        return AdmissionScope(
+            target.issuer_id,
+            anchor.client_id,
+            target.environment,
+            anchor.activation_generation,
+            issuer.ruc,
+        )
+
+    def restore_reference(
+        self,
+        target: AdmissionTarget,
+        line: PlanLine,
+        *,
+        prior: Callable[[DocumentProgress], None] | None = None,
+    ) -> None:
+        anchor = self._evidence(target, line)
+        if anchor.operation == BATCH_OPERATION:
+            self.verify_owner(target, line)
+            return
+        if anchor.operation in OPERATIONS.values():
+            return
+        scope = self._scope(target, anchor)
+        payload = self._journal.payload(target, line.admission_key, line.document_id)
+        if prior and not self._store.get_strong(admission_state_key(line.admission_key)):
+            revision = (
+                anchor.base_revision
+                if anchor.operation == CORRECTION_OPERATION
+                else payload.get("revision")
+            )
+            if type(revision) is not int or revision < 1:
+                raise ValueError("Missing prior revision")
+            prior(DocumentProgress(target, line.document_id, revision))
+        if anchor.operation == CORRECTION_OPERATION:
+            self._correction(scope, line, anchor, payload)
+            return
+        request = confirmed_action(scope, line, anchor, payload)
+        restore_action(self._store, request, line, payload)
+
+    def _correction(
+        self,
+        scope: AdmissionScope,
+        line: PlanLine,
+        anchor: AdmissionAnchor,
+        payload: dict[str, JsonValue],
+    ) -> None:
+        if not anchor.business_reference or not anchor.base_revision or anchor.base_revision < 1:
+            raise ValueError("Missing correction identity")
+        identity = CorrectionIdentity(
+            line.document_id, anchor.business_reference, anchor.base_revision
+        )
+        document = _individual(scope, line, payload)
+        digest = correction_digest(document, identity)
+        if digest != line.digest:
+            raise ValueError("Incompatible correction payload")
+        reservation = self._state.reservation_for(identity.reservation_key)
+        if reservation is None:
+            request = replace(document, correction=identity, digest=digest)
+            self._state.reserve(request, anchor, line.at)
+            reservation = self._state.reservation_for(identity.reservation_key)
+        if not reservation or (
+            reservation.owner != line.admission_key
+            or reservation.document_id != line.document_id
+            or reservation.digest != digest
+            or reservation.correction != identity
+        ):
+            raise ValueError("Incompatible correction reference")
+        if self._pending(scope.target, anchor, reservation):
+            self._state.activate(
+                scope.target, identity.reference, reservation, line.at, corrected_payload=payload
+            )
 
     def _batch(
         self, scope: AdmissionScope, line: PlanLine, payload: dict[str, JsonValue]

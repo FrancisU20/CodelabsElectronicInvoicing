@@ -8,7 +8,8 @@ from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_value import StateValue
 
-HOLD_FIELDS = frozenset({"orderHoldUntil", "waitingForSequence"})
+DELEGATED_TURN = "delegatedTurn"
+HOLD_FIELDS = frozenset({"orderHoldUntil", "waitingForSequence", DELEGATED_TURN})
 
 
 def update_document(document: SeriesDocument, changes: StateChanges) -> StatePatch:
