@@ -23,6 +23,7 @@ from invoicing.application.batches.batch_counters import (
     counts_are_final,
 )
 from invoicing.application.dispatch.dispatch_settings import RECEIVE_OPERATION
+from invoicing.composition.import_halt import restart_run
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -74,13 +75,7 @@ def _upload(dev: DevBatch, client: httpx.Client, config: LoadRun) -> tuple[str, 
 
 
 def _submit(dev: DevBatch, config: LoadRun) -> None:
-    importer = dev.session.client("lambda").get_function_configuration(
-        FunctionName="invoicing-dev-batch-importer"
-    )
-    if (
-        importer.get("Handler") != "tests.integration.load_restart.handler"
-        or importer["Environment"]["Variables"].get("INVOICING_DEV_BATCH_RUN") != dev.run
-    ):
+    if restart_run(settings(dev.session, "batch-importer"), dev.scope.environment) != dev.run:
         raise ValueError("Expected the isolated halfway test configuration")
     if environ["INVOICING_DEV_BATCH_CONTROL"] in config.series:
         raise ValueError("Reserve an independent cashier series")

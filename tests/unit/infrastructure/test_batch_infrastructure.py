@@ -1,9 +1,12 @@
 from json import dumps
+from pathlib import Path
 
 import pytest
-from aws_cdk import App
+from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Match, Template
 
+from infra.app import create_app
+from infra.settings import Targets
 from tests.unit.infrastructure.test_stage2 import _actions, _role_policies, _template
 
 IMPORTER = "batch-importer"
@@ -226,3 +229,34 @@ def _allows_batch_transaction(condition: object) -> bool:
         }:
             return "BATCH#*" in keys
     return False
+
+
+@pytest.mark.arch("§3 §8 §17 P-15")
+def test_load_restart_switch_exists_only_in_dev_with_context(
+    infrastructure: App, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = "abcdef01" * 2
+    setting = "INVOICING_IMPORT_HALT_AT_ROW"
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    enabled = create_app(Targets.from_environment(), context={"invoicing:loadRestartRun": run})
+
+    def switches(app: App) -> dict[str, str]:
+        stacks = [
+            stack
+            for stage in app.node.children
+            if isinstance(stage, Stage)
+            for stack in stage.node.children
+            if isinstance(stack, Stack)
+        ]
+        return {
+            props["FunctionName"]: variables[setting]
+            for stack in stacks
+            for function in Template.from_stack(stack)
+            .find_resources("AWS::Lambda::Function")
+            .values()
+            if (props := function["Properties"])
+            and setting in (variables := props.get("Environment", {}).get("Variables", {}))
+        }
+
+    assert switches(infrastructure) == {}
+    assert switches(enabled) == {WORKER: f"{run}:5000"}

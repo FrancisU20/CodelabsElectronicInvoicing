@@ -299,3 +299,4 @@
 | §7.3, §17 P-14 | R1 y recepción única. T4.15 demuestra orden, T4.17 mide rendimiento sostenido por serie con `seriesPerSecond` | `test_receipt_accepts_r1_and_requires_one_received_pair` |
 | §13.1 | Variantes efectivas del worker y costos del lote | `test_batch_delivery_budget_tracks_actual_notice_variants` |
 | §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |
+| §3, §7.1, §8, §17 P-15 | Corte tras checkpoint exclusivo de la corrida de certificación en dev | `test_import_halt_requires_a_selected_dev_certification_run`, `test_import_halt_ignores_another_batch_with_matching_rows`, `test_load_restart_switch_exists_only_in_dev_with_context`, `test_load_resumes_halfway_with_exact_counters_and_row_links` |

@@ -18,8 +18,10 @@ from infra.stage2_target import Stage2Target
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
-def create_app(targets: Targets, asset: Path = SOURCE_ASSET) -> App:
-    app = App()
+def create_app(
+    targets: Targets, asset: Path = SOURCE_ASSET, *, context: dict[str, str] | None = None
+) -> App:
+    app = App(context=context)
     dev = Stage(app, "DevStage", env=targets.dev)
     prod = Stage(app, "ProdStage", env=targets.prod)
     evidence = Stage(app, "EvidenceStage", env=targets.evidence)
