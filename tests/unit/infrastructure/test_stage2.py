@@ -1024,5 +1024,15 @@ def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template)
             "FILL(progress, 0)",
             "depth > 20000",
             "age >= 360",
+            "(sent > 3 * deleted) AND (depth > 1000)",
         )
+    )
+    sources = {
+        metric["Id"]: metric["MetricStat"] for metric in alarm["Metrics"] if "MetricStat" in metric
+    }
+    assert all(
+        sources[key]["Period"] == 300
+        and sources[key]["Stat"] == "Sum"
+        and sources[key]["Metric"]["MetricName"] == name
+        for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
     )

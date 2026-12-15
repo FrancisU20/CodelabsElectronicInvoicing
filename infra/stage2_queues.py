@@ -10,7 +10,9 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.stage2_functions import BATCH_IMPORTER, BATCH_WINDOW_SECONDS, WORKERS
+from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
 from invoicing.composition.metrics import METRIC_NAMESPACE
+from invoicing.composition.outbox import PUBLICATION_SECONDS
 
 QUEUE_NAMES = (
     BATCH_IMPORTER,
@@ -123,27 +125,31 @@ def dead_letter_queue(
 
 
 def _monitor_bulk(scope: Construct, deployment: str, queue: sqs.Queue, topic: sns.ITopic) -> None:
-    minute = Duration.minutes(1)
+    window = Duration.minutes(5)
     progress = cloudwatch.Metric(
         namespace=METRIC_NAMESPACE,
         metric_name="BulkFiscalProgress",
         dimensions_map={"Environment": deployment},
-        period=minute,
+        period=window,
         statistic="Sum",
     )
     pressure = cloudwatch.MathExpression(
-        expression="IF((depth > 20000) OR ((depth > 0) AND (age >= 360) "
+        expression=f"IF((depth > {2 * MANIFEST_MAX_ROWS}) OR "
+        "((sent > 3 * deleted) AND (depth > 1000)) OR "
+        f"((depth > 0) AND (age >= {PUBLICATION_SECONDS}) "
         "AND (FILL(progress, 0) < 1)), 1, 0)",
         using_metrics={
             "age": queue.metric_approximate_age_of_oldest_message(
-                statistic="Maximum", period=minute
+                statistic="Maximum", period=window
             ),
             "depth": queue.metric_approximate_number_of_messages_visible(
-                statistic="Maximum", period=minute
+                statistic="Maximum", period=window
             ),
             "progress": progress,
+            "sent": queue.metric_number_of_messages_sent(statistic="Sum", period=window),
+            "deleted": queue.metric_number_of_messages_deleted(statistic="Sum", period=window),
         },
-        period=minute,
+        period=window,
     )
     alarm = cloudwatch.Alarm(
         scope,

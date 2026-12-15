@@ -218,6 +218,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §8 | Corrección T4.24 | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
 | §8, §10.4 | Protección del carril masivo | `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
 
 ### T4.8 · Filas, contadores y retención
