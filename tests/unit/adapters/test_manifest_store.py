@@ -166,3 +166,15 @@ def test_pinned_manifest_span_reads_only_the_selected_utf8_row() -> None:
     client.get_object.assert_called_once_with(
         Bucket="journal", Key=TARGET.key, VersionId=TARGET.version_id, Range="bytes=57-58"
     )
+
+
+def test_manifest_range_rejects_a_short_response() -> None:
+    client = Mock()
+    client.get_object.return_value = {
+        "VersionId": TARGET.version_id,
+        "ContentLength": 3,
+        "Body": StreamingBody(BytesIO(b"{}\n"), 3),
+    }
+    store = S3ObjectStore(client, BUCKETS)
+    with pytest.raises(ValueError, match="Unexpected manifest range"):
+        tuple(store.lines(TARGET, span=range(10, 14)))

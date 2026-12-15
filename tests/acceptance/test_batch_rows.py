@@ -1,10 +1,14 @@
 import json
 from datetime import timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
-from invoicing.application.admission.admission_error import DOCUMENT_TOO_LARGE, AdmissionError
+from invoicing.application.admission.admission_error import (
+    DOCUMENT_TOO_LARGE,
+    UNAVAILABLE,
+    AdmissionError,
+)
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.manifest_admission import manifest_reference
@@ -16,6 +20,7 @@ from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.batch_row import row_document_id
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
@@ -159,3 +164,43 @@ def test_batch_validation_failure_stops_before_number_and_feed(
     assert rig.store.get_strong(BUSINESS_KEY) is None
     assert rig.store.get_strong(FEED_HEAD) is None
     assert rig.store.get_strong(document_header_key(row_document_id(rig.batch_id, 1))) is None
+
+
+def test_row_move_rejects_a_header_bound_to_another_row() -> None:
+    rig = ImportRig()
+    materialize(rig)
+    first = rig.store.get_strong(document_header_key(row_document_id(rig.batch_id, 1)))
+    assert first
+    row = StateKey(f"BATCH#{rig.batch_id}", "ITEM#00001")
+    other = row_document_id(rig.batch_id, 2)
+    rig.store.transact((StatePatch(row, StateChanges(assign={"documentId": other})),))
+    with pytest.raises(PreconditionFailed):
+        rig.store.transact(move_row(rig.store, first, "AUTHORIZED"))
+    assert counts(rig.store, rig.batch_id) == {"ACCEPTED": 2}
+
+
+@pytest.mark.arch("§1.1 §7.5")
+def test_batch_lifecycle_ignores_another_environment() -> None:
+    rig = ImportRig()
+    key = batch_header_key(rig.batch_id)
+    before = rig.store.get_strong(key)
+    assert before
+    rig.clock.advance(timedelta(minutes=5))
+    lifecycle = BatchLifecycle(rig.store, rig.objects, rig.clock)
+    with patch.object(rig.store, "transact", wraps=rig.store.transact) as transact:
+        assert not lifecycle.reconcile(key, FiscalEnvironment.PRODUCTION)
+        transact.assert_not_called()
+    assert rig.store.get_strong(key) == before
+
+
+def test_row_payload_rejects_a_header_with_another_position() -> None:
+    rig = ImportRig()
+    materialize(rig)
+    identifier = row_document_id(rig.batch_id, 1)
+    key = document_header_key(identifier)
+    rig.store.transact((StatePatch(key, StateChanges(assign={"batchPosition": 2})),))
+    header = rig.store.get_strong(key)
+    assert header
+    with pytest.raises(AdmissionError) as failure:
+        rig.journal.payload(SCOPE.target, rig.request.admission_key, identifier, header=header)
+    assert failure.value.code == UNAVAILABLE
