@@ -988,3 +988,151 @@ Informe final en español:
   (1) la revisión de los resultados de P-15;
   (2) cuando corresponda, la revisión de los bloques 5a y/o 5b.
 ```
+
+## Diferencia del `cdk diff` antes de desplegar `1e21bdd`
+
+**Dictamen: esperada y autorizada, solo en dev.** Se autoriza desplegar Stage 2 de dev desde `1e21bdd` con:
+- la actualización de código de las **18** funciones;
+- la sustitución de la `AWS::Lambda::Version` anterior de `client-codelabs` por una nueva;
+- el avance del alias `active` a esa versión.
+
+Se mantienen las demás condiciones de la revisión de H18–H19. El head de dev sigue sin autorización de despliegue.
+
+**Origen de la diferencia con mi revisión anterior.** Cité 16 funciones porque mi síntesis usó `infra/targets.example.json`, que no activa los dos componentes exclusivos de dev:
+- **`template-publisher`:** `Stage2Stack._wire_template_publisher` lo crea solo si el destino es `dev` y hay `devTemplatePublisherRoleArn` (`infra/stage2_functions.py:23` y `:76-79`).
+- **`client-codelabs`:** `Stage2Stack._wire_client_mapper` lo crea solo si el destino es `dev` y hay `devCodelabsInvoiceIssuer` (`infra/stage2_functions.py:21` y `:63-67`).
+
+Los destinos privados de dev definen ambos, así que esa Stage 2 tiene 16 + 2 = 18 funciones, todas con el mismo `lambda_.Code`.
+
+### Verificación ejecutada
+
+Sinteticé `446b8d8` y `1e21bdd` con `cdk synth --no-lookups`, sin credenciales, usando un destino sintético: la plantilla de ejemplo más `devCodelabsInvoiceIssuer` y `devTemplatePublisherRoleArn` ficticios con el formato que valida `Stage2Settings`.
+
+| Stack | Resultado |
+|---|---|
+| Foundation, OIDC y Simulators de dev; Evidence; Foundation y OIDC de prod | Idénticas |
+| Stage 2 de dev | 18 `AWS::Lambda::Function`, todas solo con cambio del hash del asset (`Code.S3Key`, `aws:asset:path`). Una `AWS::Lambda::Version` eliminada (`clientcodelabsCurrentVersion…b1a6cda8…`) y una añadida (`clientcodelabsCurrentVersion…54284f20…`), ambas sin `DeletionPolicy`. El único cambio que no es de hash es `CodelabsMapperAlias.FunctionVersion`, que pasa de la versión antigua a la nueva. Sin IAM, sin otras altas o bajas, sin cambios fuera de `Resources` y sin `INVOICING_IMPORT_HALT_AT_ROW`. |
+| Stage 2 de certification y production | 16 funciones, solo cambio de hash |
+
+El resultado coincide con el `cdk diff` real informado.
+
+### Por qué es el comportamiento esperado
+
+- **Asset compartido.** Las 18 funciones usan el mismo asset, y cualquier cambio en `src/` cambia su hash. El código de `client-codelabs` y `template-publisher` no cambia: `git diff 446b8d8 1e21bdd -- src` solo toca los tres archivos de la corrección. Su comportamiento es idéntico.
+- **Versión nueva.** `create_codelabs_mapper` usa `worker.current_version`. CDK nombra esa versión con un hash de la configuración de la función, código incluido. Al cambiar el asset hay versión nueva, la anterior desaparece del template y el alias pasa a la nueva. Es el diseño de `currentVersion`.
+- **Precedente.** Lo mismo ocurrió en el despliegue de `446b8d8` («la retirada de la versión previa del adaptador», [evidencia de la etapa 4](../reports/stage-4-dev-evidence.md#reintento-del-15-de-diciembre--446b8d8)).
+- **Sin impacto para los consumidores.**
+  - La API invoca el adaptador por el ARN del alias (`api.add_environment(INVOICE_MAPPER_ARN, mapper.function_arn)` sobre el `Alias`), nunca por un número de versión.
+  - CloudFormation crea la versión nueva y actualiza el alias antes de borrar la anterior en la limpieza. Si falla, el rollback devuelve el alias a la versión anterior, que todavía existe.
+  - Al no tener `DeletionPolicy`, la versión antigua se elimina en la limpieza. Nada más la referencia: sin concurrencia aprovisionada ni event source mappings.
+- **Rollback de código.** Volver a `446b8d8` crearía una versión nueva con ese código; no hace falta conservar la anterior.
+
+### Condiciones del despliegue
+
+1. **SHA y alcance.** `1e21bdd` desde un worktree limpio; solo Stage 2 de dev.
+2. **`cdk diff` real.** Debe coincidir exactamente con lo informado:
+   - Foundation, OIDC y Simulators sin diferencias;
+   - 18 funciones solo con `Code.S3Key` y `aws:asset:path`;
+   - una `AWS::Lambda::Version` de `client-codelabs` sustituida;
+   - `FunctionVersion` del alias `active` actualizado;
+   - sin IAM, sin otras altas, bajas o reemplazos y sin variable de corte.
+
+   Cualquier otra diferencia detiene el despliegue.
+3. **Después del despliegue:**
+   - `UPDATE_COMPLETE`;
+   - plantilla desplegada igual a la sintetizada;
+   - el alias `active` apunta a la versión nueva;
+   - una invocación del piloto que use el adaptador pasa. Basta `test_dev_pilot.py`, después de confirmar `UPDATE_COMPLETE`.
+4. **Redespliegues con contexto para P-15.** Solo deben añadir la variable del importador. Como el adaptador no recibe esa variable, no debe aparecer otra versión nueva en ese `cdk diff`. Si aparece, se detiene.
+5. **Después:** recuperación del lote, repetición de P-15 y etapa 5 en paralelo, sin cambios respecto de la revisión de H18–H19.
+
+### Prompt para Codex
+
+```text
+Repositorio FrancisU20/CodelabsElectronicInvoicing. Lee AGENTS.md y docs/reviews/block-4c.md, secciones «Revisión de P-15 · contención del feed en el importador», «Revisión de H18–H19 · corrección de la contención del feed (#135)» y «Diferencia del cdk diff antes de desplegar 1e21bdd». No escribas que Claude aprobó nada salvo que exista el archivo del dictamen y lo enlaces.
+
+AUTORIZACIÓN PERMANENTE DE FRANCISCO:
+- Fusiona en dev tus PR documentales con Quality en verde (merge commit, sin force push).
+- Despliega en dev y ejecuta pruebas integration en dev con el perfil codelabs-invoicing-dev. Antes de cada operación, aws sts get-caller-identity. Si SSO caducó, detente y pide solo eso.
+- Decide los detalles técnicos sin preguntar, dentro de los dictámenes.
+
+LÍMITES:
+- Nunca master, prod, celcer ni producción del SRI.
+- El único SHA desplegable es 1e21bdd. Nunca despliegues 08c2d82, b208e4c ni el head de dev: la etapa 5 no tiene autorización de despliegue.
+- Sin purgas, cancelaciones ni edición manual de checkpoints, filas, series o colas.
+- Máximo dos rondas por puerta.
+- Sin secretos, IDs de cuenta, ARN ni datos personales en commits, issues o reportes; solo agregados y huellas.
+
+PASO 0 · Registrar el dictamen
+- Rama docs/issue-115-cdk-diff-review desde origin/dev.
+- Copia docs/reviews/block-4c.md tal cual desde el checkout principal y verifica con cmp.
+- PR documental con «Refs #115». Fusiónalo.
+
+PASO 1 · Despliegue de 1e21bdd (solo Stage 2 de dev)
+- Worktree limpio en 1e21bdd.
+- git diff --stat 446b8d8 1e21bdd -- src infra: solo batch_importer.py, batch_source.py y row_contention.py.
+- cdk diff sin contexto. Debe coincidir exactamente con:
+  - Foundation, OIDC y Simulators sin diferencias;
+  - 18 AWS::Lambda::Function solo con Code.S3Key y aws:asset:path;
+  - una AWS::Lambda::Version de client-codelabs sustituida;
+  - FunctionVersion del alias active actualizado;
+  - sin IAM, sin otras altas, bajas o reemplazos y sin INVOICING_IMPORT_HALT_AT_ROW.
+  Cualquier otra diferencia: detente y repórtala.
+- Despliega solo Stage 2.
+- Verifica:
+  - UPDATE_COMPLETE;
+  - plantilla desplegada igual a la sintetizada;
+  - el alias active apunta a la versión nueva.
+- Ejecuta test_dev_pilot.py después de confirmar UPDATE_COMPLETE.
+
+PASO 2 · Recuperación del lote anterior (huella f9efe4a9a443)
+- Sin intervención: deja que la entrega SQS o el reconciliador lo retome.
+- Muestrea importedThrough cada pocos minutos. Debe ser no decreciente y no debe aparecer intent_consumer_failure con PreconditionFailed. RowContention y FeedWriteConflict, solo como agregados.
+- Si aparece un error_type distinto de RowContention, detente y repórtalo.
+- Al terminar verifica:
+  - IMPORT DONE e importedThrough = rowCount;
+  - closedAt y countsAreFinal;
+  - 10.000 ITEM#;
+  - todas las filas en estado terminal;
+  - un número por documento en cada serie;
+  - SEQ# contiguas en la ventana.
+- DLQ: si hay mensajes de este IMPORT, después de DONE reenvíalos a la cola de origen con un move task, sin purgar. Comprueba que se reconozcan como ALREADY_DONE o IGNORED.
+- Estado final: DLQ en 0, alarmas de DLQ en OK y las doce colas vacías.
+- Evidencia en docs/reports/stage-4-dev-evidence.md, sección «Recuperación bajo contención» (no es P-15). PR documental y fusiona.
+
+PASO 3 · Repetición de P-15
+Aplica las ocho «Condiciones de P-15 (T4.17)» con los cambios de la sección 5 de la revisión de P-15:
+- Ventana exclusiva y CloudTrail LookupEvents legible, comprobado antes del envío.
+- Despliega solo Stage 2 desde 1e21bdd con -c invoicing:loadRestartRun=<run nuevo de 16 hexadecimales en minúscula>.
+  - En cdk diff, el único cambio es la variable del importador. No debe aparecer otra versión de client-codelabs; si aparece, detente.
+  - Confirma el arranque en frío con Init Duration.
+- Cuatro series nuevas en establecimientos exclusivos (2.500 números cada una) y una serie de caja, todas inicializadas con corte cero antes de admitir. No reutilices las del intento anterior.
+- Fases submit, sample y cashier concurrentes. verify al menos 15 minutos después del fin de la ventana. Debe acreditar checkpointCut = 5000, la reanudación desde 5000 e IMPORT DONE.
+- Una alarma FeedWriteConflict en ALARM no invalida la ventana; una DLQ en ALARM sí.
+- Agregados adicionales:
+  - suma de FeedWriteConflict;
+  - número de RowContention;
+  - invocaciones del importador con sus resumedAt (5000 tras el corte; las demás, checkpoints parciales crecientes);
+  - tasa de avance de lastSeq del emisor;
+  - error_type distintos de RowContention, si los hay.
+- Al terminar, pase o falle, retira el contexto, redespliega Stage 2 sin contexto desde 1e21bdd y verifica que la variable no está y que el cdk diff posterior está vacío.
+- Evidencia agregada en docs/reports/T4.17.md y en #115. PR documental y fusiona.
+- No cierres #115 ni #83.
+
+EN PARALELO · Etapa 5
+- Continúa los carriles según docs/reviews/stage-5-plan.md, fusionando en verde y sin desplegar.
+- Al completar 5a (T5.2–T5.8) o 5b (T5.9–T5.13), detén ese carril y pide la revisión del bloque.
+
+Antes de cada push: ruff check, ruff format --check, mypy --strict src infra simulators tests, pytest -m "not integration", fab guard --target origin/dev, cdk synth --no-lookups con los destinos de ejemplo sin credenciales y escaneo de secretos.
+Código en inglés, sin comentarios, sin bucles, sin else tras return, un tipo por archivo.
+
+Informe final en español:
+- PR y SHA.
+- SHA desplegado y resumen del cdk diff de cada despliegue.
+- Evidencia del drenaje.
+- Resultados de P-15 con todos los agregados.
+- Issues cerrados y abiertos.
+- Bloque «Para Claude» con el texto exacto para pedir:
+  (1) la revisión de los resultados de P-15;
+  (2) cuando corresponda, la revisión de los bloques 5a y/o 5b.
+```
