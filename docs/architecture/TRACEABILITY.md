@@ -245,6 +245,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §13 | Corrección T4.27 | `test_comparable_terminal_cost_subtracts_the_idle_baseline`, `test_cost_rejects_unclassified_components` |
 | §13 | Costo comparable | `test_comparable_terminal_cost_separates_index_and_queue_retries` |
 
 ### T4.11 · Feed y conflictos
