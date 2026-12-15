@@ -277,3 +277,9 @@
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
 | §7.1, §7.5, §13.1, §13.2 | PUT de origen, retención, reutilización de pins y revisión de lote abierto | `test_batch_origin_writes_match_catalog_budget`, `test_open_batch_review_writes_only_the_due_header_every_five_minutes` |
+
+### T4.13 · Frontera de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §6.2, §7.1, §7.5, §17 P-02(a–c) | Cortes con consumidores, recuperación única y reserva exclusiva | `test_batch_cut_exposes_only_decided_work`, `test_batch_lost_response_activates_once`, `test_batch_competing_transports_materialize_only_the_winner`, `test_dev_recovers_committed_batch_without_client_retry` |
