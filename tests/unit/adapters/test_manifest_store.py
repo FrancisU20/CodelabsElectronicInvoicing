@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from io import BytesIO
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -36,8 +36,6 @@ def test_copy_manifest_pins_both_versions_with_governance_and_replaces_upload_me
         Key=TARGET.key,
         CopySource={"Bucket": "uploads", "Key": SOURCE.key, "VersionId": SOURCE.version_id},
         MetadataDirective="REPLACE",
-        TaggingDirective="REPLACE",
-        Tagging="anchored=false",
         ObjectLockMode="GOVERNANCE",
         ObjectLockRetainUntilDate=UNTIL,
     )
@@ -103,3 +101,53 @@ def test_manifest_copy_denied_is_a_storage_failure() -> None:
     client.copy_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "CopyObject")
     with pytest.raises(ObjectUnavailable):
         S3ObjectStore(client, BUCKETS).copy_manifest(SOURCE, TARGET.key, UNTIL)
+
+
+def test_extend_retention_guards_version_without_governance_bypass_or_shortening() -> None:
+    client = Mock()
+    store = S3ObjectStore(client, BUCKETS)
+    client.get_object_retention.return_value = {
+        "Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": UNTIL}
+    }
+    store.extend_retention(TARGET, UNTIL)
+    client.get_object_retention.assert_called_once_with(
+        Bucket="journal", Key=TARGET.key, VersionId=TARGET.version_id
+    )
+    client.put_object_retention.assert_not_called()
+    later = UNTIL.replace(month=3)
+    store.extend_retention(TARGET, later)
+    client.put_object_retention.assert_called_once_with(
+        Bucket="journal",
+        Key=TARGET.key,
+        VersionId=TARGET.version_id,
+        Retention={"Mode": "GOVERNANCE", "RetainUntilDate": later},
+        ChecksumAlgorithm="SHA256",
+    )
+
+
+@pytest.mark.parametrize("operation", ["get_object_retention", "put_object_retention"])
+def test_manifest_protection_errors_become_unavailable(operation: str) -> None:
+    client = Mock()
+    store = S3ObjectStore(client, BUCKETS)
+    client.get_object_retention.return_value = {
+        "Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": UNTIL}
+    }
+    getattr(client, operation).side_effect = ClientError(
+        {"Error": {"Code": "AccessDenied"}}, operation
+    )
+    with pytest.raises(ObjectUnavailable):
+        store.extend_retention(TARGET, UNTIL.replace(month=3))
+
+
+def test_manifest_stream_limits_bytes_before_decoding_or_reading_the_whole_line() -> None:
+    client = Mock()
+    limit = 1024 * 1024
+    content = "ñ".encode() * limit
+    stream = StreamingBody(BytesIO(content), len(content))
+    client.get_object.return_value = {"VersionId": SOURCE.version_id, "Body": stream}
+    with (
+        patch.object(stream, "readinto", wraps=stream.readinto) as read,
+        pytest.raises(ValueError, match="byte limit"),
+    ):
+        tuple(S3ObjectStore(client, BUCKETS).lines(SOURCE))
+    assert sum(len(call.args[0]) for call in read.call_args_list) < len(content)

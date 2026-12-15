@@ -15,6 +15,8 @@ from invoicing.domain.hashing.payload_hash import payload_hash
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from tests.acceptance.test_batch_activation import _post
+from tests.acceptance.test_batch_reservation import BatchRig
 from tests.acceptance.test_invoice_admission import BODY, SCOPE
 from tests.acceptance.test_purchase_settlement import SETTLEMENT
 
@@ -139,3 +141,10 @@ def test_batch_requires_the_credit_note_reference_and_reason(missing: str) -> No
         BatchRequest.from_payload(
             SCOPE, "transport", {**INLINE, "documentType": family.value, "rows": [note]}, profile
         )
+
+
+@pytest.mark.parametrize("count,status", [(500, 202), (501, 400)])
+def test_batch_inline_row_limit(count: int, status: int) -> None:
+    rows = [{**FIRST, "externalId": str(position)} for position in range(count)]
+    reply = _post(BatchRig().service(), body=json.dumps({**INLINE, "rows": rows}))
+    assert reply.status_code == status

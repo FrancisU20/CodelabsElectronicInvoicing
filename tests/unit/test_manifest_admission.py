@@ -100,7 +100,7 @@ def test_post_batch_interrupted_copy_leaves_only_short_lived_orphan(point: Fault
     assert len(manifests) == int(point == AFTER_MANIFEST_COPY)
     if manifests:
         stored = rig.objects.get(manifests[0].key)
-        assert stored and stored.tags == {"anchored": "false"}
+        assert stored and not stored.tags
         assert rig.objects.retention[stored.reference] == rig.clock.now() + timedelta(hours=24)
     assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 202
 
@@ -138,3 +138,11 @@ def test_post_batch_replays_across_formats_without_copy_and_detects_conflict(
         conflict.status_code == 409 and json.loads(conflict.body)["code"] == "BUSINESS_KEY_CONFLICT"
     )
     copy.assert_not_called()
+
+
+def test_manifest_line_over_limit_is_rejected_before_anchor() -> None:
+    rig = ManifestRig(BODY.encode().ljust(1024 * 1024 + 1, b" "))
+    rejected = rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
+    assert rejected.status_code == 400
+    assert not rig.objects.list_prefix("admissions/", limit=1).objects
+    assert not rig.objects.list_prefix("manifests/", limit=1).objects

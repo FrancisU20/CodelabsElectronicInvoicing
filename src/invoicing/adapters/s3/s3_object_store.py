@@ -1,13 +1,14 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from io import TextIOWrapper
-from typing import TYPE_CHECKING, BinaryIO, cast
+from io import BufferedReader, RawIOBase
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlencode
 
 from botocore.exceptions import BotoCoreError, ClientError
 
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
+from invoicing.application.admission.manifest_lines import manifest_lines
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_unavailable import ObjectUnavailable
@@ -90,12 +91,38 @@ class S3ObjectStore:
         )
 
     def set_tags(self, reference: ObjectRef, tags: "Mapping[str, str]") -> None:
-        self._client.put_object_tagging(
-            Bucket=self._buckets.select(reference.key),
-            Key=reference.key,
-            VersionId=reference.version_id,
-            Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags.items()]},
-        )
+        try:
+            self._client.put_object_tagging(
+                Bucket=self._buckets.select(reference.key),
+                Key=reference.key,
+                VersionId=reference.version_id,
+                Tagging={"TagSet": [{"Key": name, "Value": value} for name, value in tags.items()]},
+            )
+        except (ClientError, BotoCoreError):
+            raise ObjectUnavailable() from None
+
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+        bucket = self._buckets.select(reference.key)
+        try:
+            current = self._client.get_object_retention(
+                Bucket=bucket,
+                Key=reference.key,
+                VersionId=reference.version_id,
+            ).get("Retention", {})
+            protected = current.get("RetainUntilDate")
+            if current.get("Mode") != "GOVERNANCE" or protected is None:
+                raise ObjectUnavailable()
+            if protected >= until:
+                return
+            self._client.put_object_retention(
+                Bucket=bucket,
+                Key=reference.key,
+                VersionId=reference.version_id,
+                Retention={"Mode": "GOVERNANCE", "RetainUntilDate": until},
+                ChecksumAlgorithm="SHA256",
+            )
+        except (ClientError, BotoCoreError):
+            raise ObjectUnavailable() from None
 
     def size(self, reference: ObjectRef) -> int:
         with _manifest_access():
@@ -114,11 +141,9 @@ class S3ObjectStore:
                 Key=reference.key,
                 VersionId=reference.version_id,
             )
-            with TextIOWrapper(
-                cast(BinaryIO, download["Body"]), encoding="utf-8", newline="\n"
-            ) as lines:
+            with BufferedReader(cast(RawIOBase, download["Body"])) as stream:
                 _check_version(reference, download.get("VersionId"))
-                yield from lines
+                yield from manifest_lines(stream.readline)
 
     def copy_manifest(
         self, source: ObjectRef, destination: str, retain_until: datetime
@@ -133,8 +158,6 @@ class S3ObjectStore:
                     "VersionId": source.version_id,
                 },
                 MetadataDirective="REPLACE",
-                TaggingDirective="REPLACE",
-                Tagging="anchored=false",
                 ObjectLockMode="GOVERNANCE",
                 ObjectLockRetainUntilDate=retain_until,
             )

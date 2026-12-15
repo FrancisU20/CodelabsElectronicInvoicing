@@ -1,10 +1,11 @@
 from collections.abc import Iterator, Mapping
 from datetime import datetime
-from io import BytesIO, TextIOWrapper
+from io import BytesIO
 from itertools import count
 from threading import RLock
 from types import MappingProxyType
 
+from invoicing.application.admission.manifest_lines import manifest_lines
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.stored_object import StoredObject
@@ -25,8 +26,13 @@ class MemoryObjectStore:
         with self._lock:
             self._conflicts.arm(count)
 
-    def expire(self, key: str) -> None:
+    def expire(self, key: str, *, at: datetime | None = None) -> None:
         with self._lock:
+            reference = self._objects[key]
+            protected = self.retention.get(reference)
+            if protected is not None and (at is None or at < protected):
+                raise PreconditionFailed("Retention is active")
+            self.retention.pop(reference, None)
             del self._stored[self._objects.pop(key)]
 
     def mark_deleted(self, key: str) -> None:
@@ -83,17 +89,19 @@ class MemoryObjectStore:
         return len(self._content(reference))
 
     def lines(self, reference: ObjectRef) -> Iterator[str]:
-        with TextIOWrapper(
-            BytesIO(self._content(reference)), encoding="utf-8", newline="\n"
-        ) as lines:
-            yield from lines
+        with BytesIO(self._content(reference)) as stream:
+            yield from manifest_lines(stream.readline)
 
     def copy_manifest(
         self, source: ObjectRef, destination: str, retain_until: datetime
     ) -> ObjectRef:
         with self._lock:
-            copied = self.put_if_absent(
-                destination, self._content(source), tags={"anchored": "false"}
-            )
+            copied = self.put_if_absent(destination, self._content(source))
             self.retention[copied] = retain_until
             return copied
+
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+        with self._lock:
+            if reference not in self.retention:
+                raise PreconditionFailed("Missing object retention")
+            self.retention[reference] = max(self.retention[reference], until)
