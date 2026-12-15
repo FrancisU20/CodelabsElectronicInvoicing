@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import reduce
 from hashlib import sha256
@@ -254,3 +255,16 @@ def test_slow_bulk_issuer_keeps_checkout_capacity_across_windows() -> None:
     assert rig.limiter.acquire(rig.ready("other-checkout", checkout)) is None
     rig.clock.advance(timedelta(seconds=1))
     assert rig.limiter.acquire(rig.ready("next-checkout", checkout))
+
+
+@pytest.mark.arch("§8")
+def test_single_issuer_slot_keeps_bulk_progress() -> None:
+    rig = LimiterRig(replace(CERTIFICATION_LIMITS, issuer_slots=1))
+    owner = ISSUERS[0]
+    bulk = rig.ready("bulk-only", owner, DispatchLane.BULK)
+    checkout = rig.ready("queued", owner)
+    lease = rig.limiter.acquire(bulk)
+    assert lease and lease.issuer_slot == 0
+    assert rig.limiter.acquire(checkout) is None
+    rig.limiter.release(bulk, lease)
+    assert rig.limiter.acquire(checkout)

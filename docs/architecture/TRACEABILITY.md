@@ -198,6 +198,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §8 | Corrección T4.22 | `test_single_issuer_slot_keeps_bulk_progress` |
 | §8 | Reserva de caja por emisor | `test_slow_bulk_issuer_keeps_checkout_capacity_across_windows` |
 
 ### T4.3 · Decisión y activación
