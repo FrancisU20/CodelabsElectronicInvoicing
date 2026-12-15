@@ -223,6 +223,12 @@
 | §7.1, §8 | Concurrencia y corrección posterior al cierre | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
 | §7.5, §13 | Renovación, cierre y versión protegida | `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |
 
+### T4.25
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1–5, §17 | Recuperación de esperas previas | `test_expired_legacy_hold_recovers_once_without_an_extra_feed_event` |
+
 ### T4.9 · Despacho masivo
 
 | Sección | Comportamiento | Pruebas |
