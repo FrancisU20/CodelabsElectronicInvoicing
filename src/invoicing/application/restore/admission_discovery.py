@@ -46,6 +46,11 @@ class AdmissionDiscovery:
             raise ValueError("Unexpected recovery run")
         return restore.execute(RestoreStep.ADMISSIONS, lambda: self._apply(operation))
 
+    def verify_owners(self, restore: RestoreOrchestrator, verify: ApplyAdmission) -> int:
+        if restore.run != self._run:
+            raise ValueError("Unexpected recovery run")
+        return restore.execute(RestoreStep.OWNERS, lambda: self._apply(verify, verify_only=True))
+
     def _issuers(self) -> tuple[str, ...]:
         return tuple(
             prefix.removeprefix(self._root).removesuffix("/")
@@ -144,7 +149,7 @@ class AdmissionDiscovery:
     def _chunk_key(self, issuer: str, number: int) -> str:
         return f"{self._run.prefix}{issuer}/plan-{number:04d}.jsonl"
 
-    def _apply(self, operation: ApplyAdmission) -> int:
+    def _apply(self, operation: ApplyAdmission, *, verify_only: bool = False) -> int:
         roster = loads(self._required(self._index))
         if not isinstance(roster, dict):
             raise ValueError("Invalid restore roster")
@@ -152,19 +157,24 @@ class AdmissionDiscovery:
         def resume(issuer: str) -> int:
             match roster[issuer]:
                 case [int(total), int(size)] if 0 <= size <= total and issuer and "/" not in issuer:
-                    return self._resume(issuer, size, operation)
+                    return self._resume(issuer, size, operation, verify_only=verify_only)
             raise ValueError("Invalid restore counts")
 
         with ThreadPoolExecutor(max_workers=ISSUER_WORKERS) as pool:
             return sum(pool.map(resume, roster))
 
-    def _resume(self, issuer: str, size: int, operation: ApplyAdmission) -> int:
+    def _resume(
+        self, issuer: str, size: int, operation: ApplyAdmission, *, verify_only: bool
+    ) -> int:
         target = AdmissionTarget(issuer, self._run.environment)
         key = f"{self._run.prefix}{issuer}/cursor.json"
         cursor = self._objects.get(key)
         offset = loads(cursor.content) if cursor else 0
         if type(offset) is not int or not 0 <= offset <= size:
             raise ValueError("Invalid restore cursor")
+        if verify_only and offset != size:
+            raise ValueError("Incomplete admission cursor")
+        offset = 0 if verify_only else offset
 
         def apply(position: int, content: bytes) -> None:
             nonlocal cursor
@@ -172,6 +182,8 @@ class AdmissionDiscovery:
             if cursor is not None and not cursor.etag:
                 raise ValueError("Missing cursor ETag")
             operation(target, line)
+            if verify_only:
+                return
             stamp = canonical_json_bytes(position)
             if cursor is None:
                 self._objects.put_if_absent(key, stamp)

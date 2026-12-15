@@ -10,6 +10,7 @@ class AdmissionRecordState(StrEnum):
     PENDING = "PENDING"
     ACTIVE = "ACTIVE"
     ABANDONED = "ABANDONED"
+    SUPERSEDED = "SUPERSEDED"
 
     @staticmethod
     def apply(
@@ -18,7 +19,11 @@ class AdmissionRecordState(StrEnum):
         return event.resolve(
             {
                 AdmissionRecordState.PENDING: frozenset(
-                    {AdmissionRecordState.ACTIVE, AdmissionRecordState.ABANDONED}
+                    {
+                        AdmissionRecordState.ACTIVE,
+                        AdmissionRecordState.ABANDONED,
+                        AdmissionRecordState.SUPERSEDED,
+                    }
                 )
             },
             {},
