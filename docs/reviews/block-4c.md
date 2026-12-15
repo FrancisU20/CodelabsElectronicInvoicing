@@ -819,3 +819,172 @@ Informe final:
 - resultados de P-15 con los agregados;
 - un bloque «Para Claude» que pida (1) la revisión de la corrección antes del despliegue y (2) la revisión de los resultados de P-15.
 ```
+
+## Revisión de H18–H19 · corrección de la contención del feed (#135)
+
+**Dictamen: Aprobado.**
+- Se autoriza desplegar `1e21bdd` en dev, recuperar el lote anterior y repetir P-15 según las secciones 5 y 6 de la revisión de P-15.
+- **No se autoriza desplegar el head de dev (`313a85d`).** Contiene T5.2, T5.3, T5.9, T5.12 y T5.13, que esperan la revisión de sus bloques.
+
+**Commits revisados:**
+
+| Revisión | Commit | Estado |
+|---|---|---|
+| Corrección (#135) | `1e21bdd` sobre `9277183` | Fusionada en dev con `08c2d82` |
+| Producto desplegado | `446b8d8` | Sin cambios hasta el despliegue |
+| Head de dev | `313a85d` | Incluye #136 (T5.3), #137 (T5.12) y #138 (T5.9) |
+
+### Verificación ejecutada
+
+| Comprobación | `1e21bdd` | `313a85d` |
+|---|---|---|
+| `ruff check` / `ruff format --check` | Sin errores; 748 archivos | Sin errores; 777 archivos |
+| `mypy --strict src infra simulators tests` | Sin errores en 617 archivos | Sin errores en 641 archivos |
+| `pytest -m "not integration"` | 1104 aprobadas, 37 excluidas | 1140 aprobadas, 37 excluidas |
+| `git diff --stat 446b8d8 1e21bdd -- src infra` | Solo `batch_importer.py` (+7/−1), `batch_source.py` (+18/−5) y `row_contention.py` (nuevo) | — |
+| `git diff 446b8d8 9277183 -- src infra` | Vacío | — |
+| Archivos de la corrección en `313a85d` | Idénticos a `1e21bdd`, incluidos `import_halt.py`, `contended_rows.py` y las dos pruebas de aceptación | — |
+| `cdk synth --no-lookups`, destinos de ejemplo, sin credenciales | Comparado con `446b8d8`: Foundation, OIDC, Simulators y Evidence son idénticos. En las tres Stage 2 solo cambian las 16 `AWS::Lambda::Function` y solo en `Code.S3Key` y la ruta del asset. Dentro del paquete solo cambian los tres archivos de la corrección; las demás diferencias son rutas de compilación en shebangs y `RECORD`. Sin `INVOICING_IMPORT_HALT_AT_ROW`. | — |
+
+Las cifras de pruebas coinciden con el informe (1.104 y 1.140).
+
+### Comprobación punto por punto
+
+| # | Requisito | Resultado |
+|---|---|---|
+| 1 | H18 y H19 según el dictamen | **Cumple.** `RowContention` es un tipo propio. `ROW_WRITE_ATTEMPTS = 3`. `materialize` usa `any(starmap(self._write, repeat(...)))`, sin bucles. `_materialize` usa `deque(maxlen=1)` con `extend` y `except RowContention`, exactamente como se indicó. |
+| 2 | Reintento de la fila completa con lectura fresca | **Cumple.** Cada intento de `_write` relee la fila con lectura fuerte, vuelve a llamar a `effects(row)` (y con ello lee de nuevo la cabecera del feed) y construye una transacción nueva. Se capturan `PreconditionFailed` y `WriteConflict`; ninguna otra excepción. La mutación M3 (reutilizar efectos) se detecta. |
+| 3 | Checkpoint solo sobre el prefijo contiguo confirmado | **Cumple.** `extend` conserva la última posición confirmada antes de la excepción y la escritura se detiene en la primera fila no confirmada. `advance` sigue condicionado a `importedThrough = position`. M5 (incluir la fila fallida) y M7 (saltarla) se detectan. |
+| 4 | Propagación sin avance | **Cumple.** Con avance cero se relanza `RowContention`. La intención queda idéntica (`rig.intent() == intent`) y no hay `ITEM#`. M6 se detecta. |
+| 5 | Idempotencia, atomicidad, feed y dos importadores | **Cumple.** Una fila existente con el mismo `documentId` se omite; con otro documento, `ValueError` como antes. Cada fila sigue siendo una única transacción. Las pruebas comprueban `SEQ#` contiguas, `lastSeq` exacto, un evento `ACCEPTED` por fila y un `ITEM#` por posición. Con dos importadores, B termina en `APPLIED`, A termina en `RETRY` y hay una sola transición a `DONE` (`version == intent.next_version`). |
+| 6 | `ImportHalt` sin cambios | **Cumple.** `git diff 446b8d8 1e21bdd -- src/invoicing/composition/import_halt.py` está vacío. La prueba 5 demuestra que el corte solo ocurre después de confirmar la fila 100. M8 se detecta. |
+| 7 | Ninguna aserción existente debilitada | **Cumple.** En `tests/`, entre `9277183` y `1e21bdd`, la única línea eliminada es un import que se reformateó en varias líneas. El resto son adiciones: cuatro pruebas en `test_batch_import.py` y una en `test_batch_load.py` (cinco nombres y siete variantes, porque dos están parametrizadas), más el auxiliar `tests/fakes/contended_rows.py`. |
+| 8 | Mutaciones M1–M8 | **Reproducidas de forma independiente**; tabla abajo. |
+| 9 | Diff desplegable | **Cumple**, según la tabla de verificación. |
+
+**Trazabilidad.** `docs/architecture/TRACEABILITY.md` asocia las cinco pruebas a §6.1, §7.1, §7.5 y P-15, y `docs/reports/T4.17.md` registra la corrección y sus mutaciones. La afirmación del informe sobre M7 es correcta: solo la variante `middle` (tres filas) distingue saltar una fila de detenerse.
+
+### Mutaciones reproducidas
+
+Cada mutación en una copia independiente extraída con `git archive 1e21bdd`, con `PYTHONPATH` a la copia (comprobé que el módulo importado era el de la copia), `PYTHONDONTWRITEBYTECODE=1` y `-p no:cacheprovider`. Se ejecutaron `test_batch_import.py` y `test_batch_load.py`. Control: 29 aprobadas.
+
+| # | Mutación | Resultado | Pruebas que fallan |
+|---|---|---|---|
+| M1 | `ROW_WRITE_ATTEMPTS = 1` | Detectada, 6 | Prueba 1 (las dos variantes), prueba 2 (`last` y `middle`), prueba 3, prueba 5 |
+| M2 | Capturar solo `PreconditionFailed` | Detectada, 1 | Prueba 1 `write_conflict` |
+| M3 | Calcular los efectos una vez y reutilizarlos en los intentos | Detectada, 6 | Prueba 1 (ambas), prueba 2 (ambas), prueba 3, prueba 5 |
+| M4 | Quitar `except RowContention` | Detectada, 3 | Prueba 2 (ambas), prueba 5 |
+| M5 | Ante contención, avanzar a la fila fallida | Detectada, 3 | Prueba 2 (ambas), prueba 5 |
+| M6 | Quitar `if not progress: raise` | Detectada, 1 | Prueba 3 |
+| M7 | Saltar la fila fallida y continuar | Detectada, 3 | Prueba 2 `middle`, prueba 3, prueba 5 |
+| M8 | En `ImportHalt`, calcular `_stopped` antes de `super().materialize` | Detectada, 1 | Prueba 5 |
+
+### Hallazgos
+
+Ninguno.
+
+**Observaciones que no bloquean y no requieren cambios:**
+- **Aserción de versión.** `test_import_checkpoints_committed_rows_when_contention_persists` comprueba `deferred.version >= intent.next_version`, no una igualdad, porque la republicación puede incrementar la versión otra vez. El diferimiento queda demostrado igualmente por los dos mensajes en `rig.queue`, por la posición y por la ausencia de `ITEM#00002`.
+- **Throttling de DynamoDB.** Si una transacción se cancela con un motivo distinto de `ConditionalCheckFailed` o `TransactionConflict` (por ejemplo `ThrottlingError`), sigue propagándose sin checkpoint parcial, igual que antes. Está fuera del alcance de H18–H19. En P-15, si aparece `intent_consumer_failure` con un `error_type` distinto de `RowContention`, se registra como agregado y se detiene la corrida según la condición 6.
+
+### Autorización y condiciones
+
+1. **SHA de despliegue: `1e21bdd`**, en un worktree limpio.
+   - No se despliegan `08c2d82` ni `313a85d`.
+   - Se comprueba de nuevo `git diff --stat 446b8d8 1e21bdd -- src infra` (tres archivos).
+2. **`cdk diff` sin contexto contra dev:**
+   - Foundation, OIDC y Simulators sin diferencias.
+   - En Stage 2, solo las 16 funciones Lambda con cambio de código (`S3Key`) y metadatos del asset.
+   - Sin IAM, sin reemplazos, sin recursos nuevos ni eliminados y sin `INVOICING_IMPORT_HALT_AT_ROW`.
+   - Cualquier otra diferencia detiene el despliegue.
+
+   Se despliega solo Stage 2 y después se comprueba que la plantilla desplegada es igual a la sintetizada.
+3. **Recuperación del lote anterior (huella `f9efe4a9a443`):** según la sección 5 de la revisión de P-15, sin intervención manual sobre checkpoints, filas, series ni colas.
+   - Criterios de progreso: `importedThrough` no decreciente y ausencia de `intent_consumer_failure` con `PreconditionFailed`.
+   - Criterios de cierre: `IMPORT` `DONE`, `importedThrough = rowCount`, `closedAt`, `countsAreFinal`, 10.000 `ITEM#`, filas en estado terminal, un número por documento y `SEQ#` contiguas.
+   - DLQ: reenvío a la cola de origen sin purgar, después de `DONE`.
+4. **Repetición de P-15:** según las ocho condiciones de P-15 y los cambios de la sección 5. El contexto se aplica sobre `1e21bdd`, con series nuevas inicializadas y los agregados adicionales. `FeedWriteConflict` en `ALARM` no invalida la ventana; una DLQ en `ALARM` sí.
+5. **#115 y #83** siguen abiertos hasta que revise los resultados de P-15.
+6. **Etapa 5:** continúa sin desplegar. Las revisiones de los bloques 5a y 5b siguen pendientes.
+
+### Prompt para Codex
+
+```text
+Repositorio FrancisU20/CodelabsElectronicInvoicing. Lee AGENTS.md y docs/reviews/block-4c.md, secciones «Revisión de P-15 · contención del feed en el importador» y «Revisión de H18–H19 · corrección de la contención del feed (#135)». No escribas que Claude aprobó nada salvo que exista el archivo del dictamen y lo enlaces.
+
+AUTORIZACIÓN PERMANENTE DE FRANCISCO:
+- Fusiona en dev tus PR documentales con Quality en verde (merge commit, sin force push).
+- Despliega en dev y ejecuta pruebas integration en dev con el perfil codelabs-invoicing-dev. Antes de cada operación, aws sts get-caller-identity. Si SSO caducó, detente y pide solo eso.
+- Decide los detalles técnicos sin preguntar, dentro de los dictámenes.
+
+LÍMITES:
+- Nunca master, prod, celcer ni producción del SRI.
+- El único SHA desplegable es 1e21bdd. Nunca despliegues 08c2d82 ni el head de dev: la etapa 5 no tiene autorización de despliegue.
+- Sin purgas, cancelaciones ni edición manual de checkpoints, filas, series o colas.
+- Máximo dos rondas por puerta.
+- Sin secretos, IDs de cuenta, ARN ni datos personales en commits, issues o reportes; solo agregados y huellas.
+
+PASO 0 · Registrar el dictamen
+- Rama docs/issue-115-h18-h19-review desde origin/dev.
+- Copia docs/reviews/block-4c.md tal cual desde el checkout principal y verifica con cmp.
+- PR documental con «Refs #115». Fusiónalo.
+
+PASO 1 · Despliegue de 1e21bdd
+- Worktree limpio en 1e21bdd.
+- git diff --stat 446b8d8 1e21bdd -- src infra: solo batch_importer.py, batch_source.py y row_contention.py.
+- cdk diff sin contexto contra dev:
+  - Foundation, OIDC y Simulators sin diferencias;
+  - en Stage 2, solo las 16 funciones Lambda con cambio de código y metadatos del asset;
+  - sin IAM, sin reemplazos, sin recursos nuevos ni eliminados y sin INVOICING_IMPORT_HALT_AT_ROW.
+  Cualquier otra diferencia: detente y repórtala.
+- Despliega solo Stage 2. Verifica UPDATE_COMPLETE y que la plantilla desplegada es igual a la sintetizada.
+
+PASO 2 · Recuperación del lote anterior (huella f9efe4a9a443)
+- Sin intervención: deja que la entrega SQS o el reconciliador lo retome.
+- Muestrea importedThrough cada pocos minutos. Debe ser no decreciente y no debe aparecer intent_consumer_failure con PreconditionFailed. RowContention y FeedWriteConflict, solo como agregados.
+- Si aparece un error_type distinto de RowContention, detente y repórtalo.
+- Al terminar verifica:
+  - IMPORT DONE e importedThrough = rowCount;
+  - closedAt y countsAreFinal;
+  - 10.000 ITEM#;
+  - todas las filas en estado terminal;
+  - un número por documento en cada serie;
+  - SEQ# contiguas en la ventana.
+- DLQ: si hay mensajes de este IMPORT, después de DONE reenvíalos a la cola de origen con un move task, sin purgar. Comprueba que se reconozcan como ALREADY_DONE o IGNORED.
+- Estado final: DLQ en 0, alarmas de DLQ en OK y las doce colas vacías.
+- Evidencia en docs/reports/stage-4-dev-evidence.md, sección «Recuperación bajo contención» (no es P-15). PR documental y fusiona.
+
+PASO 3 · Repetición de P-15
+Aplica las ocho «Condiciones de P-15 (T4.17)» con los cambios de la sección 5 de la revisión de P-15:
+- Ventana exclusiva y CloudTrail LookupEvents legible, comprobado antes del envío.
+- Despliega solo Stage 2 desde 1e21bdd con -c invoicing:loadRestartRun=<run nuevo de 16 hexadecimales en minúscula>. En cdk diff, el único cambio es la variable del importador. Confirma el arranque en frío con Init Duration.
+- Cuatro series nuevas en establecimientos exclusivos (2.500 números cada una) y una serie de caja, todas inicializadas con corte cero antes de admitir. No reutilices las del intento anterior.
+- Fases submit, sample y cashier concurrentes. verify al menos 15 minutos después del fin de la ventana. Debe acreditar checkpointCut = 5000, la reanudación desde 5000 e IMPORT DONE.
+- Una alarma FeedWriteConflict en ALARM no invalida la ventana; una DLQ en ALARM sí.
+- Agregados adicionales:
+  - suma de FeedWriteConflict;
+  - número de RowContention;
+  - invocaciones del importador con sus resumedAt (5000 tras el corte; las demás, checkpoints parciales crecientes);
+  - tasa de avance de lastSeq del emisor;
+  - error_type distintos de RowContention, si los hay.
+- Al terminar, pase o falle, retira el contexto, redespliega Stage 2 sin contexto desde 1e21bdd y verifica que la variable no está.
+- Evidencia agregada en docs/reports/T4.17.md y en #115. PR documental y fusiona.
+- No cierres #115 ni #83.
+
+EN PARALELO · Etapa 5
+- Continúa los carriles según docs/reviews/stage-5-plan.md, fusionando en verde y sin desplegar.
+- Al completar 5a (T5.2–T5.8) o 5b (T5.9–T5.13), detén ese carril y pide la revisión del bloque.
+
+Antes de cada push: ruff check, ruff format --check, mypy --strict src infra simulators tests, pytest -m "not integration", fab guard --target origin/dev, cdk synth --no-lookups con los destinos de ejemplo sin credenciales y escaneo de secretos.
+Código en inglés, sin comentarios, sin bucles, sin else tras return, un tipo por archivo.
+
+Informe final en español:
+- PR y SHA.
+- SHA desplegado y resumen del cdk diff de cada despliegue.
+- Evidencia del drenaje.
+- Resultados de P-15 con todos los agregados.
+- Issues cerrados y abiertos.
+- Bloque «Para Claude» con el texto exacto para pedir:
+  (1) la revisión de los resultados de P-15;
+  (2) cuando corresponda, la revisión de los bloques 5a y/o 5b.
+```
