@@ -324,6 +324,13 @@
 | §4.1, §6.2, §7.2, §7.4, §17 P-02(e) · T5.6 | Abandono de A, recuperación de B y un avance de serie en tres variantes. Conservar SUPERSEDED, bloquear ante doble commit o ausencia de evidencia y comprobar dueño y estado al borrar | `test_restore_activates_the_committed_winner_after_abandonment`, `test_restore_preserves_superseded_owner_decision`, `test_restore_blocks_when_the_owner_cannot_be_released`, `test_restore_release_is_conditional_at_write_time`, `test_restore_owners_gate_rechecks_the_winner_without_repairing_it` |
 | §5.1, §7.2–4, §17 P-05 · T5.7 | Serie restaurada antes del 1042, permiso pendiente en competencia con 1043, revisión autorizada y bloqueo ante evidencia incompleta | `test_restore_rebuilds_the_pending_correction_before_racing_the_next_turn`, `test_restore_reconciles_an_already_authorized_correction_as_done`, `test_restore_does_not_qualify_a_series_without_last_dispatch_evidence` |
 
+### T4.21
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §8, §10.4 | Corrección T4.21 | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due`, `test_reconciliation_page_serves_interactive_records_before_bulk_ones`, `test_invalid_checkpoint_restarts_the_pass_without_operator_repair`, `test_reconcile_record_failure_notifies_operations_after_one_error` |
+| §7.1, §8, §10.4 | Reconciliación con avance persistente | `test_reconciliation_resumes_after_a_budget_without_chasing_new_due_records`, `test_failed_page_is_replayed_without_repeating_its_predecessor`, `test_late_owner_cannot_overwrite_a_newer_reconciliation_checkpoint`, `test_reconciliation_checkpoint_access_is_exclusive_and_environment_scoped` |
+
 ### T4.18 · Amplificación masiva
 
 | Sección | Comportamiento | Pruebas |

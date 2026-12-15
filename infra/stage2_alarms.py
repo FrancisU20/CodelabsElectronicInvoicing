@@ -10,6 +10,7 @@ from constructs import Construct
 from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
+from invoicing.application.reconcile_failure import FAILURE_METRIC
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
@@ -43,6 +44,12 @@ def create_alarms(
 ) -> None:
     alarms = (
         *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
+        _alarm(
+            scope,
+            FAILURE_METRIC,
+            _metric(deployment, FAILURE_METRIC).with_(period=Duration.minutes(5)),
+            1,
+        ),
         *(_credits(scope, deployment, level) for level in (50, 20, 5)),
         _alarm(
             scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
