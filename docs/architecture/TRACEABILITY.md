@@ -289,3 +289,9 @@
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
 | §7.1, §7.2, §7.3, §8, §17 P-14(a–e) | Exclusión por serie con importación e interacción de caja | `test_imported_slot_wait_preserves_order_and_control_capacity`, `test_import_restart_cannot_release_uncertain_turn_before_query`, `test_imported_r1_preserves_fiscal_identity_and_advances_once`, `test_imported_gap_requires_wait_or_a_void_before_dispatch`, `test_imported_decreasing_dates_conflict_regardless_of_arrival`, `test_late_correction_excludes_next_batch_row_and_preserves_cursor`, `test_dev_measures_mixed_series_with_attempt_evidence` |
+
+### T4.17 · Ensayo de carga
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §7.1, §7.2, §8, §13, §17 P-15 | Reinicio controlado, conteos por estado, trazabilidad, límites y medición de carga | `test_load_generator_spreads_unique_sequences_over_multiple_series`, `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_load_measurement_enforces_every_second_and_reports_budget_delta`, `test_dev_load_with_concurrent_cashier_and_halfway_restart` |
