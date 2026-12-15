@@ -423,7 +423,11 @@ class SeriesTurns:
             else ()
         )
         return OutboxEffect(
-            (patch, *credit_release, *append_feed(self._store, document.progress, status, now))
+            (
+                patch,
+                *credit_release,
+                *append_feed(self._store, document.progress, status, now, error_code=code),
+            )
         )
 
 

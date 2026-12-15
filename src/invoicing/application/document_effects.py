@@ -40,6 +40,7 @@ def append_feed(
     missing_sequential: int | None = None,
     following: tuple[DocumentProgress, FiscalStatus] | None = None,
     event_type: FeedEventType | None = None,
+    error_code: str | None = None,
 ) -> tuple[StateOperation, ...]:
     head = feed_head(document.target)
     current = store.get_strong(head)
@@ -47,14 +48,18 @@ def append_feed(
     if type(previous) is not int:
         raise AdmissionError(UNAVAILABLE)
     sequence = previous + 1
-    event, projection = _feed_records(document, status, at, sequence, missing_sequential)
+    event, projection = _feed_records(
+        document, status, at, sequence, missing_sequential, error_code
+    )
     if event_type is not None:
         typed_event = StateItem(event.key, {**event.state_item.attributes, "eventType": event_type})
         return _advance_feed_head(head, current, previous, sequence), StatePut(
             typed_event, (ABSENT,)
         )
     first = event, projection
-    changes = transition(store, document, status) if status != FiscalStatus.ACCEPTED else ()
+    changes = (
+        transition(store, document, status, error_code) if status != FiscalStatus.ACCEPTED else ()
+    )
     if following is None:
         return _advance_feed_head(head, current, previous, sequence), *first, *changes
     successor, successor_status = following
@@ -76,11 +81,13 @@ def _feed_records(
     at: datetime,
     sequence: int,
     missing_sequential: int | None,
+    error_code: str | None = None,
 ) -> tuple[StatePut, StatePut]:
     partition = feed_head(document.target).partition_key
     fields: dict[str, StateValue] = {
         "eventId": encode_ulid(at, randbits(ULID_ENTROPY_BITS)),
         "seq": sequence,
+        **({"errorCode": error_code} if error_code else {}),
         "documentId": document.identifier,
         "fiscalStatus": status,
         "revision": document.revision,

@@ -40,6 +40,7 @@ from invoicing.application.admission.modified_document_reference import (
 from invoicing.application.admission.prepare_correction import prepare_correction
 from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.due_index import epoch_ms
+from invoicing.application.series.series_error_code import conflict_code
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
 from invoicing.domain.document_family import DocumentFamily
@@ -130,7 +131,8 @@ class AdmissionService:
         status = header.attributes["fiscalStatus"]
         if status == FiscalStatus.ADMISSION_PENDING:
             return self._accepted(document_id)
-        return AdmissionOutcome(document_id, FiscalStatus(str(status)))
+        code = conflict_code(str(status), header.attributes.get("errorCode"))
+        return AdmissionOutcome(document_id, FiscalStatus(str(status)), error_code=code)
 
     def confirmed_header(
         self, scope: AdmissionScope, identifier: str, *, batch: bool = False

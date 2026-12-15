@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from invoicing.application.feed.feed_error import UNAVAILABLE, FeedError
 from invoicing.application.feed.feed_event_type import FeedEventType
+from invoicing.application.series.series_error_code import conflict_code
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_item import StateItem
@@ -16,6 +17,7 @@ class FeedEntry:
     fiscal_status: FiscalStatus
     missing_sequential: int | None = None
     event_type: FeedEventType | None = None
+    error_code: str | None = None
 
     @classmethod
     def read(cls, item: StateItem) -> "FeedEntry":
@@ -44,6 +46,7 @@ class FeedEntry:
                     FeedEventType(kind)
                     if isinstance(kind, str) and kind in FeedEventType
                     else None,
+                    conflict_code(status, item.attributes.get("errorCode")),
                 )
             case _:
                 raise FeedError(UNAVAILABLE)
@@ -55,6 +58,7 @@ class FeedEntry:
             "documentId": self.document_id,
             "revision": self.revision,
             "fiscalStatus": self.fiscal_status,
+            **({"errorCode": self.error_code} if self.error_code else {}),
             **({"eventType": self.event_type} if self.event_type is not None else {}),
             **(
                 {"missingSequential": self.missing_sequential}
