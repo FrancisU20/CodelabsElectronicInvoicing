@@ -2,15 +2,23 @@ from collections.abc import Callable
 from logging import getLogger
 
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
-from invoicing.application.admission.admission_records import BATCH_PREFIX, admission_key_from_state
+from invoicing.application.admission.admission_records import (
+    BATCH_PREFIX,
+    DOCUMENT_PREFIX,
+    admission_key_from_state,
+)
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
+from invoicing.application.reconcile_failure import report_failure
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
@@ -26,11 +34,13 @@ class DueReconciler:
         outbox: OutboxPublisher,
         clock: Clock,
         *,
+        observer: TransitionObserver | None = None,
         suppressions: Callable[[StateKey], bool] | None = None,
         document_actions: ActionAdmission | None = None,
         rejections: RejectionMonitor | None = None,
         batches: BatchLifecycle | None = None,
     ) -> None:
+        self._observer = observer
         self._store = store
         self._admissions = admissions
         self._outbox = outbox
@@ -44,8 +54,20 @@ class DueReconciler:
         self, environment: FiscalEnvironment, shard: str, cursor: DueCursor | None = None
     ) -> tuple[int, DueCursor | None]:
         page = self._store.query_due(shard, epoch_ms(self._clock.now()), cursor)
-        applied = sum(self._reconcile(key, environment) for key in page.keys)
-        return applied, page.cursor
+        return self.reconcile_page(environment, page.keys), page.cursor
+
+    def reconcile_page(self, environment: FiscalEnvironment, keys: tuple[StateKey, ...]) -> int:
+        ordered = sorted(keys, key=_bulk_candidate)
+        return sum(self._reconcile_isolated(key, environment) for key in ordered)
+
+    def _reconcile_isolated(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        try:
+            return self._reconcile(key, environment)
+        except InjectedFault:
+            raise
+        except Exception as error:
+            report_failure("reconcile_record_failure", key, error, self._observer)
+            return False
 
     def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
         if (
@@ -68,3 +90,11 @@ class DueReconciler:
             return self._rejections.reconcile(key, environment)
         LOGGER.warning("unknown_due_record")
         return False
+
+
+def _bulk_candidate(key: StateKey) -> bool:
+    return key.sort_key.startswith(INTENT_PREFIX) and (
+        key.partition_key.startswith(BATCH_PREFIX)
+        or lane_for(key.partition_key.removeprefix(DOCUMENT_PREFIX), DispatchLane.INTERACTIVE)
+        == DispatchLane.BULK
+    )

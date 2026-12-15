@@ -9,6 +9,7 @@ from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_key import StateKey
 
 CLAIM_SECONDS = 30
@@ -99,4 +100,8 @@ def _observe(runtime: Runtime, record: JsonValue) -> None:
                 and isinstance(entry, dict)
                 and isinstance(entry.get("S"), str)
             }
+            if "batchId" in new and states.intersection(
+                {FiscalStatus.SRI_RECEIVED, FiscalStatus.RETURNED}
+            ):
+                runtime.observer.increment("BulkFiscalProgress")
             tuple(map(runtime.observer.increment, states & _TRANSITION_METRICS))
