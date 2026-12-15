@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -6,12 +7,16 @@ import pytest
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.series.bulk_turns import guarded_hold, wake_after_conflict
+from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_turns import ORDER_HOLD_MAX
+from invoicing.application.series.series_updates import DELEGATED_TURN, hold_document
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_batch_order import RECEIVED, _mixed
@@ -171,3 +176,80 @@ def test_conflict_does_not_duplicate_the_active_gap_watcher() -> None:
     assert series.attributes(SERIES.counter)["gapDocumentId"] == second
     assert bulk.delays().count(int(ORDER_HOLD_MAX.total_seconds())) == 3
     receiver.receive.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["grant", "gap_owner", "revision"])
+def test_guarded_hold_excludes_declared_cases(case: str) -> None:
+    signed, _, batch = _mixed(_successor(1), _successor(2))
+    series = signed.series
+    identifier = row_document_id(batch.message.resource_id, 3)
+    header = document_header_key(identifier)
+    revision = 2 if case == "revision" else 1
+    series.state.transact((StatePatch(header, StateChanges(assign={"revision": revision})),))
+    document = series.turns.load(DocumentProgress(SCOPE.target, identifier, revision))
+    stored = series.state.get_strong(SERIES.counter)
+    assert document and stored
+    candidate = replace(document, granted_signing=case == "grant")
+    cursor = replace(
+        SeriesCounter.read(stored), gap_document=identifier if case == "gap_owner" else None
+    )
+    hold = hold_document(candidate, 1000, series.observer)
+    assert guarded_hold(series.state, candidate, cursor, hold) == ()
+
+
+def test_predecessor_index_reassignment_rejects_the_wait() -> None:
+    signed, _, batch = _mixed(_successor(1), _successor(2))
+    series = signed.series
+    identifier = row_document_id(batch.message.resource_id, 3)
+    document = series.turns.load(DocumentProgress(SCOPE.target, identifier, 1))
+    assert document
+    prepared = series.turns.prepare(document)
+    assert prepared.retry_at is None
+    series.state.transact(
+        (
+            StatePatch(
+                SERIES.number(FIRST_NUMBER + 1), StateChanges(assign={"documentId": identifier})
+            ),
+        )
+    )
+    with pytest.raises(PreconditionFailed):
+        series.state.transact(prepared.operations)
+
+
+@pytest.mark.parametrize("case", ["accepted", "absent"])
+def test_conflict_wake_rejects_a_successor_that_changed_after_reading(case: str) -> None:
+    signed, _, batch = _mixed(_successor(1), _successor(2))
+    series = signed.series
+    first, second = (row_document_id(batch.message.resource_id, index) for index in (2, 3))
+    document = series.turns.load(DocumentProgress(SCOPE.target, first, 1))
+    assert document
+    index = SERIES.number(FIRST_NUMBER + 2)
+    stored = series.state.get_strong(index)
+    assert stored
+    if case == "absent":
+        series.state.transact((StateDelete(index),))
+    guards = wake_after_conflict(series.state, document, series.clock.now())
+    assert guards
+    change = (
+        StatePut(stored)
+        if case == "absent"
+        else StatePatch(
+            document_header_key(second),
+            StateChanges(assign={"fiscalStatus": FiscalStatus.ORDER_HOLD}),
+        )
+    )
+    series.state.transact((change,))
+    with pytest.raises(PreconditionFailed):
+        series.state.transact(guards)
+
+
+def test_conflict_wake_clears_the_delegation_marker() -> None:
+    signed, _, batch = _mixed(_successor(1), _successor(2))
+    series = signed.series
+    first, second = (row_document_id(batch.message.resource_id, index) for index in (2, 3))
+    document = series.turns.load(DocumentProgress(SCOPE.target, first, 1))
+    assert document
+    assert series.start(second) == OutboxEffectOutcome.APPLIED
+    assert series.attributes(document_header_key(second))[DELEGATED_TURN] is True
+    series.state.transact(wake_after_conflict(series.state, document, series.clock.now()))
+    assert DELEGATED_TURN not in series.attributes(document_header_key(second))
