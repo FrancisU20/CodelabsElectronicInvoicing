@@ -5,7 +5,11 @@ from sched import scheduler
 from time import time
 
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
-from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS, RECEIVE_OPERATION
+from invoicing.application.dispatch.dispatch_settings import (
+    CERTIFICATION_LIMITS,
+    RECEIVE_OPERATION,
+    DispatchSettings,
+)
 from invoicing.application.dispatch.soap_limiter import BULK_CALLS, CALLS, HOLDER, LEASE
 from invoicing.ports.state.state_range import StateRange
 from tests.integration.dev_batch import DevBatch
@@ -46,14 +50,20 @@ def _slots(dev: DevBatch, partition: str, instant: int) -> set[int]:
     }
 
 
-def _snapshot(dev: DevBatch, operation: str, second: int) -> list[int]:
+def _snapshot(
+    dev: DevBatch, operation: str, second: int, limits: DispatchSettings = CERTIFICATION_LIMITS
+) -> list[int]:
     environment = f"SOAP_LIMIT#{dev.scope.environment}#{operation}"
     issuer = f"{environment}#ISSUER#{dev.scope.issuer_id}"
     instant = int(time() * 1000)
     active = _slots(dev, environment, instant)
     own = _slots(dev, issuer, instant)
-    capacity = CERTIFICATION_LIMITS.environment_slots - CERTIFICATION_LIMITS.reserved_slots
-    global_counts = _read(dev, environment, f"SHARD#0#{second}")
+    capacity = limits.environment_slots - limits.reserved_slots
+    global_counts = [
+        row
+        for shard in range(limits.shards)
+        for row in _read(dev, environment, f"SHARD#{shard}#{second}")
+    ]
     local_counts = _read(dev, issuer, f"WINDOW#{second}")
     return [
         len(active),

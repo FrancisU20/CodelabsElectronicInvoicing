@@ -132,6 +132,10 @@ def test_load_measurement_enforces_every_second_and_reports_budget_delta() -> No
         put_price_per_thousand=0.01,
     )
     timings = [900.0] * 20
+    with pytest.raises(AssertionError, match="Signer sources"):
+        replace(metrics, sts_seconds=[]).measure(200, timings)
+    with pytest.raises(AssertionError, match="Signer sources"):
+        replace(metrics, ssm_seconds=[]).measure(200, timings)
     measured = metrics.measure(200, timings)
     assert (
         measured["extraPuts"] == 0

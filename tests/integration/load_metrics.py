@@ -26,6 +26,7 @@ class LoadMetrics:
     def measure(self, size: int, cashier_ms: list[float]) -> dict[str, float]:
         assert self.cold_starts > 0 and self.restarted_at == size // 2
         assert self.registered_bulk and sum(self.registered_bulk) >= size
+        assert self.sts_seconds and self.ssm_seconds, "Signer sources unavailable"
         self._cold_budget(self.sts_seconds, 600)
         self._cold_budget(self.ssm_seconds, 40)
 
@@ -48,9 +49,8 @@ class LoadMetrics:
         }
 
     def _cold_budget(self, seconds: list[int], limit: int) -> None:
-        if seconds:
-            assert len(seconds) == len(self.registered_bulk)
-            assert 0 < max(seconds) <= limit and min(seconds) >= 0
+        assert len(seconds) == len(self.registered_bulk)
+        assert 0 < max(seconds) <= limit and min(seconds) >= 0
 
     def _throughput(self, size: int) -> dict[str, float]:
         limits = CERTIFICATION_LIMITS
