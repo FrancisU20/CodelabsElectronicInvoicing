@@ -51,6 +51,14 @@ class DynamoStateStore:
             },
             "Limit": limit,
         }
+        if key_range.equal is not None:
+            field, expected = key_range.equal
+            request["FilterExpression"] = "#field = :match"
+            request["ExpressionAttributeNames"] = {"#field": field}
+            request["ExpressionAttributeValues"] = {
+                **request["ExpressionAttributeValues"],
+                ":match": {"S": expected},
+            }
         if after is not None:
             request["ExclusiveStartKey"] = key_fields(StateKey(key_range.partition_key, after))
         response = self._client.query(**request)

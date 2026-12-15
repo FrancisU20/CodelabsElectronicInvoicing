@@ -20,11 +20,14 @@ WAYBILL = "waybills"
 WITHHOLDING = "withholding-certificates"
 CORRECTIONS = "corrections"
 BATCHES = "batches"
+BATCH = "batch"
+BATCH_ITEMS = "items"
+BATCH_READS = {BATCH, BATCH_ITEMS}
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
 DOCUMENT_PATH = re.compile(r"/v1/documents/([^/]+)(?:/([^/]+))?")
-BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/items)?")
+BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/(items))?")
 SERIES_PATH = re.compile(r"series/[^/]+/gap-resolutions")
 ISSUER_ROUTES = {
     ("POST", INVOICE): WRITE,
@@ -70,7 +73,11 @@ class M2mRoute:
             scope = DOCUMENT_ROUTES.get((method, action))
             return cls(scope, action, _identifier(document[1])) if scope else None
         batch = BATCH_PATH.fullmatch(path)
-        return cls(READ, "batch", _identifier(batch[1])) if batch and method == "GET" else None
+        return (
+            cls(READ, batch[2] or BATCH, _identifier(batch[1]))
+            if batch and method == "GET"
+            else None
+        )
 
 
 def _identifier(segment: str) -> str:
