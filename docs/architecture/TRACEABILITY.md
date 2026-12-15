@@ -160,6 +160,14 @@
 | §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
 | §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |
 
+### T4.2 · Reserva en línea de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1 P-02(a), §7.5 | Reanudar con las filas y el contexto originales sin trabajo ni feed | `test_batch_reservation_resumes_original_anchor` |
+| §6.2 P-02(c), §7.1 | Propiedad exclusiva de la referencia y del ID, sin TTL ni reserva por fila | `test_batch_reservation_supersedes_losing_anchor` |
+| §6.2 | Impedir el cambio de referencia con el mismo transporte y hash | `test_batch_reservation_prevents_redirecting_transport_to_another_reference` |
+
 ### T3.8 · Liquidación de compra
 
 | Sección | Comportamiento | Pruebas |

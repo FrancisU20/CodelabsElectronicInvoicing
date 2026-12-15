@@ -5,10 +5,12 @@ from invoicing.application.admission.admission_error import UNAVAILABLE, Admissi
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
+    batch_header_key,
     business_key,
     document_header_key,
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.correction_identity import (
     CORRECTION_OPERATION,
@@ -76,8 +78,10 @@ class AdmissionState:
         self._store = store
         self._observer = observer
 
-    def header(self, identifier: str) -> StateItem | None:
-        return self._store.get_strong(document_header_key(identifier))
+    def header(self, identifier: str, *, batch: bool = False) -> StateItem | None:
+        return self._store.get_strong(
+            batch_header_key(identifier) if batch else document_header_key(identifier)
+        )
 
     def reservation(self, target: AdmissionTarget, external_id: str) -> BusinessReservation | None:
         return self.reservation_for(business_key(target, external_id))
@@ -105,52 +109,54 @@ class AdmissionState:
 
     def reserve(
         self,
-        request: InvoiceRequest,
+        request: InvoiceRequest | BatchRequest,
         anchor: AdmissionAnchor,
         at: datetime,
         *,
         credit_limit: NoteReservation | None = None,
     ) -> None:
         key, identifier = request.admission_key, anchor.document_id
-        correction = request.correction
-        header_reservation = (
-            _pending_header(request, anchor, credit_limit)
-            if correction is None
-            else hold_correction(self._store, request, correction)
+        correction = request.correction if isinstance(request, InvoiceRequest) else None
+        admission = _pending_admission(request, anchor, at)
+        reference = _create(
+            request.reservation_key,
+            {
+                "state": ReservationState.RESERVED,
+                "resourceId": identifier,
+                "ownerAdmissionKey": key,
+                "payloadHash": anchor.digest,
+                **correction_fields(correction),
+            },
         )
-        self._store.transact(
-            (
-                _create(
-                    admission_state_key(key),
-                    {
-                        "state": AdmissionRecordState.PENDING,
-                        "resourceId": identifier,
-                        "operation": request.operation,
-                        **correction_fields(correction),
-                        "issuerId": request.scope.issuer_id,
-                        "fiscalEnvironment": request.scope.environment,
-                        DUE_PARTITION: due_shard(request.scope.environment, key),
-                        DUE_TIME: epoch_ms(at + ADMISSION_TIMEOUT),
-                    },
-                ),
-                _create(
-                    request.reservation_key,
-                    {
-                        "state": ReservationState.RESERVED,
-                        "resourceId": identifier,
-                        "ownerAdmissionKey": key,
-                        "payloadHash": anchor.digest,
-                        **correction_fields(correction),
-                    },
-                ),
-                header_reservation,
-                *(
-                    (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
-                    if credit_limit is not None
-                    else ()
-                ),
+        operations: tuple[StateOperation, ...] = (
+            admission,
+            reference,
+            self._reserve_header(request, anchor, credit_limit),
+        )
+        if credit_limit is not None:
+            operations += (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
+        self._store.transact(operations)
+
+    def _reserve_header(
+        self,
+        request: InvoiceRequest | BatchRequest,
+        anchor: AdmissionAnchor,
+        limit: NoteReservation | None,
+    ) -> StatePut | StatePatch:
+        if isinstance(request, BatchRequest):
+            return _create(
+                batch_header_key(anchor.document_id),
+                {
+                    "batchExternalId": request.business_reference,
+                    "documentType": request.family,
+                    "rowCount": request.row_count,
+                    "importedThrough": 0,
+                    **_header_fields(request, anchor),
+                },
             )
-        )
+        if request.correction is not None:
+            return hold_correction(self._store, request, request.correction)
+        return _pending_header(request, anchor, limit)
 
     def activate(
         self,
@@ -423,6 +429,41 @@ def _change(
     )
 
 
+def _pending_admission(
+    request: InvoiceRequest | BatchRequest, anchor: AdmissionAnchor, at: datetime
+) -> StatePut:
+    key = request.admission_key
+    return _create(
+        admission_state_key(key),
+        {
+            "state": AdmissionRecordState.PENDING,
+            "resourceId": anchor.document_id,
+            "operation": request.operation,
+            **correction_fields(
+                request.correction if isinstance(request, InvoiceRequest) else None
+            ),
+            "issuerId": request.scope.issuer_id,
+            "fiscalEnvironment": request.scope.environment,
+            DUE_PARTITION: due_shard(request.scope.environment, key),
+            DUE_TIME: epoch_ms(at + ADMISSION_TIMEOUT),
+        },
+    )
+
+
+def _header_fields(
+    request: InvoiceRequest | BatchRequest, anchor: AdmissionAnchor
+) -> dict[str, StateValue]:
+    return {
+        "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
+        "fiscalEnvironment": request.scope.environment,
+        "issuerId": request.scope.issuer_id,
+        "admissionKey": request.admission_key,
+        "activationGeneration": anchor.activation_generation,
+        **({"clientId": anchor.client_id} if anchor.client_id is not None else {}),
+        "revision": INITIAL_REVISION,
+    }
+
+
 def _pending_header(
     request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
 ) -> StatePut:
@@ -431,14 +472,8 @@ def _pending_header(
         {
             **credit_invoice_snapshot(request.payload),
             **(_credit_reference(request, limit) if limit is not None else {}),
-            "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
-            "fiscalEnvironment": request.scope.environment,
-            "issuerId": request.scope.issuer_id,
-            "admissionKey": request.admission_key,
+            **_header_fields(request, anchor),
             "externalId": request.external_id,
-            "activationGeneration": anchor.activation_generation,
-            **({"clientId": anchor.client_id} if anchor.client_id is not None else {}),
-            "revision": INITIAL_REVISION,
             "seriesKey": request.number.series.partition,
             "sequential": request.number.sequential,
             "issueDate": request.number.issue_date.isoformat(),

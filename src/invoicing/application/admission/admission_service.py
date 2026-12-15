@@ -22,6 +22,7 @@ from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
+from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.credit_note_limit import NoteReservation
 from invoicing.application.admission.decision_outcome import DecisionOutcome
@@ -48,6 +49,11 @@ from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
 from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.write_conflict import WriteConflict
+
+type AdmissionRequest = InvoiceRequest | BatchRequest
+type ReservationResult = (
+    tuple[AdmissionAnchor, BusinessReservation | AdmissionDecision] | AdmissionOutcome
+)
 
 AFTER_ANCHOR = FaultPoint("admission.after_anchor")
 AFTER_RESERVATION = FaultPoint("admission.after_reservation")
@@ -82,7 +88,13 @@ class AdmissionService:
         if not environment_allows_family(request.family, request.scope.environment):
             raise AdmissionError(PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED)
         try:
-            return self._admit(request, before_anchor)
+            reserved = self.reserve(request, before_anchor)
+            if isinstance(reserved, AdmissionOutcome):
+                return reserved
+            anchor, progress = reserved
+            if isinstance(progress, AdmissionDecision):
+                return self._resolve(request, anchor, progress, replay=True)
+            return self._commit(request, anchor, progress)
         except WriteConflict:
             raise AdmissionError(IN_PROGRESS) from None
 
@@ -115,9 +127,11 @@ class AdmissionService:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def _admit(
-        self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
-    ) -> AdmissionOutcome:
+    def reserve(
+        self,
+        request: AdmissionRequest,
+        before_anchor: Callable[[InvoiceRequest], None] | None = None,
+    ) -> ReservationResult:
         limit = None
         anchor = self._journal.anchor(request.scope.target, request.admission_key)
         if anchor is None:
@@ -128,16 +142,36 @@ class AdmissionService:
                     return self._business_replay(request, existing)
         if anchor is None:
             anchor, limit = self._create_anchor(request, before_anchor)
+        if (
+            isinstance(request, BatchRequest)
+            and anchor.business_reference != request.business_reference
+        ):
+            raise AdmissionError(KEY_REUSED)
         if request.digest != anchor.digest:
             raise AdmissionError(KEY_REUSED)
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
-            return self._resolve(request, anchor, decision, replay=True)
-        return self._reserve_and_commit(request, anchor, limit)
+            return anchor, decision
+        return anchor, self._claim(request, anchor, limit)
 
     def _create_anchor(
-        self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
+        self, request: AdmissionRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> tuple[AdmissionAnchor, NoteReservation | None]:
+        limit = None
+        if isinstance(request, InvoiceRequest):
+            request, limit = self._prepare_invoice(request, before_anchor)
+        identifier = (
+            request.correction.document_id
+            if isinstance(request, InvoiceRequest) and request.correction is not None
+            else encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
+        )
+        anchor = self._journal.create_anchor(request, identifier)
+        self._faults.hit(AFTER_ANCHOR)
+        return anchor, limit
+
+    def _prepare_invoice(
+        self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
+    ) -> tuple[InvoiceRequest, NoteReservation | None]:
         limit = None
         if request.correction is not None:
             request = prepare_correction(self._store, self._journal, request)
@@ -158,14 +192,7 @@ class AdmissionService:
             self._validate_size(request)
         if before_anchor is not None:
             before_anchor(request)
-        identifier = (
-            request.correction.document_id
-            if request.correction is not None
-            else encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
-        )
-        anchor = self._journal.create_anchor(request, identifier)
-        self._faults.hit(AFTER_ANCHOR)
-        return anchor, limit
+        return request, limit
 
     def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
@@ -173,19 +200,25 @@ class AdmissionService:
         if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
             raise AdmissionError(INVALID_REQUEST)
 
-    def _reserve_and_commit(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
-    ) -> AdmissionOutcome:
+    def _claim(
+        self, request: AdmissionRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
+    ) -> BusinessReservation | AdmissionDecision:
         reservation = self._state.reservation_for(request.reservation_key)
         if reservation is None:
             reservation = self._reserve(request, anchor, limit)
         if reservation is None:
             raise AdmissionError(IN_PROGRESS)
         if reservation.owner != request.admission_key:
-            return self._supersede(request, anchor, reservation)
+            superseded = AdmissionDecision(DecisionOutcome.SUPERSEDED, reservation.document_id)
+            return self._journal.record(request.scope.target, request.admission_key, superseded)
         if reservation.document_id != anchor.document_id or reservation.digest != anchor.digest:
             raise AdmissionError(UNAVAILABLE)
         self._faults.hit(AFTER_RESERVATION)
+        return reservation
+
+    def _commit(
+        self, request: InvoiceRequest, anchor: AdmissionAnchor, reservation: BusinessReservation
+    ) -> AdmissionOutcome:
         existing = self._journal.decision(request.scope.target, request.admission_key)
         if existing is not None:
             return self._resolve(request, anchor, existing, replay=True)
@@ -204,27 +237,25 @@ class AdmissionService:
         return self._resolve(request, anchor, stored, replay=stored is not decision)
 
     def _reserve(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
+        self, request: AdmissionRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
     ) -> BusinessReservation | None:
-        new_note = (
-            request.family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
-            and request.correction is None
+        note = (
+            request
+            if (
+                isinstance(request, InvoiceRequest)
+                and request.family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
+                and request.correction is None
+            )
+            else None
         )
-        if new_note and limit is None:
-            limit = note_reservation(self._store, request)
+        if note is not None and limit is None:
+            limit = note_reservation(self._store, note)
         with suppress(PreconditionFailed):
             self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
         reservation = self._state.reservation_for(request.reservation_key)
-        if reservation is None and new_note:
-            note_reservation(self._store, request).require_capacity()
+        if reservation is None and note is not None:
+            note_reservation(self._store, note).require_capacity()
         return reservation
-
-    def _supersede(
-        self, request: InvoiceRequest, anchor: AdmissionAnchor, winner: BusinessReservation
-    ) -> AdmissionOutcome:
-        decision = AdmissionDecision(DecisionOutcome.SUPERSEDED, winner.document_id)
-        stored = self._journal.record(request.scope.target, request.admission_key, decision)
-        return self._resolve(request, anchor, stored, replay=True)
 
     def _resolve(
         self,
@@ -289,7 +320,7 @@ class AdmissionService:
         return self._business_replay(request, current)
 
     def _business_replay(
-        self, request: InvoiceRequest, reservation: BusinessReservation
+        self, request: AdmissionRequest, reservation: BusinessReservation
     ) -> AdmissionOutcome:
         if reservation.digest != request.digest:
             raise AdmissionError(BUSINESS_CONFLICT)
@@ -298,13 +329,19 @@ class AdmissionService:
         return self._accepted(
             reservation.document_id,
             replay=True,
+            batch=isinstance(request, BatchRequest),
             revision=reservation.correction.revision if reservation.correction else None,
         )
 
     def _accepted(
-        self, document_id: str, *, replay: bool = False, revision: int | None = None
+        self,
+        document_id: str,
+        *,
+        replay: bool = False,
+        revision: int | None = None,
+        batch: bool = False,
     ) -> AdmissionOutcome:
-        header = self._state.header(document_id)
+        header = self._state.header(document_id, batch=batch)
         status = header.attributes.get("fiscalStatus") if header is not None else None
         if not isinstance(status, str) or status == FiscalStatus.ADMISSION_PENDING:
             return AdmissionOutcome(document_id, FiscalStatus.ACCEPTED, replay, revision)
