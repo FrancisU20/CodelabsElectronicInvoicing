@@ -9,10 +9,10 @@ from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
     manifest_destination,
 )
-from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
-from invoicing.application.batches.import_row import ImportRow
+from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
+from invoicing.application.import_row import ImportRow
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_store import ObjectStore

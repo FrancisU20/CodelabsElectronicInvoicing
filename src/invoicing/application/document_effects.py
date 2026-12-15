@@ -3,7 +3,7 @@ from secrets import randbits
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
-from invoicing.application.batches.batch_counters import combine, transition
+from invoicing.application.batch_counters import combine, transition
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType

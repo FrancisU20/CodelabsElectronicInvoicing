@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from invoicing.application.batches.batch_counters import counts
+from invoicing.application.batch_counters import counts
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.feed.feed_error import FeedError
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome

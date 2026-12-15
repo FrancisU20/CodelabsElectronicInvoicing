@@ -56,3 +56,20 @@ def _is_infrastructure(module: str) -> bool:
     return any(
         module == prefix or module.startswith(f"{prefix}.") for prefix in INFRASTRUCTURE_PACKAGES
     )
+
+
+@pytest.mark.arch("§3 §4.1 §7.1")
+def test_admission_and_shared_operations_do_not_depend_on_batch_workers() -> None:
+    application = SOURCE / "application"
+    consumers = (
+        *application.joinpath("admission").glob("*.py"),
+        *application.glob("batch_*.py"),
+        application / "import_row.py",
+        application / "document_effects.py",
+    )
+    assert not [
+        (path.name, line, module)
+        for path in consumers
+        for line, module in _imports(path)
+        if module.startswith("invoicing.application.batches")
+    ]

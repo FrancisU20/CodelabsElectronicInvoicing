@@ -39,8 +39,8 @@ from tests.acceptance.test_invoice_correction import (
 )
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.acceptance.test_withholding_schema import PAYLOAD, _post, _sign_admitted
+from tests.fakes.soap_receiver import reception_sequence
 
 rig = workers.rig
 delivery = workers.delivery
@@ -236,7 +236,7 @@ def test_guide_ride_describes_transport_and_goods(rig: SigningTestRig, guide_id:
 def test_guide_delivery_shows_transport_start_without_currency(
     rig: SigningTestRig, delivery: GuardRig, guide_id: str
 ) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     workers._dispatch_signed(rig, guide_id)
     _authorize_received(rig, guide_id, 1)
     source = _delivery_source(rig)
@@ -260,7 +260,7 @@ def test_guide_correction_keeps_key_and_checks_gate(
     rig: SigningTestRig, guide_id: str, enabled: bool
 ) -> None:
     key = rig.access_key(guide_id)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, guide_id)
     rig.patch_profile(
         StateChanges(assign={"correctionEnabled": True, REMISSION_GUIDE_ENABLED: enabled})
@@ -275,7 +275,7 @@ def test_guide_correction_keeps_key_and_checks_gate(
         assert rig.series.objects.list_prefix("admissions/", limit=20).objects == before
         return
     assert corrected.status_code == 202 and json.loads(corrected.body)["revision"] == 2
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     _process_revision(rig, guide_id)
     _authorize_received(rig, guide_id, 2)
     assert rig.access_key(guide_id) == key and b"<placa>XYZ5678</placa>" in _revision_xml(rig, key)

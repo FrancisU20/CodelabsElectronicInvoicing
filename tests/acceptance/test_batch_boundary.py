@@ -22,14 +22,15 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_range import StateRange
-from tests.acceptance.test_batch_activation import DEADLINE, _imports, _post, _reconcile
-from tests.acceptance.test_bulk_dispatch import LAST, _advance, _import
+from tests.acceptance.test_batch_activation import DEADLINE
 from tests.acceptance.test_invoice_admission import FEED_HEAD, SCOPE
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _receiver
+from tests.fakes.batch_operations import import_intents, post_batch, reconcile_batch
+from tests.fakes.bulk_dispatch import LAST, advance_bulk, import_batch
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
-from tests.unit.test_manifest_admission import ManifestRig
 
 pytestmark = [
     pytest.mark.arch("§4.1 §6.2 §7.1 §7.5 §17 P-02"),
@@ -52,7 +53,7 @@ def _batch(manifest: bool) -> ManifestRig:
 
 def _interrupt(batch: ManifestRig, point: FaultPoint) -> str:
     with pytest.raises(InjectedFault):
-        _post(batch.service(point), body=batch.body)
+        post_batch(batch.service(point), body=batch.body)
     anchor = batch.journal.anchor(SCOPE.target, batch.request.admission_key)
     assert anchor
     return anchor.document_id
@@ -60,17 +61,17 @@ def _interrupt(batch: ManifestRig, point: FaultPoint) -> str:
 
 def _run_consumers(batch: ManifestRig, identifier: str, *, active: bool) -> None:
     rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
-    receiver = _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
-    intentions = _imports(batch, identifier)
+    receiver = reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
+    intentions = import_intents(batch, identifier)
     assert len(intentions) == int(active)
     document = row_document_id(identifier, 1)
     if intentions:
         intent = OutboxIntent.read(intentions[0], SCOPE.environment)
         assert intent
-        _import(batch, intent, rig)
+        import_batch(batch, intent, rig)
         assert rig.series.attributes(intent.key)["state"] == IntentStatus.DONE
     if rig.series.intents(document):
-        tuple(map(lambda stage: _advance(rig, document), range(3)))
+        tuple(map(lambda stage: advance_bulk(rig, document), range(3)))
     partition = batch_header_key(identifier).partition_key
     rows = batch.store.query_strong(StateRange(partition, "ITEM#", "ITEM#~"), limit=2)
     assert len(rows.items) == int(active)
@@ -94,7 +95,7 @@ def test_batch_cut_exposes_only_decided_work(manifest: bool, point: FaultPoint) 
         _run_consumers(batch, identifier, active=False)
         return
     assert decision and decision.outcome == DecisionOutcome.COMMITTED
-    assert len(_imports(batch, identifier)) == int(point == AFTER_ACTIVATION)
+    assert len(import_intents(batch, identifier)) == int(point == AFTER_ACTIVATION)
     assert queries.read(SCOPE, identifier, None)["id"] == identifier
     _run_consumers(batch, identifier, active=True)
 
@@ -112,11 +113,11 @@ def test_batch_lost_response_activates_once(manifest: bool, recovery: str) -> No
     if recovery == "activator":
         assert activator.activate(key, SCOPE.environment)
     if recovery == "reconciler":
-        assert _reconcile(batch)
+        assert reconcile_batch(batch)
     assert queries.read(SCOPE, identifier, None)["id"] == identifier
     assert not activator.activate(key, SCOPE.environment)
-    assert not _reconcile(batch)
-    replay = _post(batch.service(), body=batch.body)
+    assert not reconcile_batch(batch)
+    replay = post_batch(batch.service(), body=batch.body)
     assert replay.status_code == 202 and json.loads(replay.body)["id"] == identifier
     _run_consumers(batch, identifier, active=True)
 
@@ -125,17 +126,17 @@ def test_batch_competing_transports_materialize_only_the_winner(manifest: bool) 
     batch = _batch(manifest)
     loser = _interrupt(batch, AFTER_ANCHOR)
     with pytest.raises(InjectedFault):
-        _post(batch.service(AFTER_RESERVATION), "winner", batch.body)
-    pending = _post(batch.service(), body=batch.body)
+        post_batch(batch.service(AFTER_RESERVATION), "winner", batch.body)
+    pending = post_batch(batch.service(), body=batch.body)
     assert (
         pending.status_code == 409 and json.loads(pending.body)["code"] == "ADMISSION_IN_PROGRESS"
     )
-    winner = _post(batch.service(), "winner", batch.body)
-    replay = _post(batch.service(), body=batch.body)
+    winner = post_batch(batch.service(), "winner", batch.body)
+    replay = post_batch(batch.service(), body=batch.body)
     identifier = json.loads(winner.body)["id"]
     assert winner.status_code == replay.status_code == 202
     assert loser != identifier == json.loads(replay.body)["id"]
-    assert not _imports(batch, loser)
+    assert not import_intents(batch, loser)
     assert not batch.store.query_strong(
         StateRange(f"BATCH#{loser}", "ITEM#", "ITEM#~"), limit=1
     ).items

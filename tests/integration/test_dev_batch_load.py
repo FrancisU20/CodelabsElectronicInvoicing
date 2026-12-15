@@ -15,7 +15,7 @@ import pytest
 
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
-from invoicing.application.batches.batch_counters import (
+from invoicing.application.batch_counters import (
     COUNTER,
     ROW_STATE,
     SHARDS,

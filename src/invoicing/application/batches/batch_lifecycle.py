@@ -1,15 +1,14 @@
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import BATCH_PREFIX
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.manifest_admission import extend_closed_manifest
-from invoicing.application.batches.batch_counters import counts, counts_are_final
+from invoicing.application.batch_counters import counts, counts_are_final
+from invoicing.application.batch_schedule import CHECK_INTERVAL, RENEW_AT, RENEW_INTERVAL
 from invoicing.application.due_index import (
     DUE_ATTRIBUTES,
-    DUE_PARTITION,
     DUE_TIME,
-    due_shard,
     epoch_ms,
 )
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -25,20 +24,7 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.state.state_value import StateValue
 
-CHECK_INTERVAL = timedelta(minutes=5)
-RENEW_INTERVAL = timedelta(days=80)
-RENEW_AT = "renewAt"
 CLOSED_AT = "closedAt"
-
-
-def schedule_batch(
-    environment: FiscalEnvironment, batch_id: str, at: datetime
-) -> dict[str, StateValue]:
-    return {
-        DUE_PARTITION: due_shard(environment, batch_id),
-        DUE_TIME: epoch_ms(at + CHECK_INTERVAL),
-        RENEW_AT: epoch_ms(at + RENEW_INTERVAL),
-    }
 
 
 class BatchLifecycle:
