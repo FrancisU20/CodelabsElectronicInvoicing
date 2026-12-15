@@ -11,6 +11,7 @@ from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
+from invoicing.application.series.bulk_turns import guarded_hold, wake_after_conflict
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.invoice_number import InvoiceNumber
@@ -200,13 +201,10 @@ class SeriesTurns:
     ) -> OutboxEffect:
         deadline = epoch_ms(now + self._hold)
         if document.status == FiscalStatus.ACCEPTED:
-            return OutboxEffect(
-                (
-                    hold_document(document, deadline, self._observer),
-                    *append_feed(self._store, document.progress, FiscalStatus.ORDER_HOLD, now),
-                ),
-                deadline,
-            )
+            hold = hold_document(document, deadline, self._observer)
+            guards = guarded_hold(self._store, document, counter, hold)
+            feed = append_feed(self._store, document.progress, FiscalStatus.ORDER_HOLD, now)
+            return OutboxEffect((*(guards or (hold,)), *feed), None if guards else deadline)
         if document.hold_until is not None and epoch_ms(now) < document.hold_until:
             return OutboxEffect(retry_at=document.hold_until)
         if counter.in_flight is not None:
@@ -430,6 +428,7 @@ class SeriesTurns:
             (
                 patch,
                 *credit_release,
+                *wake_after_conflict(self._store, document, now),
                 *append_feed(self._store, document.progress, status, now, error_code=code),
             )
         )

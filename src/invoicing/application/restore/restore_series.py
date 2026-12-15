@@ -11,6 +11,7 @@ from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.series_evidence import SeriesEvidence
 from invoicing.application.restore.verified_dispatch import VerifiedDispatch
+from invoicing.application.series.bulk_turns import wake_waiting_row
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.release_series_turn import IN_FLIGHT_FIELDS
@@ -62,7 +63,13 @@ class RestoreSeries:
         tuple(map(self._repair, ledger.entries, history))
         update.assign[RECONCILED_RUN] = run.run_id.hex
         condition = _condition(counter)
-        self._store.transact((StatePatch(counter.key, update, (condition,)),))
+        following = ledger.cut.sequential + 1
+        wake = (
+            wake_waiting_row(self._store, series, following, run.point)
+            if following > counter.next_number
+            else ()
+        )
+        self._store.transact((StatePatch(counter.key, update, (condition,)), *wake))
         return 1
 
     def _history(self, ledger: ErpSeries, entry: ErpEntry) -> tuple[VerifiedDispatch, ...]:
