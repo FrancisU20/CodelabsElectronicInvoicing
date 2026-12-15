@@ -274,6 +274,13 @@
 | §6, §9 P-07 | Aislar cliente, emisor y ambiente al consultar lotes y documentos con identificadores opacos | `test_batch_get_hides_foreign_context`, `test_document_get_handles_opaque_batch_and_individual_ids` |
 | §6, §7.1, §9 | Cursor HMAC ligado al contexto y avance sobre páginas vacías tras filtrar en DynamoDB | `test_batch_items_cursor_preserves_filtered_position_and_context`, `test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page` |
 
+### T4.27
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §13 | Corrección T4.27 | `test_comparable_terminal_cost_subtracts_the_idle_baseline`, `test_cost_rejects_unclassified_components` |
+| §13 | Costo comparable | `test_comparable_terminal_cost_separates_index_and_queue_retries` |
+
 ### T4.11 · Feed y conflictos
 
 | Sección | Comportamiento | Prueba |

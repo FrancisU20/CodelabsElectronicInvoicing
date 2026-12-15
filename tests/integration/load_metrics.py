@@ -6,6 +6,7 @@ from invoicing.application.authorization.authorization_settings import AUTHORIZE
 from invoicing.application.batch_counters import SHARDS
 from invoicing.application.batch_schedule import CHECK_INTERVAL
 from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS, RECEIVE_OPERATION
+from tests.integration.load_cost import manifest_puts
 
 
 @dataclass(frozen=True)
@@ -92,7 +93,7 @@ class LoadMetrics:
 
     def _cost(self, size: int) -> dict[str, float]:
         assert self.catalog_pins in (0, 1, 2)
-        expected = (13 + self.catalog_pins) * size + 4
+        expected = manifest_puts(size, self.catalog_pins)
         assert self.origin_puts >= 6 * size + 4 and self.retained
         assert 0 < self.put_price_per_thousand < float("inf")
         return {
