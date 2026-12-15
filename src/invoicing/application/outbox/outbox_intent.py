@@ -59,10 +59,8 @@ class OutboxIntent:
                     return None
                 missed = stored.attributes.get(MISSED_DELIVERIES, 0)
                 resume = stored.attributes.get(RESUME_AT)
-                if type(missed) is not int or not 0 <= missed <= MAX_BACKOFF_POWER:
-                    raise ValueError("Invalid recovery counter")
-                if resume is not None and type(resume) is not int:
-                    raise ValueError("Invalid retry deadline")
+                missed = min(MAX_BACKOFF_POWER, max(0, missed)) if type(missed) is int else 0
+                resume = resume if type(resume) is int else None
                 request_id = stored.attributes.get("deliveryRequestId")
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None

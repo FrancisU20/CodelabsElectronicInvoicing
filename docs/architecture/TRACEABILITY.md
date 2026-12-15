@@ -338,4 +338,5 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §7.1 | Corrección T4.20 | `test_intent_with_out_of_range_recovery_hints_uses_the_base_timer`, `test_interactive_recovery_keeps_the_base_publication_window`, `test_long_bulk_deferral_is_not_a_missed_delivery` |
 | §7.1, §7.2, §8 | Recuperación gradual de envíos masivos | `test_bulk_recovery_backs_off_only_after_unconsumed_publications` |

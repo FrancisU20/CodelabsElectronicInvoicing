@@ -80,7 +80,7 @@ class OutboxPublisher:
                     return False
                 return self.publish_pending(key, environment)
             case IntentStatus.PUBLISHED:
-                if _bulk_dispatch(intent):
+                if _bulk_dispatch(intent) and intent.resume_at != intent.due_at:
                     intent = replace(intent, missed=min(intent.missed + 1, MAX_BACKOFF_POWER))
                 return self._publish(intent)
             case _:
