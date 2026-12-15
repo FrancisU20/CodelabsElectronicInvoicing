@@ -8,3 +8,4 @@ class AdmissionAnchor:
     activation_generation: int
     client_id: str | None
     business_reference: str | None
+    operation: str | None = None
