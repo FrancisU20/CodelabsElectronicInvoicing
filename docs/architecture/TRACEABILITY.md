@@ -194,6 +194,12 @@
 | §6.2 P-02(c), §7.1 | Propiedad exclusiva de la referencia y del ID, sin TTL ni reserva por fila | `test_batch_reservation_supersedes_losing_anchor` |
 | §6.2 | Impedir el cambio de referencia con el mismo transporte y hash | `test_batch_reservation_prevents_redirecting_transport_to_another_reference` |
 
+### T4.22
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8 | Reserva de caja por emisor | `test_slow_bulk_issuer_keeps_checkout_capacity_across_windows` |
+
 ### T4.3 · Decisión y activación
 
 | Sección | Comportamiento | Pruebas |

@@ -8,7 +8,11 @@ from hypothesis import strategies as st
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
-from invoicing.application.dispatch.dispatch_settings import SEND_LEASE, DispatchSettings
+from invoicing.application.dispatch.dispatch_settings import (
+    CERTIFICATION_LIMITS,
+    SEND_LEASE,
+    DispatchSettings,
+)
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_progress import DocumentProgress
@@ -234,3 +238,19 @@ def test_bulk_lane_leaves_the_reserved_slot_when_rate_is_available() -> None:
 
     assert rig.limiter.acquire(rig.ready("bulk-again", ISSUERS[1], DispatchLane.BULK)) is None
     assert rig.limiter.acquire(rig.ready("interactive", ISSUERS[1])) is not None
+
+
+@pytest.mark.arch("§8")
+def test_slow_bulk_issuer_keeps_checkout_capacity_across_windows() -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    slow, other, checkout = ISSUERS
+    assert rig.limiter.acquire(rig.ready("slow", slow, DispatchLane.BULK))
+    competing = rig.ready("competing", other, DispatchLane.BULK)
+    assert rig.limiter.acquire(competing) is None
+    rig.clock.advance(timedelta(seconds=1))
+    assert rig.limiter.acquire(rig.ready("slow-next", slow, DispatchLane.BULK)) is None
+    assert rig.limiter.acquire(competing)
+    assert rig.limiter.acquire(rig.ready("same-checkout", slow))
+    assert rig.limiter.acquire(rig.ready("other-checkout", checkout)) is None
+    rig.clock.advance(timedelta(seconds=1))
+    assert rig.limiter.acquire(rig.ready("next-checkout", checkout))
