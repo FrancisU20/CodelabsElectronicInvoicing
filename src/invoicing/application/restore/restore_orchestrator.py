@@ -4,8 +4,10 @@ from hashlib import sha256
 from json import loads
 from re import fullmatch
 
+from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.restore.freeze_proof import FreezeProof
 from invoicing.application.restore.ingress_cutover import INGRESS_DRAIN, IngressCutover
+from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
@@ -13,6 +15,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_by
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.services.restore_control import RestoreControl
@@ -76,6 +79,45 @@ class RestoreOrchestrator:
 
         return self._execute(step, apply, "")
 
+    def reopen(self, mail: MailReopening) -> int:
+        self._bind_table(mail.cut.recovery)
+        step = RestoreStep.CATCH_UP
+
+        def apply() -> int:
+            current = mail.require_control(self._controls)
+            self._check_enabled(current)
+            total = mail.clean_pass(self._objects)
+            if not self._objects.get(f"{self.run.prefix}{step}/c2.json"):
+                self._bind(f"{step}/c2", {"enumerated": total, "applied": total})
+            ready = mail.ready(self._objects, self._controls, self._clock)
+            tuple(map(lambda provider: self._record(step, provider, ready[provider]), ready))
+            if current != mail.require_control(self._controls):
+                raise ValueError("Provider control changed during catch-up")
+            target = EmailControl(
+                EmailControlMode.OPEN,
+                current.ses_enabled or EmailProvider.SES in ready,
+                current.brevo_enabled or EmailProvider.BREVO in ready,
+                current.ingress_generation,
+                current.ingress_mode,
+            )
+            if current != target and (target.ses_enabled or target.brevo_enabled):
+                self._controls.transition_email_control(current, target)
+            if not (target.ses_enabled and target.brevo_enabled):
+                raise ValueError("Provider reconciliation pending")
+            return total
+
+        return self._execute(step, apply, "")
+
+    def _check_enabled(self, current: EmailControl) -> None:
+        step = RestoreStep.CATCH_UP
+        if (
+            current.ses_enabled
+            and not self._evidence(step, EmailProvider.SES)
+            or current.brevo_enabled
+            and not self._evidence(step, EmailProvider.BREVO)
+        ):
+            raise ValueError("Provider opened without recovery evidence")
+
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""
     ) -> int:
@@ -83,6 +125,8 @@ class RestoreOrchestrator:
             raise ValueError("Use freeze with evidence")
         if step == RestoreStep.CUTOVER:
             raise ValueError("Use cutover with a bound destination")
+        if step == RestoreStep.CATCH_UP:
+            raise ValueError("Use reopen after C1 prerequisites")
         return self._execute(step, apply, approval_digest)
 
     def _execute(self, step: RestoreStep, apply: Callable[[], int], approval: str) -> int:
