@@ -16,7 +16,7 @@ class EvidenceBuckets:
             if not self.staging or not self.journal:
                 raise ObjectUnavailable()
             return self.staging
-        if prefix in {"manifests", "admissions", "email-events", "suppressions"}:
+        if prefix in {"restores", "manifests", "admissions", "email-events", "suppressions"}:
             return self.journal
         if prefix in {
             "claim",
