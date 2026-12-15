@@ -134,15 +134,20 @@ class S3ObjectStore:
             _check_version(reference, metadata.get("VersionId"))
             return metadata["ContentLength"]
 
-    def lines(self, reference: ObjectRef) -> Iterator[str]:
+    def lines(self, reference: ObjectRef, *, span: range | None = None) -> Iterator[str]:
         with _manifest_access():
-            download = self._client.get_object(
-                Bucket=self._buckets.select(reference.key),
-                Key=reference.key,
-                VersionId=reference.version_id,
-            )
+            request: GetObjectRequestTypeDef = {
+                "Bucket": self._buckets.select(reference.key),
+                "Key": reference.key,
+                "VersionId": reference.version_id,
+            }
+            if span is not None:
+                request["Range"] = f"bytes={span.start}-{span.stop - 1}"
+            download = self._client.get_object(**request)
             with BufferedReader(cast(RawIOBase, download["Body"])) as stream:
                 _check_version(reference, download.get("VersionId"))
+                if span is not None and download.get("ContentLength") != len(span):
+                    raise ValueError("Unexpected manifest range")
                 yield from manifest_lines(stream.readline)
 
     def copy_manifest(

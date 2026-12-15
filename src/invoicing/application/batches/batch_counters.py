@@ -2,6 +2,7 @@ from collections import Counter
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.domain.batch_row import ROW_IDENTIFIER
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
@@ -25,7 +26,6 @@ TERMINAL_STATES = frozenset(
         "VOIDED",
     }
 )
-ROW_UUID_LENGTH = 36
 SHARDS = 16
 COUNTER = "COUNTER#"
 ROW_STATE = "rowState"
@@ -60,7 +60,7 @@ def counter(key: StateKey, status: str, delta: int = 1) -> StatePatch:
 def transition(
     store: StateStore, document: DocumentProgress, status: str, error: str | None = None
 ) -> tuple[StatePatch, ...]:
-    if len(document.identifier) != ROW_UUID_LENGTH:
+    if not ROW_IDENTIFIER.fullmatch(document.identifier):
         return ()
     header = store.get_strong(document_header_key(document.identifier))
     if header is None:

@@ -23,12 +23,14 @@ def outbox(runtime: Runtime) -> OutboxPublisher:
         else "INTERACTIVE_QUEUE"
     )
     import_url = runtime.settings.get("IMPORT_QUEUE")
+    bulk_url = runtime.settings.get("BULK_QUEUE")
     return OutboxPublisher(
         runtime.store,
         FairQueue(client, runtime.settings[dispatch_queue]),
         runtime.clock,
         OutboxTiming(timedelta(seconds=CLAIM_SECONDS), timedelta(seconds=PUBLICATION_SECONDS)),
         observer=runtime.observer,
+        bulk_queue=FairQueue(client, bulk_url) if bulk_url else None,
         authorization_queue=FairQueue(client, runtime.settings["AUTHORIZATION_QUEUE"]),
         import_queue=FairQueue(client, import_url) if import_url else None,
         delivery_queue=FairQueue(client, runtime.settings["DELIVERY_QUEUE"]),

@@ -221,3 +221,12 @@
 | §4.1, §7.1 | Fallo de XML o tamaño previo a la numeración | `test_batch_validation_failure_stops_before_number_and_feed` |
 | §7.1, §8 | Concurrencia y corrección posterior al cierre | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
 | §7.5, §13 | Renovación, cierre y versión protegida | `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |
+
+### T4.9 · Despacho masivo
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §1.1, §4.1, §7.1, §7.2, §8, §17 P-06 | Importar en certificación después de la promoción, adjudicar y firmar en el carril de lote, recibir una sola vez, autorizar y formar los adjuntos sin admisiones por fila | `test_held_batch_imports_into_bulk_after_promotion_without_changing_environment` |
+| §4.1, §7.2, §7.3 | Corrección con la misma clave, revisión propia y conservación del carril | `test_returned_bulk_row_uses_its_correction_anchor_and_keeps_the_lane` |
+| §7.1, §7.2, §8 | Republicación del intento de lote con retraso sin pasar al carril interactivo | `test_delayed_bulk_row_is_republished_to_bulk_without_using_interactive` |
+| §4.1, §7.5 | Lectura del rango de bytes de la versión fijada | `test_pinned_manifest_span_reads_only_the_selected_utf8_row` |

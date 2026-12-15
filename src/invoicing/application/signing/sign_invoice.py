@@ -109,7 +109,9 @@ class SignInvoice:
         if previous is not None:
             return previous
         issuer = read_invoice_issuer(load_issuer_profile(self._state, progress.target))
-        payload = self._journal.payload(progress.target, admission_key, progress.identifier)
+        payload = self._journal.payload(
+            progress.target, admission_key, progress.identifier, header=header
+        )
         xml = self._xml.render(issuer, access_key, payload)
         self._faults.hit(AFTER_INVOICE_XML)
         request = SigningRequest(

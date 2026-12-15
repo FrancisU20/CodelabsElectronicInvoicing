@@ -18,6 +18,7 @@ from invoicing.application.admission.withholding_policy import (
 )
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.domain.batch_row import CANONICAL_ULID, ROW_IDENTIFIER
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
@@ -47,7 +48,7 @@ MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
 MODIFIED_NUMBER = "numDocModificado"
 MODIFIED_DATE = "fechaEmisionDocSustento"
 CREDIT_NOTE_REASON = "motivo"
-DOCUMENT_IDENTIFIER = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
+DOCUMENT_IDENTIFIER = re.compile(f"{CANONICAL_ULID.pattern}|{ROW_IDENTIFIER.pattern}")
 
 
 @dataclass(frozen=True, slots=True)

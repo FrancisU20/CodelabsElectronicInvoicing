@@ -49,7 +49,7 @@ class DeliverySource:
         if not isinstance(admission, str):
             raise ValueError("Missing admission reference for delivery")
         recipient = delivery_recipient(
-            self._admission.payload(progress.target, admission, progress.identifier)
+            self._admission.payload(progress.target, admission, progress.identifier, header=header)
         )
         if authorized and header.attributes.get("fiscalStatus") != FiscalStatus.AUTHORIZED:
             return None

@@ -4,19 +4,16 @@ from itertools import islice
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.admission.batch_rows import normalize_batch_row
+from invoicing.application.admission.batch_content import batch_entries
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
     _destination,
-    manifest_reference,
-    manifest_rows,
 )
 from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.outbox.outbox_intent import OutboxIntent
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_store import ObjectStore
@@ -83,30 +80,19 @@ class BatchSource:
         self._store.transact((StatePut(stored, (ABSENT,)), *operations))
 
     def rows(self, checkpoint: BatchCheckpoint) -> Iterator[dict[str, JsonValue]]:
+        return (row.payload for row in self.entries(checkpoint))
+
+    def entries(self, checkpoint: BatchCheckpoint) -> Iterator[ImportRow]:
         payload = self._journal.payload(
             checkpoint.target, checkpoint.admission_key, checkpoint.batch_id
         )
-        if "manifest" in payload:
-            reference = manifest_reference(payload)
-            expected = _destination(checkpoint.target, checkpoint.batch_id)
-            if reference.key != expected or "rows" in payload:
-                raise ValueError("Invalid manifest location")
-            code = payload.get("documentType")
-            if not isinstance(code, str):
-                raise ValueError("Missing document type")
-            family = DocumentFamily(code)
-            source = manifest_rows(self._objects, reference)
-            return (
-                normalize_batch_row(row, family)[0]
-                for row in islice(source, checkpoint.position, None)
-            )
         rows = payload.get("rows")
-        if not isinstance(rows, list) or len(rows) != checkpoint.count:
+        if isinstance(rows, list) and len(rows) != checkpoint.count:
             raise ValueError("Invalid inline batch")
-        return map(_object, islice(rows, checkpoint.position, None))
-
-
-def _object(row: JsonValue) -> dict[str, JsonValue]:
-    if not isinstance(row, dict):
-        raise ValueError("Invalid batch row")
-    return row
+        destination = _destination(checkpoint.target, checkpoint.batch_id)
+        source = batch_entries(self._objects, payload, destination)
+        remaining = islice(source, checkpoint.position, None)
+        return (
+            ImportRow(checkpoint, position, row, span)
+            for position, (row, span) in enumerate(remaining, checkpoint.position + 1)
+        )

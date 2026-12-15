@@ -8,14 +8,18 @@ from invoicing.application.admission.admission_error import (
     UNAVAILABLE,
     AdmissionError,
 )
+from invoicing.application.admission.admission_records import INITIAL_REVISION
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_content import row_payload
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.document_actions.action_request import ActionRequest
+from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.state.state_item import StateItem
 
 ANCHOR_TAG = "confirmed"
 
@@ -47,7 +51,19 @@ class AdmissionJournal:
             case _:
                 raise AdmissionError(UNAVAILABLE)
 
-    def payload(self, target: AdmissionTarget, key: str, document_id: str) -> dict[str, JsonValue]:
+    def payload(
+        self,
+        target: AdmissionTarget,
+        key: str,
+        document_id: str,
+        *,
+        header: StateItem | None = None,
+    ) -> dict[str, JsonValue]:
+        if header is not None and "batchId" in header.attributes:
+            if header.attributes.get("admissionKey") != key:
+                raise AdmissionError(UNAVAILABLE)
+            if header.attributes.get("revision") == INITIAL_REVISION:
+                return self._batch_payload(target, document_id, header)
         stored = self._objects.get(f"{_prefix(target, key)}/anchor.json")
         if stored is None:
             raise AdmissionError(UNAVAILABLE)
@@ -65,6 +81,21 @@ class AdmissionJournal:
                 return payload
             case _:
                 raise AdmissionError(UNAVAILABLE)
+
+    def _batch_payload(
+        self, target: AdmissionTarget, document_id: str, header: StateItem
+    ) -> dict[str, JsonValue]:
+        owner = header.attributes.get("admissionKey")
+        if not isinstance(owner, str):
+            raise AdmissionError(UNAVAILABLE)
+        batch = header.attributes.get("batchId")
+        position = header.attributes.get("batchPosition")
+        if not isinstance(batch, str) or type(position) is not int:
+            raise AdmissionError(UNAVAILABLE)
+        if row_document_id(batch, position) != document_id:
+            raise AdmissionError(UNAVAILABLE)
+        payload = self.payload(target, owner, batch)
+        return row_payload(self._objects, payload, target, header)
 
     def create_anchor(
         self, request: InvoiceRequest | ActionRequest | BatchRequest, identifier: str

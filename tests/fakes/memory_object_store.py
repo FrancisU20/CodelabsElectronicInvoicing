@@ -88,8 +88,13 @@ class MemoryObjectStore:
     def size(self, reference: ObjectRef) -> int:
         return len(self._content(reference))
 
-    def lines(self, reference: ObjectRef) -> Iterator[str]:
-        with BytesIO(self._content(reference)) as stream:
+    def lines(self, reference: ObjectRef, *, span: range | None = None) -> Iterator[str]:
+        content = self._content(reference)
+        if span is not None:
+            content = content[span.start : span.stop]
+            if len(content) != len(span):
+                raise ValueError("Unexpected manifest range")
+        with BytesIO(content) as stream:
             yield from manifest_lines(stream.readline)
 
     def copy_manifest(

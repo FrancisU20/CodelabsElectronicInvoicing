@@ -547,4 +547,6 @@ def _batch_fields(
             if name in request.payload
         }
     )
+    if row.span is not None:
+        fields.update(manifestStart=row.span.start, manifestBytes=len(row.span))
     return fields
