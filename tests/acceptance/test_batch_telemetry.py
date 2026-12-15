@@ -1,6 +1,6 @@
 from collections import Counter
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from json import dumps
 from pathlib import Path
@@ -9,13 +9,19 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from botocore.exceptions import ClientError
 
+from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS, RECEIVE_OPERATION
+from invoicing.application.dispatch.soap_limiter import BULK_CALLS, CALLS
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.batch_row import row_document_id
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.fakes.memory_state_store import MemoryStateStore
 from tests.integration.batch_load import LoadRun
 from tests.integration.batch_traffic import validate_series
 from tests.integration.dev_batch import DevBatch
-from tests.integration.load_sampling import OPERATIONS
+from tests.integration.load_sampling import OPERATIONS, _snapshot
 from tests.integration.load_telemetry import LoadTelemetry
 from tests.integration.test_dev_batch_load import reconcile_calls, require_overlap
 
@@ -185,6 +191,8 @@ def test_load_telemetry_builds_metrics_from_window_sources(tmp_path: Path) -> No
         )
     pages["lookup_events"].paginate.return_value = iter_denied()
     assert source.build(path).sts_seconds == []
+    with pytest.raises(AssertionError, match="Signer sources"):
+        source.build(path).measure(2, timings)
     pages["describe_alarm_history"].paginate.return_value = [
         {
             "AlarmHistoryItems": [
@@ -203,6 +211,34 @@ def test_load_telemetry_builds_metrics_from_window_sources(tmp_path: Path) -> No
     path.write_text(path.read_text().splitlines()[0])
     with pytest.raises(AssertionError):
         source.build(path)
+
+
+def test_load_telemetry_waits_for_cloudtrail_settlement(tmp_path: Path) -> None:
+    path = tmp_path / "readings"
+    _capture(path)
+    dev, _ = _sources()
+    end = _instant(SECONDS.stop)
+    early = LoadTelemetry(dev, BATCH, SECONDS, 2, now=lambda: end + timedelta(minutes=14))
+    with pytest.raises(ValueError, match="CloudTrail window not settled"):
+        early.build(path)
+    settled = replace(early, now=lambda: end + timedelta(minutes=15))
+    assert settled.build(path).sts_seconds == [2, 0, 1]
+
+
+def test_limiter_sample_sums_every_environment_shard() -> None:
+    dev, _ = _sources()
+    dev.store = MemoryStateStore()
+    partition = f"SOAP_LIMIT#{SCOPE.environment}#{RECEIVE_OPERATION}"
+    dev.store.transact(
+        tuple(
+            StatePut(
+                StateItem(StateKey(partition, f"SHARD#{shard}#2"), {CALLS: calls, BULK_CALLS: bulk})
+            )
+            for shard, calls, bulk in ((0, 3, 1), (1, 4, 2))
+        )
+    )
+    sample = _snapshot(dev, RECEIVE_OPERATION, 2, replace(CERTIFICATION_LIMITS, shards=2))
+    assert (sample[3], sample[5]) == (7, 3)
 
 
 def iter_denied() -> Mock:

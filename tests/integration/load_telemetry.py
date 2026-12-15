@@ -1,6 +1,7 @@
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from json import dumps, loads
 from math import ceil
@@ -17,6 +18,7 @@ from tests.integration.load_metrics import LoadMetrics
 from tests.integration.load_sampling import OPERATIONS
 
 PUT_PRICE_PER_THOUSAND = 0.005
+CLOUDTRAIL_SETTLE = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
@@ -25,6 +27,7 @@ class LoadTelemetry:
     batch: str
     seconds: range
     size: int
+    now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
     def _inside(self, stamp: datetime) -> bool:
         return int(stamp.timestamp()) in self.seconds
@@ -286,6 +289,8 @@ class LoadTelemetry:
         )
 
     def build(self, samples: Path) -> LoadMetrics:
+        if self.now() < self.window["EndTime"] + CLOUDTRAIL_SETTLE:
+            raise ValueError("CloudTrail window not settled")
         readings = [loads(line) for line in samples.read_text().splitlines()]
         assert [entry["second"] for entry in readings] == list(self.seconds)
         assert all(entry["run"] == self.dev.run for entry in readings)
