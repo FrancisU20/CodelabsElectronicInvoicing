@@ -10,6 +10,7 @@ from invoicing.ports.state.state_item import StateItem
 
 INLINE_MAX_BYTES = 5 * 1024 * 1024
 INLINE_MAX_ROWS = 500
+MANIFEST_MAX_LINE_BYTES = 1024 * 1024
 MANIFEST_MAX_ROWS = 10_000
 MANIFEST_MAX_BYTES = 256 * 1024 * 1024
 COMMON_FIELDS = {"batchExternalId", "documentType"}

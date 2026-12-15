@@ -1,4 +1,5 @@
-from datetime import timedelta
+import json
+from datetime import datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -8,7 +9,6 @@ from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
     AFTER_MANIFEST_COPY,
     AFTER_MANIFEST_PROTECTION,
-    BEFORE_MANIFEST_TAG,
     extend_closed_manifest,
     manifest_reference,
 )
@@ -25,12 +25,9 @@ from tests.unit.test_manifest_admission import ManifestRig
 pytestmark = pytest.mark.arch("§4.1 §7.5 §13")
 
 
-@pytest.mark.parametrize("operation", ["extend_retention", "set_tags"])
-def test_protection_failure_blocks_commit_then_inline_retry_protects_original_version(
-    operation: str,
-) -> None:
+def test_protection_failure_blocks_commit_then_inline_retry_protects_original_version() -> None:
     rig = ManifestRig()
-    with patch.object(rig.objects, operation, side_effect=ObjectUnavailable()):
+    with patch.object(rig.objects, "extend_retention", side_effect=ObjectUnavailable()):
         rejected = rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
     assert rejected.status_code == 503
     assert rig.journal.decision(SCOPE.target, rig.request.admission_key) is None
@@ -39,8 +36,8 @@ def test_protection_failure_blocks_commit_then_inline_retry_protects_original_ve
     rig.clock.advance(timedelta(minutes=15))
     assert rig.handler.post_batch(SCOPE, TRANSPORT, BATCH_BODY).status_code == 202
     recovered = rig.objects.get(pinned.key, version_id=pinned.version_id)
-    assert recovered and recovered.tags == {"anchored": "true"}
-    assert rig.objects.retention[pinned] == rig.clock.now() + timedelta(days=35)
+    assert recovered and not recovered.tags
+    assert rig.objects.retention[pinned] == rig.clock.now() + timedelta(days=90)
 
 
 def test_close_manifest_extends_once_and_never_shortens_protection() -> None:
@@ -57,7 +54,7 @@ def test_close_manifest_extends_once_and_never_shortens_protection() -> None:
 
 @pytest.mark.parametrize(
     "point,days",
-    [(AFTER_MANIFEST_COPY, 1), (AFTER_RESERVATION, 1), (AFTER_MANIFEST_PROTECTION, 35)],
+    [(AFTER_MANIFEST_COPY, 1), (AFTER_RESERVATION, 1), (AFTER_MANIFEST_PROTECTION, 90)],
 )
 def test_orphan_expires_only_after_lock_and_late_reservation_is_abandoned(
     point: FaultPoint, days: int
@@ -75,7 +72,7 @@ def test_orphan_expires_only_after_lock_and_late_reservation_is_abandoned(
         decision = rig.journal.decision(SCOPE.target, key)
         assert decision and decision.outcome == DecisionOutcome.ABANDONED
     stored = rig.objects.get(pinned.key)
-    assert stored and stored.tags == {"anchored": "false"}
+    assert stored and not stored.tags
     with pytest.raises(PreconditionFailed):
         rig.objects.expire(pinned.key, at=expires - timedelta(seconds=1))
     rig.objects.expire(pinned.key, at=expires)
@@ -92,22 +89,6 @@ def test_late_reconciliation_releases_reservation_after_orphan_expiry() -> None:
     assert rig.store.get_strong(rig.request.reservation_key) is None
 
 
-def test_concurrent_abandonment_before_tag_does_not_leave_a_protected_orphan_tag() -> None:
-    rig = ManifestRig()
-
-    def interleave(point: FaultPoint) -> None:
-        if point == BEFORE_MANIFEST_TAG:
-            rig.clock.advance(timedelta(minutes=16))
-            assert _reconcile(rig)
-
-    with patch.object(MemoryFaultInjector, "hit", side_effect=interleave):
-        rejected = rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
-    assert rejected.status_code == 409
-    pinned = manifest_reference(rig.anchor())
-    stored = rig.objects.get(pinned.key)
-    assert stored and stored.tags == {"anchored": "false"}
-
-
 def test_superseded_manifest_expires_under_original_lock() -> None:
     rig = ManifestRig(fault=AFTER_ANCHOR)
     with pytest.raises(InjectedFault):
@@ -116,22 +97,57 @@ def test_superseded_manifest_expires_under_original_lock() -> None:
     assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 202
     pinned = manifest_reference(rig.anchor())
     stored = rig.objects.get(pinned.key)
-    assert stored and stored.tags == {"anchored": "false"}
+    assert stored and not stored.tags
     assert rig.objects.retention[pinned] == rig.clock.now() + timedelta(days=1)
 
 
-def test_abandoned_manifest_is_not_retagged_before_a_crash() -> None:
-    rig = ManifestRig()
+def _assert_protected_expiry(
+    rig: ManifestRig, outcome: DecisionOutcome, protected_at: datetime
+) -> None:
+    decision = rig.journal.decision(SCOPE.target, rig.request.admission_key)
+    assert decision and decision.outcome == outcome
+    pinned = manifest_reference(rig.anchor())
+    expires = protected_at + timedelta(days=90)
+    assert rig.objects.retention[pinned] == expires
+    with pytest.raises(PreconditionFailed):
+        rig.objects.expire(pinned.key, at=expires - timedelta(seconds=1))
+    rig.objects.expire(pinned.key, at=expires)
+    assert rig.objects.get(pinned.key, version_id=pinned.version_id) is None
 
-    def interleave(point: FaultPoint) -> None:
-        if point == BEFORE_MANIFEST_TAG:
+
+def test_manifest_abandoned_after_protection_expires_with_its_retention() -> None:
+    rig = ManifestRig()
+    protected_at = rig.clock.now()
+
+    def abandon(point: FaultPoint) -> None:
+        if point == AFTER_MANIFEST_PROTECTION:
             rig.clock.advance(timedelta(minutes=16))
             assert _reconcile(rig)
-        if point == AFTER_MANIFEST_PROTECTION:
             raise InjectedFault(point)
 
-    with patch.object(MemoryFaultInjector, "hit", side_effect=interleave):
-        assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 409
-    assert not _reconcile(rig)
-    stored = rig.objects.get(manifest_reference(rig.anchor()).key)
-    assert stored and stored.tags == {"anchored": "false"}
+    with (
+        patch.object(MemoryFaultInjector, "hit", side_effect=abandon),
+        pytest.raises(InjectedFault),
+    ):
+        rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
+    _assert_protected_expiry(rig, DecisionOutcome.ABANDONED, protected_at)
+
+
+def test_committed_manifest_expires_after_its_retention() -> None:
+    rig = ManifestRig()
+    protected_at = rig.clock.now()
+    assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 202
+    _assert_protected_expiry(rig, DecisionOutcome.COMMITTED, protected_at)
+
+
+def test_batch_commit_after_due_is_rejected() -> None:
+    rig = ManifestRig()
+
+    def cross_deadline(point: FaultPoint) -> None:
+        if point == AFTER_MANIFEST_PROTECTION:
+            rig.clock.advance(timedelta(minutes=15, milliseconds=1))
+
+    with patch.object(MemoryFaultInjector, "hit", side_effect=cross_deadline):
+        reply = rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
+    assert (reply.status_code, json.loads(reply.body)["code"]) == (409, "ADMISSION_IN_PROGRESS")
+    assert rig.journal.decision(SCOPE.target, rig.request.admission_key) is None

@@ -4,7 +4,6 @@ from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import admission_key_from_state
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.decision_outcome import DecisionOutcome
-from invoicing.application.admission.manifest_admission import ManifestAdmission
 from invoicing.application.due_index import epoch_ms
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.object_store import ObjectStore
@@ -30,7 +29,6 @@ class AdmissionReconciler:
         observer: TransitionObserver,
     ) -> None:
         self._state = AdmissionState(state, observer)
-        self._manifests = ManifestAdmission(objects, clock, faults)
         self._journal = AdmissionJournal(objects)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock
@@ -54,8 +52,6 @@ class AdmissionReconciler:
                 return False
             if observed is abandoned:
                 self._faults.hit(AFTER_ABANDONMENT_DECISION)
-            if pending.batch:
-                self._manifests.abandon(self._journal, pending)
             self._state.abandon(pending)
         except (PreconditionFailed, WriteConflict):
             return False

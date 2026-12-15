@@ -1,10 +1,11 @@
 from collections.abc import Iterator, Mapping
 from datetime import datetime
-from io import BytesIO, TextIOWrapper
+from io import BytesIO
 from itertools import count
 from threading import RLock
 from types import MappingProxyType
 
+from invoicing.application.admission.manifest_lines import manifest_lines
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.stored_object import StoredObject
@@ -69,13 +70,9 @@ class MemoryObjectStore:
             page = tuple(self._objects[key] for key in keys[:limit])
         return ObjectPage(page, page[-1].key if len(keys) > limit else None)
 
-    def set_tags(
-        self, reference: ObjectRef, tags: Mapping[str, str], *, missing_ok: bool = False
-    ) -> None:
+    def set_tags(self, reference: ObjectRef, tags: Mapping[str, str]) -> None:
         with self._lock:
             stored = self._stored.get(reference)
-            if stored is None and missing_ok:
-                return
             if stored is None:
                 raise PreconditionFailed("Object version does not exist")
             self._stored[reference] = StoredObject(
@@ -92,18 +89,14 @@ class MemoryObjectStore:
         return len(self._content(reference))
 
     def lines(self, reference: ObjectRef) -> Iterator[str]:
-        with TextIOWrapper(
-            BytesIO(self._content(reference)), encoding="utf-8", newline="\n"
-        ) as lines:
-            yield from lines
+        with BytesIO(self._content(reference)) as stream:
+            yield from manifest_lines(stream.readline)
 
     def copy_manifest(
         self, source: ObjectRef, destination: str, retain_until: datetime
     ) -> ObjectRef:
         with self._lock:
-            copied = self.put_if_absent(
-                destination, self._content(source), tags={"anchored": "false"}
-            )
+            copied = self.put_if_absent(destination, self._content(source))
             self.retention[copied] = retain_until
             return copied
 

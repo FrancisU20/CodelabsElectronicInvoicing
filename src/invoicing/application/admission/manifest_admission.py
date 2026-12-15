@@ -11,7 +11,6 @@ from invoicing.application.admission.batch_envelope import MANIFEST_MAX_BYTES, B
 from invoicing.application.admission.batch_manifest import BatchManifest
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.batch_uploads import staging_key
-from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, json_object
 from invoicing.ports.objects.object_ref import ObjectRef
@@ -23,9 +22,8 @@ from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
 
 BEFORE_MANIFEST_COPY = FaultPoint("admission.before_manifest_copy")
 AFTER_MANIFEST_COPY = FaultPoint("admission.after_manifest_copy")
-BEFORE_MANIFEST_TAG = FaultPoint("admission.before_manifest_tag")
 AFTER_MANIFEST_PROTECTION = FaultPoint("admission.after_manifest_protection")
-ANCHOR_WINDOW = timedelta(days=35)
+ANCHOR_WINDOW = timedelta(days=90)
 CLOSURE_WINDOW = timedelta(days=90)
 ORPHAN_RETENTION = timedelta(hours=24)
 
@@ -62,21 +60,9 @@ class ManifestAdmission:
             return
         try:
             self._objects.extend_retention(reference, self._clock.now() + ANCHOR_WINDOW)
-            self._faults.hit(BEFORE_MANIFEST_TAG)
-            if journal.decision(pending.target, pending.admission_key) is not None:
-                return
-            self._objects.set_tags(reference, {"anchored": "true"})
             self._faults.hit(AFTER_MANIFEST_PROTECTION)
-            decision = journal.decision(pending.target, pending.admission_key)
-            if decision and decision.outcome == DecisionOutcome.ABANDONED:
-                self._objects.set_tags(reference, {"anchored": "false"}, missing_ok=True)
         except (ObjectUnavailable, PreconditionFailed):
             raise AdmissionError(UNAVAILABLE) from None
-
-    def abandon(self, journal: AdmissionJournal, pending: PendingAdmission) -> None:
-        reference = _pinned(journal, pending)
-        if reference is not None:
-            self._objects.set_tags(reference, {"anchored": "false"}, missing_ok=True)
 
 
 def _destination(target: AdmissionTarget, identifier: str) -> str:
