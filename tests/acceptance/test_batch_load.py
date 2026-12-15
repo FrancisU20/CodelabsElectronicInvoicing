@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
-from json import loads
+from json import dumps, loads
 
 import pytest
 
@@ -16,7 +16,9 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.composition.import_halt import HALT_SETTING, ImportHalt, restart_run
 from invoicing.domain.batch_row import row_document_id
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.fakes.batch_operations import import_intents, post_batch
@@ -26,8 +28,8 @@ from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
 from tests.integration.batch_load import LoadRun, manifest
 from tests.integration.load_metrics import LoadMetrics
-from tests.integration.load_restart import HalfwayStop
 
+RUN = "abcdef01" * 2
 pytestmark = pytest.mark.arch("§7.1 §7.2 §17 P-15")
 
 
@@ -64,21 +66,21 @@ def _check_position(rig: ManifestRig, batch: str, through: int) -> None:
 def test_load_resumes_halfway_with_exact_counters_and_row_links() -> None:
     size = 200
     rig = ManifestRig(
-        manifest(LoadRun("load", ("001", "002", "003", "004"), 1042, "10/12/2026"), size)
+        manifest(LoadRun(RUN, ("001", "002", "003", "004"), 1042, "10/12/2026"), size)
     )
-    batch = loads(post_batch(rig.service(), body=rig.body).body)["id"]
+    batch = loads(
+        post_batch(rig.service(), body=dumps({**loads(rig.body), "batchExternalId": RUN})).body
+    )["id"]
     (stored,) = import_intents(rig, batch)
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent
     publisher = _publisher(rig)
     assert publisher.publish_pending(intent.key, SCOPE.environment)
     effects = BatchMaterializer(rig.service(), SCOPE).effects
-    fault = HalfwayStop("load", size)
-    worker = BatchImporter(BatchSource(rig.store, rig.objects), publisher, rig.clock, fault)
+    fault = ImportHalt(rig.store, rig.objects, RUN, size // 2)
+    worker = BatchImporter(fault, publisher, rig.clock, fault)
     with pytest.raises(InjectedFault):
-        worker.process(
-            intent, SCOPE.target, lambda: fault.remaining(lambda: 180_000), fault.track(effects)
-        )
+        worker.process(intent, SCOPE.target, lambda: fault.remaining(lambda: 180_000), effects)
     _check_position(rig, batch, size // 2)
     _resume(rig, publisher, intent)
     _check_position(rig, batch, size)
@@ -162,3 +164,40 @@ def test_import_stops_when_read_consumes_checkpoint_margin() -> None:
         == OutboxEffectOutcome.RETRY
     )
     assert not rig.positions and rig.position() == 0
+
+
+@pytest.mark.parametrize(
+    ("deployment", "fiscal", "configured", "expected"),
+    [
+        ("dev", FiscalEnvironment.CERTIFICATION, True, RUN),
+        ("dev", FiscalEnvironment.CERTIFICATION, False, None),
+        ("dev", FiscalEnvironment.PRODUCTION, True, None),
+        ("production", FiscalEnvironment.CERTIFICATION, True, None),
+        ("evidence", FiscalEnvironment.CERTIFICATION, True, None),
+    ],
+)
+def test_import_halt_requires_a_selected_dev_certification_run(
+    deployment: str, fiscal: FiscalEnvironment, configured: bool, expected: str | None
+) -> None:
+    settings = {"DEPLOYMENT_ENVIRONMENT": deployment}
+    if configured:
+        settings[HALT_SETTING] = f"{RUN}:5000"
+    assert restart_run(settings, fiscal) == expected
+
+
+def test_import_halt_ignores_another_batch_with_matching_rows() -> None:
+    rig = ManifestRig(manifest(LoadRun(RUN, ("001", "002"), 1042, "10/12/2026"), 2))
+    batch = loads(post_batch(rig.service(), body=rig.body).body)["id"]
+    (stored,) = import_intents(rig, batch)
+    intent = OutboxIntent.read(stored, SCOPE.environment)
+    assert intent
+    publisher = _publisher(rig)
+    assert publisher.publish_pending(intent.key, SCOPE.environment)
+    source = ImportHalt(rig.store, rig.objects, RUN, 1)
+    worker = BatchImporter(source, publisher, rig.clock, source)
+    effects = BatchMaterializer(rig.service(), SCOPE).effects
+    assert (
+        worker.process(intent, SCOPE.target, lambda: source.remaining(lambda: 180_000), effects)
+        == OutboxEffectOutcome.APPLIED
+    )
+    _check_position(rig, batch, 2)

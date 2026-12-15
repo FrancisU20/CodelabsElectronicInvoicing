@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from re import fullmatch
 
 from aws_cdk import Duration, RemovalPolicy
 from aws_cdk import aws_iam as iam
@@ -7,6 +8,7 @@ from aws_cdk import aws_logs as logs
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
+from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 
 BATCH_IMPORTER = "batch-importer"
 IMPORT_TIMEOUT = 300
@@ -46,9 +48,16 @@ WORKERS = (
 def create_functions(
     scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
 ) -> dict[str, lambda_.Function]:
-    return {
+    functions = {
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
+
+    run = scope.node.try_get_context("invoicing:loadRestartRun")
+    if deployment == "dev" and run is not None:
+        if not isinstance(run, str) or not fullmatch("[a-f0-9]{16}", run):
+            raise ValueError("Invalid load restart run")
+        functions[BATCH_IMPORTER].add_environment(HALT_SETTING, f"{run}:{HALT_POSITION}")
+    return functions
 
 
 def create_codelabs_mapper(scope: Construct, code: lambda_.Code) -> lambda_.Alias:

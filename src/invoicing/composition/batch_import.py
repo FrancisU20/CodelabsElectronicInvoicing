@@ -23,8 +23,10 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
+from invoicing.composition.import_halt import ImportHalt, restart_run
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.intent_route import IntentRoute
+from invoicing.composition.measured_manifest import MeasuredManifest
 from invoicing.composition.outbox import CLAIM_SECONDS, PUBLICATION_SECONDS
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -45,7 +47,9 @@ def import_route(
 
 
 @cache
-def _importer() -> tuple[Runtime, BatchImporter, AdmissionService, SqsMessageVisibility]:
+def _importer() -> tuple[
+    Runtime, BatchImporter, AdmissionService, SqsMessageVisibility, ImportHalt | None
+]:
     runtime = Runtime()
     client = cast(SqsClient, runtime.session.client("sqs"))
     queue = FairQueue(client, runtime.settings["IMPORT_QUEUE"])
@@ -57,8 +61,10 @@ def _importer() -> tuple[Runtime, BatchImporter, AdmissionService, SqsMessageVis
         observer=runtime.observer,
         import_queue=queue,
     )
-    objects = runtime.objects()
-    source = BatchSource(runtime.store, objects)
+    run = restart_run(runtime.settings, runtime.environment)
+    objects = runtime.objects(MeasuredManifest) if run else runtime.objects()
+    halt = ImportHalt(runtime.store, objects, run) if run else None
+    source = halt or BatchSource(runtime.store, objects)
     service = AdmissionService(
         objects,
         runtime.store,
@@ -69,14 +75,15 @@ def _importer() -> tuple[Runtime, BatchImporter, AdmissionService, SqsMessageVis
     )
     return (
         runtime,
-        BatchImporter(source, publisher, runtime.clock, runtime.faults),
+        BatchImporter(source, publisher, runtime.clock, halt or runtime.faults),
         service,
         SqsMessageVisibility(client),
+        halt,
     )
 
 
 def handler(event: JsonValue, context: LambdaContext) -> dict[str, JsonValue]:
-    runtime, worker, service, visibility = _importer()
+    runtime, worker, service, visibility, halt = _importer()
 
     @cache
     def materializer(checkpoint: BatchCheckpoint) -> BatchMaterializer:
@@ -94,7 +101,9 @@ def handler(event: JsonValue, context: LambdaContext) -> dict[str, JsonValue]:
     route = import_route(
         worker,
         runtime.environment,
-        context.get_remaining_time_in_millis,
+        (lambda: halt.remaining(context.get_remaining_time_in_millis))
+        if halt
+        else context.get_remaining_time_in_millis,
         lambda row: materializer(row.checkpoint).effects(row),
     )
     return consume(runtime, event, route, visibility=visibility)

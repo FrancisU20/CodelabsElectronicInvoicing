@@ -29,8 +29,8 @@ class Runtime:
         )
         self.faults = NoFaults()
 
-    def objects(self) -> S3ObjectStore:
-        return S3ObjectStore(
+    def objects(self, factory: type[S3ObjectStore] = S3ObjectStore) -> S3ObjectStore:
+        return factory(
             self.session.client("s3", config=S3_CONFIG),
             EvidenceBuckets(
                 self.settings["JOURNAL_BUCKET"],
