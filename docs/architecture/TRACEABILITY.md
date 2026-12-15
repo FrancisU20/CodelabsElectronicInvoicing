@@ -299,3 +299,4 @@
 | §7.3, §17 P-14 | R1 y recepción única. T4.15 demuestra orden, T4.17 mide rendimiento sostenido por serie con `seriesPerSecond` | `test_receipt_accepts_r1_and_requires_one_received_pair` |
 | §13.1 | Variantes efectivas del worker y costos del lote | `test_batch_delivery_budget_tracks_actual_notice_variants` |
 | §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |
+| §3, §9, §17 P-02 | Actualizar la API preserva los once identificadores desplegados y evita rutas duplicadas | `test_stage_two_upgrade_preserves_existing_route_identities` |

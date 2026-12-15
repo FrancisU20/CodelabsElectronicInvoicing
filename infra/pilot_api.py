@@ -19,27 +19,28 @@ from invoicing.handlers.m2m_route import (
     WRITE,
 )
 
-API_ROUTES = {
-    "POST /v1/issuers/{issuerId}/invoices": WRITE,
-    "GET /v1/documents/{documentId}": READ,
-    "POST /v1/documents/{documentId}/download-urls": READ,
-    f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}": READ,
-    "GET /v1/issuers/{issuerId}/changes": FEED,
-    "GET /v1/issuers/{issuerId}/snapshot": FEED,
-    "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": SERIES,
-    "POST /v1/issuers/{issuerId}/credit-notes": WRITE,
-    "POST /v1/issuers/{issuerId}/debit-notes": WRITE,
-    "POST /v1/issuers/{issuerId}/purchase-settlements": WRITE,
-    "POST /v1/issuers/{issuerId}/waybills": WRITE,
-    "POST /v1/issuers/{issuerId}/withholding-certificates": WRITE,
-    "POST /v1/documents/{documentId}/deliveries": WRITE,
-    "POST /v1/documents/{documentId}/cancellation-requests": WRITE,
-    "POST /v1/documents/{documentId}/corrections": WRITE,
-    f"POST /v1/issuers/{{issuerId}}/{BATCH_UPLOADS}": WRITE,
-    f"POST /v1/issuers/{{issuerId}}/{BATCHES}": WRITE,
-    f"GET /v1/{BATCHES}/{{batchId}}": READ,
-    f"GET /v1/{BATCHES}/{{batchId}}/items": READ,
+ROUTE_BINDINGS = {
+    "PilotRoute0": ("POST /v1/issuers/{issuerId}/invoices", WRITE),
+    "PilotRoute1": ("GET /v1/documents/{documentId}", READ),
+    "PilotRoute2": ("POST /v1/documents/{documentId}/download-urls", READ),
+    "PilotRoute3": (f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}", READ),
+    "PilotRoute4": ("GET /v1/issuers/{issuerId}/changes", FEED),
+    "PilotRoute5": ("GET /v1/issuers/{issuerId}/snapshot", FEED),
+    "PilotRoute6": ("POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions", SERIES),
+    "PilotRoute7": ("POST /v1/issuers/{issuerId}/credit-notes", WRITE),
+    "PilotRoute8": ("POST /v1/documents/{documentId}/deliveries", WRITE),
+    "PilotRoute9": ("POST /v1/documents/{documentId}/cancellation-requests", WRITE),
+    "PilotRoute10": ("POST /v1/documents/{documentId}/corrections", WRITE),
+    "PilotRoute11": ("POST /v1/issuers/{issuerId}/debit-notes", WRITE),
+    "PilotRoute12": ("POST /v1/issuers/{issuerId}/purchase-settlements", WRITE),
+    "PilotRoute13": ("POST /v1/issuers/{issuerId}/waybills", WRITE),
+    "PilotRoute14": ("POST /v1/issuers/{issuerId}/withholding-certificates", WRITE),
+    "PilotRoute15": (f"POST /v1/issuers/{{issuerId}}/{BATCH_UPLOADS}", WRITE),
+    "PilotRoute16": (f"POST /v1/issuers/{{issuerId}}/{BATCHES}", WRITE),
+    "PilotRoute17": (f"GET /v1/{BATCHES}/{{batchId}}", READ),
+    "PilotRoute18": (f"GET /v1/{BATCHES}/{{batchId}}/items", READ),
 }
+API_ROUTES = dict(ROUTE_BINDINGS.values())
 BREVO_ROUTE = "POST /webhooks/brevo"
 RESOURCE_SERVER = "invoicing"
 
@@ -73,7 +74,7 @@ def create_pilot_api(
     tuple(
         gateway.CfnRoute(
             scope,
-            f"PilotRoute{index}",
+            logical_id,
             api_id=api.ref,
             route_key=route,
             authorization_type="JWT",
@@ -81,7 +82,7 @@ def create_pilot_api(
             authorization_scopes=[permission],
             target=f"integrations/{api_target.ref}",
         )
-        for index, (route, permission) in enumerate(API_ROUTES.items())
+        for logical_id, (route, permission) in ROUTE_BINDINGS.items()
     )
     gateway.CfnRoute(
         scope,
