@@ -1,6 +1,8 @@
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from datetime import datetime
+from io import BytesIO, TextIOWrapper
 from itertools import count
-from threading import Lock
+from threading import RLock
 from types import MappingProxyType
 
 from invoicing.ports.objects.object_page import ObjectPage
@@ -12,9 +14,11 @@ from tests.fakes.scripted_write_conflicts import ScriptedWriteConflicts
 
 class MemoryObjectStore:
     def __init__(self) -> None:
-        self._objects: dict[str, StoredObject] = {}
+        self._objects: dict[str, ObjectRef] = {}
+        self._stored: dict[ObjectRef, StoredObject] = {}
+        self.retention: dict[ObjectRef, datetime] = {}
         self._versions = count(start=1)
-        self._lock = Lock()
+        self._lock = RLock()
         self._conflicts = ScriptedWriteConflicts()
 
     def arm_write_conflicts(self, count: int) -> None:
@@ -22,6 +26,10 @@ class MemoryObjectStore:
             self._conflicts.arm(count)
 
     def expire(self, key: str) -> None:
+        with self._lock:
+            del self._stored[self._objects.pop(key)]
+
+    def mark_deleted(self, key: str) -> None:
         with self._lock:
             del self._objects[key]
 
@@ -33,19 +41,16 @@ class MemoryObjectStore:
             if key in self._objects:
                 raise PreconditionFailed("Object already exists")
             reference = ObjectRef(key, str(next(self._versions)))
-            self._objects[key] = StoredObject(
+            self._objects[key] = reference
+            self._stored[reference] = StoredObject(
                 reference, content, MappingProxyType(dict(tags or {}))
             )
             return reference
 
     def get(self, key: str, *, version_id: str | None = None) -> StoredObject | None:
         with self._lock:
-            stored = self._objects.get(key)
-            if stored is None or (
-                version_id is not None and stored.reference.version_id != version_id
-            ):
-                return None
-            return stored
+            reference = self._objects.get(key) if version_id is None else ObjectRef(key, version_id)
+            return self._stored.get(reference) if reference else None
 
     def list_prefix(self, prefix: str, *, limit: int, cursor: str | None = None) -> ObjectPage:
         if not prefix or limit < 1 or (cursor is not None and not cursor.startswith(prefix)):
@@ -56,14 +61,39 @@ class MemoryObjectStore:
                 for key in self._objects
                 if key.startswith(prefix) and (cursor is None or key > cursor)
             )[: limit + 1]
-            page = tuple(self._objects[key].reference for key in keys[:limit])
+            page = tuple(self._objects[key] for key in keys[:limit])
         return ObjectPage(page, page[-1].key if len(keys) > limit else None)
 
     def set_tags(self, reference: ObjectRef, tags: Mapping[str, str]) -> None:
         with self._lock:
-            stored = self._objects.get(reference.key)
-            if stored is None or stored.reference != reference:
+            stored = self._stored.get(reference)
+            if stored is None:
                 raise PreconditionFailed("Object version does not exist")
-            self._objects[reference.key] = StoredObject(
+            self._stored[reference] = StoredObject(
                 reference, stored.content, MappingProxyType(dict(tags))
             )
+
+    def _content(self, reference: ObjectRef) -> bytes:
+        stored = self.get(reference.key, version_id=reference.version_id)
+        if stored is None:
+            raise ValueError("Inaccessible manifest")
+        return stored.content
+
+    def size(self, reference: ObjectRef) -> int:
+        return len(self._content(reference))
+
+    def lines(self, reference: ObjectRef) -> Iterator[str]:
+        with TextIOWrapper(
+            BytesIO(self._content(reference)), encoding="utf-8", newline="\n"
+        ) as lines:
+            yield from lines
+
+    def copy_manifest(
+        self, source: ObjectRef, destination: str, retain_until: datetime
+    ) -> ObjectRef:
+        with self._lock:
+            copied = self.put_if_absent(
+                destination, self._content(source), tags={"anchored": "false"}
+            )
+            self.retention[copied] = retain_until
+            return copied

@@ -8,8 +8,8 @@ from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
 from invoicing.application.series.series_error import SeriesError
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_identity import SeriesIdentity
-from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.handlers.http_json import json_object, json_response
+from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.handlers.http_json import json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.ports.write_conflict import WriteConflict

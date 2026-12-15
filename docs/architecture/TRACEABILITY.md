@@ -160,6 +160,14 @@
 | §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
 | §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |
 
+### T4.4 · Carga temporal de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §4.1, §6, §9 | Emisión sin admisión ni eventos, escritura condicional, sin registrar contenido ni URL | `test_batch_upload_only_issues_a_private_conditional_url`, `test_staging_signature_requires_if_none_match`, `test_signing_failure_hides_sensitive_details` |
+| §3, §6, §9 | Aislamiento por cliente, emisor y ambiente, revocación, vigencia y configuración ausente | `test_staging_key_rejects_foreign_uploads`, `test_batch_upload_refuses_revoked_access_immediately`, `test_upload_expiry_counts_authorization_latency`, `test_missing_staging_bucket_fails_closed`, `test_each_route_requires_its_scope` |
+| §7.5 | Expiración de la versión actual en `staging/` a los siete días | `test_foundation_lifecycle_matches_retention_table` |
+
 ### T3.8 · Liquidación de compra
 
 | Sección | Comportamiento | Pruebas |
@@ -192,3 +200,4 @@
 | §3, §4.1, §6, §6.1 | Admisión HTTP con una intención de importación, sin escribir en el feed | `test_batch_route_confirms_one_import_without_advancing_feed`, `test_batch_route_rejects_invalid_input_before_anchor` |
 | §4.1 P-02(b,c), §6.2, §7.1 | Recuperar decisión, intercalar activadores y reproducir el resultado del ganador | `test_batch_activation_race_after_lost_response`, `test_batch_loser_replays_winner_without_activating_own_anchor` |
 | §4.1, §6.2 | Vencimiento y cambio de propietario entre la reserva y la decisión | `test_batch_abandonment_expires_reservation_without_commit`, `test_batch_owner_change_blocks_commit_and_release` |
+| §3, §4.1, §6.2, §7.5 | `ManifestAdmission`, `S3ObjectStore.copy_manifest`, `manifest_rows` | `tests/unit/test_manifest_admission.py`, `tests/unit/adapters/test_manifest_store.py` | T4.5 |

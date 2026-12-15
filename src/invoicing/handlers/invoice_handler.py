@@ -48,8 +48,8 @@ from invoicing.application.document_actions.cancellation_state import (
 )
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
-from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
-from invoicing.handlers.http_json import json_object, json_response
+from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, json_object
+from invoicing.handlers.http_json import json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.m2m_route import (

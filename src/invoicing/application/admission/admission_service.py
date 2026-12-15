@@ -22,6 +22,7 @@ from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
+from invoicing.application.admission.batch_envelope import BatchEnvelope
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.credit_note_limit import NoteReservation
@@ -31,6 +32,7 @@ from invoicing.application.admission.family_gate import (
     require_family_enabled,
 )
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.admission.manifest_admission import ManifestAdmission
 from invoicing.application.admission.modified_document_reference import (
     note_reservation,
     prepare_note,
@@ -46,6 +48,7 @@ from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
@@ -75,6 +78,7 @@ class AdmissionService:
     ) -> None:
         self._store = state
         self._journal = AdmissionJournal(objects)
+        self._manifests = ManifestAdmission(objects, clock, faults)
         self._state = AdmissionState(state, observer)
         self._activator = AdmissionActivator(self._state, self._journal, faults)
         self._clock = clock
@@ -89,8 +93,16 @@ class AdmissionService:
             if payload.get("documentType") == DocumentFamily.INVOICE
             else load_issuer_profile(self._store, scope.target)
         )
-        request = BatchRequest.from_payload(scope, idempotency_key, payload, profile)
-        return self.admit(request)
+        try:
+            if "uploadId" in payload:
+                envelope = BatchEnvelope.read(payload, scope, profile)
+                manifest = self._manifests.upload(scope, envelope)
+                return self.admit(
+                    BatchRequest.from_manifest(scope, idempotency_key, envelope, manifest)
+                )
+            return self.admit(BatchRequest.from_payload(scope, idempotency_key, payload, profile))
+        except ObjectUnavailable:
+            raise AdmissionError(UNAVAILABLE) from None
 
     def admit(
         self,
@@ -178,6 +190,8 @@ class AdmissionService:
             if isinstance(request, InvoiceRequest) and request.correction is not None
             else encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
         )
+        if isinstance(request, BatchRequest):
+            request = self._manifests.copy(request, identifier)
         anchor = self._journal.create_anchor(request, identifier)
         self._faults.hit(AFTER_ANCHOR)
         return anchor, limit
