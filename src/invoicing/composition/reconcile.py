@@ -10,6 +10,7 @@ from invoicing.application.admission.admission_records import admission_key_from
 from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT, AdmissionState
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.pending_admission import PendingAdmission
+from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
@@ -53,6 +54,7 @@ def _runtime() -> tuple[Runtime, DueReconciler]:
         runtime.clock,
         suppressions=barriers.reconcile,
         document_actions=ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults),
+        batches=BatchLifecycle(runtime.store, objects, runtime.clock),
         rejections=RejectionMonitor(runtime.store, runtime.observer),
     )
 

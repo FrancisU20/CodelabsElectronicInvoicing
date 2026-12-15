@@ -5,6 +5,7 @@ from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.prepare_correction import CORRECTABLE_STATES
+from invoicing.application.batches.batch_counters import CLOSED, move_row
 from invoicing.application.document_effects import ABSENT
 from invoicing.domain.dispatch.correction_class import CorrectionClass
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -64,7 +65,14 @@ class CloseRejectedCase:
         )
         close = _close_case(key, target, revision, status)
         try:
-            self._store.transact((close, audit, *release_credit(header, target)))
+            self._store.transact(
+                (
+                    close,
+                    audit,
+                    *release_credit(header, target),
+                    *move_row(self._store, header, CLOSED),
+                )
+            )
         except PreconditionFailed:
             return False
         return True
