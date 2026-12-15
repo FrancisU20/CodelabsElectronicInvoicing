@@ -175,6 +175,24 @@ El §16 asigna el cierre de P-14 a la etapa 4. T2.3, T2.5 y T2.6 ya prueban los 
 
 [Dictamen y respuestas 1 a 6 del plan de la etapa 4](reviews/stage-4-plan.md#respuestas-a-las-preguntas-del-plan)
 
+#### 4d · Estabilización del despacho masivo
+
+El [diagnóstico de T4.18](reports/T4.18.md) separa la recuperación del importador de la aceptación de carga. Mantener #115 y #83 abiertos hasta verificar el drenaje y revisar P-15. Cada entrega conserva los límites del bloque 4 y la matriz fiscal de la etapa 3.
+
+| Tarea | Entregable | Prueba | Sección |
+|---|---|---|---|
+| **T4.18** Diagnóstico | Reproducción local con reloj controlado y colas en memoria. | Separar publicación, vencimiento, espera y liberación. Contar mensajes y recepciones. | §7.1, §7.2, §8 · Inv. 6 y 13 |
+| **T4.19** Turnos | Reducir esperas recurrentes de filas futuras sin perder la vigilancia de huecos. Preparar los despertares antes de concluir esperas. | Patrones densos y dispersos, orden inverso, conflicto, carrera de liberación, permiso de corrección, WAIT, SKIP y restauración. | §7.2, §7.4 · Inv. 3, 5, 6 y 13 |
+| **T4.20** Outbox | Separar esperas legítimas, vencimientos y errores transitorios. | Entrega tardía y duplicada, recuperación después de fallo y respuesta fiscal incierta sin doble recepción. | §5.1, §7.1–3 · Inv. 4–6 y 13 |
+| **T4.21** Reconciliación | Acotar trabajo por pasada y proteger las operaciones interactivas. | Dos pasadas solapadas, caída a mitad de página y reanudación sin pérdida ni crecimiento indefinido. | §7.1, §8 y §10.4 · Inv. 8 y 13 |
+| **T4.22** Equidad | Presupuesto por emisor y ambiente con reserva de caja. | Varios emisores, un emisor saturado, control SOAP y p95 de admisión de caja inferior a 1 s. | §1.1 y §8 · Inv. 7 y 12 |
+| **T4.23** Feed | Medir contención de contadores y evaluar alternativas antes de cambiar la clave. | Lectura fuerte bajo concurrencia, secuencias contiguas y conflictos por mil filas. | §6.1 · Inv. 9 |
+| **T4.24** Protección | Límites de acumulación y consumo con pausa reversible del masivo. | Inyectar falta de avance, alarmar, aislar y recuperar sin interrumpir supresión ni caja. | §8, §10.4 y §13 · Inv. 8, 10 y 12 |
+| **T4.25** Recuperación | Inventario y procedimiento de reanudación del lote previo y DLQ por causa. Revisar retención antes de cualquier intervención. | Ensayo local de expiración y duplicado, luego recuperación autorizada con 10.000 terminales, conteos finales, feed, series y colas verificadas. | §7.1–5 y §17 · Inv. 3–6 y 13 |
+| **T4.26** Escala | Escalera de 100, 500, 1.000, 5.000 y 10.000 documentos. Distinguir lotes de solicitudes simultáneas. | No subir de nivel si la cola no drena. Medir avance por segundo, errores, aislamiento y latencia de caja. | §3, §8, §17 · Inv. 6, 7 y 13 |
+| **T4.27** Costo | Comparar a volumen y condiciones equivalentes con T4.16. | Unidades de tabla e índice, SQS, Lambda, S3, logs, correo, almacenamiento y costo por mil documentos terminados. | §13 · Inv. 10 |
+| **T4.28** Aceptación | Repetición de T4.17 en ventana exclusiva según [condiciones de P-15](reviews/block-4c.md). | Reinicio en 5.000, recuperación, 10.000 terminales, serie y feed, cuotas, caja y evidencia sin corte residual. | §7, §8, §13 y §17 · Inv. 3–7, 9, 10 y 13 |
+
 ### Etapa 5 · Recuperación y producción
 
 Cada tarea corresponde a un PR de hasta unas 700 líneas netas. Si lo supera, separar antes de implementar por escenario y conservar el criterio completo en la última parte. Los números de invariantes corresponden a AGENTS.md §5. Toda prueba local de recuperación usa dobles, reloj controlado y cortes inyectados. La columna operativa define evidencia por producir, no resultados obtenidos.
