@@ -1,11 +1,13 @@
 from collections.abc import Callable
 from datetime import timedelta
+from hashlib import sha256
 from json import loads
 from re import fullmatch
 
 from invoicing.application.restore.freeze_proof import FreezeProof
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
+from invoicing.application.restore.table_restore import TableRestore
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -33,6 +35,21 @@ class RestoreOrchestrator:
         if proof.paused_at + CONTROL_DRAIN > now or self.run.point > now:
             raise ValueError("Recovery point or cache drain not reached")
         self._execute(RestoreStep.FREEZE, lambda: 0, approval_digest)
+
+    def restore_table(self, recovery: TableRestore) -> int:
+        self._bind_table(recovery)
+        return self.execute(RestoreStep.TABLE, recovery.restore)
+
+    def validate_table(self, recovery: TableRestore, approval_digest: str) -> int:
+        self._bind_table(recovery)
+        return self.execute(
+            RestoreStep.VALIDATE, recovery.validate, approval_digest=approval_digest
+        )
+
+    def _bind_table(self, recovery: TableRestore) -> None:
+        if recovery.run != self.run or self._count(RestoreStep.FREEZE) is None:
+            raise ValueError("Expected a frozen restore run")
+        self._bind("table/target", {"digest": sha256(recovery.destination.encode()).hexdigest()})
 
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""

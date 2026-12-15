@@ -31,6 +31,10 @@ class MemoryStateStore:
         with self._lock:
             self._conflicts.arm(count)
 
+    def snapshot(self) -> tuple[StateItem, ...]:
+        with self._lock:
+            return deepcopy(tuple(self._items.values()))
+
     def get_strong(self, key: StateKey) -> StateItem | None:
         with self._lock:
             return deepcopy(self._items.get(key))
