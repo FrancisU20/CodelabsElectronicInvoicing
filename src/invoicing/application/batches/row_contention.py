@@ -1,0 +1,2 @@
+class RowContention(RuntimeError):
+    pass

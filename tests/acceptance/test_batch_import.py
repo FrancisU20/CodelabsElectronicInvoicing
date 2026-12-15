@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from unittest.mock import Mock, patch
 
 import pytest
@@ -12,11 +13,15 @@ from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, BEFORE_CHECKPOINT
 from invoicing.application.batches.batch_source import BatchSource
+from invoicing.application.batches.row_contention import RowContention
+from invoicing.application.feed.feed_keys import feed_head
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.batch_import import import_route
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.runtime import Runtime
+from invoicing.domain.batch_row import row_document_id
+from invoicing.domain.feed_sequence import encode_feed_sequence
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -29,9 +34,11 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.batch_rig import BATCH_BODY
+from tests.fakes.contended_rows import advance_feed, contended_rows
 from tests.fakes.import_rig import ImportRig
 from tests.fakes.manifest_rig import ManifestRig
 
@@ -215,3 +222,109 @@ def test_import_rejects_uncommitted_or_mismatched_header(mismatch: str) -> None:
     key = batch_header_key(rig.batch_id)
     rig.store.transact((StatePatch(key, StateChanges(assign={"revision": 2})),))
     _assert_inactive(rig)
+
+
+def _assert_complete_import(rig: ImportRig, foreign_events: int = 0) -> None:
+    batch = batch_header_key(rig.batch_id)
+    header = rig.store.get_strong(batch)
+    assert header and rig.position() == header.attributes["rowCount"] == 2
+    rows = rig.store.query_strong(StateRange(batch.partition_key, "ITEM#", "ITEM#~"), limit=3)
+    documents = [row_document_id(rig.batch_id, position) for position in (1, 2)]
+    assert [row.attributes["documentId"] for row in rows.items] == documents
+    key = feed_head(rig.scope.target)
+    head = rig.store.get_strong(key)
+    assert head and head.attributes["lastSeq"] == 2 + foreign_events
+    events = rig.store.query_strong(StateRange(key.partition_key, "SEQ#", "SEQ#~"), limit=8)
+    assert [event.key.sort_key for event in events.items] == [
+        encode_feed_sequence(sequence) for sequence in range(1, 3 + foreign_events)
+    ]
+    assert [
+        event.attributes["documentId"]
+        for event in events.items
+        if event.attributes["fiscalStatus"] == FiscalStatus.ACCEPTED
+        and event.attributes["documentId"] in documents
+    ] == documents
+
+
+@pytest.mark.arch("§6.1 §7.5")
+@pytest.mark.parametrize("conflict", ["precondition", "write_conflict"])
+def test_import_retries_a_row_after_a_concurrent_feed_write(conflict: str) -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    interfere = (
+        partial(advance_feed, rig)
+        if conflict == "precondition"
+        else partial(rig.store.arm_write_conflicts, 1)
+    )
+    effects = contended_rows(rig, 2, 1, interfere)
+    assert (
+        rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, effects)
+        == OutboxEffectOutcome.APPLIED
+    )
+    assert rig.positions == [1, 2, 2]
+    _assert_complete_import(rig, int(conflict == "precondition"))
+
+
+@pytest.mark.arch("§6.1 §7.1 §7.5")
+@pytest.mark.parametrize("trailing", [False, True], ids=["last", "middle"])
+def test_import_checkpoints_committed_rows_when_contention_persists(trailing: bool) -> None:
+    payload = json.loads(BATCH_BODY)
+    if trailing:
+        payload["rows"].append({**payload["rows"][0], "externalId": "third", "estab": "003"})
+    with patch("tests.fakes.import_rig.post_batch", partial(post_batch, body=json.dumps(payload))):
+        rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    intent = rig.intent()
+    effects = contended_rows(rig, 2, 3, partial(advance_feed, rig))
+    assert (
+        rig.worker.process(intent, SCOPE.target, lambda: 180_000, effects)
+        == OutboxEffectOutcome.RETRY
+    )
+    assert rig.position() == 1 and rig.positions == [1, 2, 2, 2]
+    partition = batch_header_key(rig.batch_id).partition_key
+    assert rig.store.get_strong(StateKey(partition, "ITEM#00002")) is None
+    deferred = rig.intent()
+    assert deferred.version is not None and deferred.version >= intent.next_version
+    assert rig.queue.messages() == (intent.message, intent.message)
+    assert (
+        rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, effects)
+        == OutboxEffectOutcome.APPLIED
+    )
+    assert rig.position() == len(payload["rows"])
+    assert rig.positions[4:] == ([2, 3] if trailing else [2])
+
+
+@pytest.mark.arch("§7.1 §7.5")
+def test_import_without_progress_fails_without_advancing_the_checkpoint() -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    intent = rig.intent()
+    effects = contended_rows(rig, 1, 3, partial(advance_feed, rig))
+    with pytest.raises(RowContention):
+        rig.worker.process(intent, SCOPE.target, lambda: 180_000, effects)
+    assert rig.position() == 0 and rig.positions == [1, 1, 1]
+    assert rig.intent() == intent
+    partition = batch_header_key(rig.batch_id).partition_key
+    assert not rig.store.query_strong(StateRange(partition, "ITEM#", "ITEM#~"), limit=1).items
+
+
+@pytest.mark.arch("§6.1 §7.1 §7.5")
+def test_concurrent_importers_keep_a_contiguous_checkpoint() -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    intent = rig.intent()
+
+    def compete() -> None:
+        effects = contended_rows(rig, 2, 0, partial(advance_feed, rig))
+        assert (
+            rig.worker.process(intent, SCOPE.target, lambda: 180_000, effects)
+            == OutboxEffectOutcome.APPLIED
+        )
+
+    effects = contended_rows(rig, 2, 1, compete)
+    assert (
+        rig.worker.process(intent, SCOPE.target, lambda: 180_000, effects)
+        == OutboxEffectOutcome.RETRY
+    )
+    _assert_complete_import(rig)
+    assert rig.intent().state == IntentStatus.DONE and rig.intent().version == intent.next_version

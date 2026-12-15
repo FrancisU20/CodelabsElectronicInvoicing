@@ -1,5 +1,5 @@
 from collections.abc import Callable, Iterator
-from itertools import islice
+from itertools import islice, repeat, starmap
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import batch_header_key
@@ -10,16 +10,21 @@ from invoicing.application.admission.manifest_admission import (
     manifest_destination,
 )
 from invoicing.application.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batches.row_contention import RowContention
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.import_row import ImportRow
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateValue
+from invoicing.ports.write_conflict import WriteConflict
+
+ROW_WRITE_ATTEMPTS = 3
 
 type RowEffects = Callable[[ImportRow], tuple[dict[str, StateValue], tuple[StateOperation, ...]]]
 
@@ -69,14 +74,22 @@ class BatchSource:
         return BatchCheckpoint(batch_id, target, owner, position, count)
 
     def materialize(self, row: ImportRow, effects: RowEffects) -> None:
+        if not any(starmap(self._write, repeat((row, effects), ROW_WRITE_ATTEMPTS))):
+            raise RowContention()
+
+    def _write(self, row: ImportRow, effects: RowEffects) -> bool:
         existing = self._store.get_strong(row.key)
         if existing is not None:
             if existing.attributes.get("documentId") != row.document_id:
                 raise ValueError("Batch row belongs to another document")
-            return
-        attributes, operations = effects(row)
-        stored = StateItem(row.key, {**attributes, "documentId": row.document_id})
-        self._store.transact((StatePut(stored, (ABSENT,)), *operations))
+            return True
+        try:
+            attributes, operations = effects(row)
+            stored = StateItem(row.key, {**attributes, "documentId": row.document_id})
+            self._store.transact((StatePut(stored, (ABSENT,)), *operations))
+        except (PreconditionFailed, WriteConflict):
+            return False
+        return True
 
     def entries(self, checkpoint: BatchCheckpoint) -> Iterator[ImportRow]:
         payload = self._journal.payload(
