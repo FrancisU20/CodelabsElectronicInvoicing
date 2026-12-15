@@ -207,6 +207,10 @@ class SeriesTurns:
             return OutboxEffect((*(guards or (hold,)), *feed), None if guards else deadline)
         if document.hold_until is not None and epoch_ms(now) < document.hold_until:
             return OutboxEffect(retry_at=document.hold_until)
+        if document.status == FiscalStatus.ORDER_HOLD:
+            renewal = hold_document(document, deadline, self._observer)
+            if delegated := guarded_hold(self._store, document, counter, renewal):
+                return OutboxEffect(delegated)
         if counter.in_flight is not None:
             return OutboxEffect(retry_at=deadline)
         predecessor = self._predecessor_checks(document.series.number(counter.next_number))

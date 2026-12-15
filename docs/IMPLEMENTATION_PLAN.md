@@ -193,6 +193,19 @@ El [diagnóstico de T4.18](reports/T4.18.md) separa la recuperación del importa
 | **T4.27** Costo | Comparar a volumen y condiciones equivalentes con T4.16. | Unidades de tabla e índice, SQS, Lambda, S3, logs, correo, almacenamiento y costo por mil documentos terminados. | §13 · Inv. 10 |
 | **T4.28** Aceptación | Repetición de T4.17 en ventana exclusiva según [condiciones de P-15](reviews/block-4c.md). | Reinicio en 5.000, recuperación, 10.000 terminales, serie y feed, cuotas, caja y evidencia sin corte residual. | §7, §8, §13 y §17 · Inv. 3–7, 9, 10 y 13 |
 
+#### 4e · Requisitos de escala
+
+El [dictamen de 4d](reviews/block-4d.md#propuestas-de-cambio-de-arquitectura-y-requisitos-de-escala) fija las puertas por volumen y concurrencia. Comparar el costo por transacción correctamente terminada. A4 y A5 detienen la escalera si se activa su disparador.
+
+| # | Requisito | Puerta y disparador | Justificación |
+|---|---|---|---|
+| A1 | Límites SOAP por ambiente configurables (`PRODUCTION_LIMITS`) con shards de tasa > 1, elevados por escalones con evidencia del SRI: latencia, errores y rechazos por saturación | Antes de producción y antes de comprometer cualquier volumen > 2M/mes | Hoy la plataforma entera entrega ≤ 1 recepción masiva/s |
+| A2 | Backpressure automático en el borde: cupo por emisor de filas masivas no terminales y de lotes abiertos. La API responde 429 con `Retry-After` y el importador no materializa por encima del cupo | Antes de habilitar lotes para más de un cliente en producción | Única forma de proteger a los demás clientes sin crear reintentos internos |
+| A3 | Índice de vencimientos particionado por carril (`DUE#<env>#B<nn>` para el masivo) con ventana y presupuesto propios | Antes de producción multicliente; preferible antes del escalón de 100.000 | Elimina el bloqueo de cabeza de línea de la recuperación interactiva (decisión 4) |
+| A4 | Token de publicación en el mensaje (`publication = publishCount` al publicar). El consumidor descarta y confirma las copias obsoletas | Condicional: si la escalera muestra reenvíos > 5 % de terminales o crecimiento de mensajes por terminal > 25 % | Mecanismo exacto (fencing) en lugar de la heurística temporal de T4.20 |
+| A5 | Secuenciador de feed con un solo escritor por emisor: los eventos se escriben sin contención por documento y una proyección asigna `SEQ#` en bloques de hasta 99, conservando el contrato | Cuando los conflictos superen 300 por mil escrituras o se requieran > 10 documentos/s por emisor. Requiere ADR | Elimina el punto caliente del feed sin romper el inv. 9 |
+| A6 | Ciclo de vida del dato: exportar a S3 los documentos terminales con más de N meses, manteniendo un índice mínimo en DynamoDB; transición de los objetos fiscales de 128 KB o más a Glacier Instant Retrieval a los 90 días | Antes de superar 1M documentos/mes | El almacenamiento de 7 años domina el costo de vida. Los objetos pequeños no se transicionan porque el mínimo facturable de esas clases es 128 KB. |
+
 ### Etapa 5 · Recuperación y producción
 
 Cada tarea corresponde a un PR de hasta unas 700 líneas netas. Si lo supera, separar antes de implementar por escenario y conservar el criterio completo en la última parte. Los números de invariantes corresponden a AGENTS.md §5. Toda prueba local de recuperación usa dobles, reloj controlado y cortes inyectados. La columna operativa define evidencia por producir, no resultados obtenidos.
