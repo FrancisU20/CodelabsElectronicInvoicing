@@ -2,7 +2,7 @@ from invoicing.application.admission.admission_error import UNAVAILABLE, Admissi
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
-from invoicing.application.batches.batch_counters import ROW_STATE, counts, counts_are_final
+from invoicing.application.batch_counters import ROW_STATE, counts, counts_are_final
 from invoicing.application.batches.batch_page_request import BatchPageRequest
 from invoicing.application.security.signed_cursor import SignedCursor
 from invoicing.domain.hashing.canonical_json import JsonValue

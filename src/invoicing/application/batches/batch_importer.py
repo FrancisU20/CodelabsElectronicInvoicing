@@ -3,11 +3,11 @@ from collections.abc import Callable
 from itertools import takewhile
 
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.batch_source import BatchSource, RowEffects
-from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.document_effects import IMPORT_OPERATION
 from invoicing.application.due_index import epoch_ms
+from invoicing.application.import_row import ImportRow
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent

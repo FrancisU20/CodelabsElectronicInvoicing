@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_records import batch_header_key
-from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.state.state_key import StateKey

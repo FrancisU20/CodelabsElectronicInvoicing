@@ -29,11 +29,11 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
-from tests.acceptance.test_batch_activation import _imports, _post
-from tests.acceptance.test_batch_reservation import BATCH_BODY
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.batch_rig import BATCH_BODY
 from tests.fakes.import_rig import ImportRig
-from tests.unit.test_manifest_admission import ManifestRig
+from tests.fakes.manifest_rig import ManifestRig
 
 
 @pytest.mark.arch("§4.1 §7.1")
@@ -53,8 +53,8 @@ def test_activated_batch_publishes_once_only_to_import_queue() -> None:
 def test_import_resumes_only_the_activated_version(manifest: bool) -> None:
     rig = ManifestRig()
     body = rig.body if manifest else BATCH_BODY
-    batch_id = json.loads(_post(rig.service(), body=body).body)["id"]
-    (stored,) = _imports(rig, batch_id)
+    batch_id = json.loads(post_batch(rig.service(), body=body).body)["id"]
+    (stored,) = import_intents(rig, batch_id)
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent is not None
     if manifest:

@@ -71,9 +71,9 @@ from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 
 IDENTIFIED: dict[str, JsonValue] = {
@@ -309,7 +309,7 @@ def _invoice(
     buyer = {} if final_consumer else IDENTIFIED
     fields = {**buyer, **({"deliveryEmail": recipient} if recipient else {})}
     with patch.dict(PAYLOAD, fields):
-        document, intent, _receiver = _start(rig, received=True)
+        document, intent, reception_sequence = _start(rig, received=True)
     _authorize(rig, document, intent)
     rig.patch_profile(StateChanges(assign={"creditNoteEnabled": True}))
     return document
@@ -318,7 +318,7 @@ def _invoice(
 def _authorized_note(rig: SigningTestRig, invoice: str) -> str:
     credit_series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
     rig.series.initializer.execute(credit_series, CUT)
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     answer = _post_note(rig, invoice, transport_key=CREDIT_SCOPE, **IDENTIFIED)
     assert answer.status_code == 202
     note = json.loads(answer.body)["id"]

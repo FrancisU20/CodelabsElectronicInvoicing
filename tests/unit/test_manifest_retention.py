@@ -16,11 +16,11 @@ from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.injected_fault import InjectedFault
-from tests.acceptance.test_batch_activation import _reconcile
-from tests.acceptance.test_batch_reservation import BATCH_BODY, TRANSPORT
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.fakes.batch_operations import reconcile_batch
+from tests.fakes.batch_rig import BATCH_BODY, TRANSPORT
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
-from tests.unit.test_manifest_admission import ManifestRig
 
 pytestmark = pytest.mark.arch("§4.1 §7.5 §13")
 
@@ -68,7 +68,7 @@ def test_orphan_expires_only_after_lock_and_late_reservation_is_abandoned(
         rig.clock.advance(timedelta(minutes=15, milliseconds=1))
         assert rig.handler.post_batch(SCOPE, TRANSPORT, rig.body).status_code == 409
         key = rig.request.admission_key
-        assert _reconcile(rig)
+        assert reconcile_batch(rig)
         decision = rig.journal.decision(SCOPE.target, key)
         assert decision and decision.outcome == DecisionOutcome.ABANDONED
     stored = rig.objects.get(pinned.key)
@@ -85,7 +85,7 @@ def test_late_reconciliation_releases_reservation_after_orphan_expiry() -> None:
         rig.handler.post_batch(SCOPE, TRANSPORT, rig.body)
     rig.clock.advance(timedelta(days=2))
     rig.objects.expire(manifest_reference(rig.anchor()).key, at=rig.clock.now())
-    assert _reconcile(rig)
+    assert reconcile_batch(rig)
     assert rig.store.get_strong(rig.request.reservation_key) is None
 
 
@@ -122,7 +122,7 @@ def test_manifest_abandoned_after_protection_expires_with_its_retention() -> Non
     def abandon(point: FaultPoint) -> None:
         if point == AFTER_MANIFEST_PROTECTION:
             rig.clock.advance(timedelta(minutes=16))
-            assert _reconcile(rig)
+            assert reconcile_batch(rig)
             raise InjectedFault(point)
 
     with (

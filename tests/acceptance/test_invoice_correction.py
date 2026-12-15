@@ -62,8 +62,9 @@ from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
-from tests.acceptance.test_soap_dispatch import _receiver, _signed
+from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.soap_receiver import reception_sequence
 
 CORRECTION_ID = "correction-01"
 VAT_FIFTEEN: dict[str, JsonValue] = {"codigo": "2", "codigoPorcentaje": "4", "tarifa": "15"}
@@ -270,7 +271,7 @@ def test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor(
 ) -> None:
     document = _returned(rig)
     _authorize_queue(rig)
-    _receiver(rig, *([SriReception(ReceptionStatus.RECEIVED)] * 3))
+    reception_sequence(rig, *([SriReception(ReceptionStatus.RECEIVED)] * 3))
     tuple(map(lambda number: _dispatch_ordinary(rig, number), (1043, 1044)))
     before = rig.series.attributes(SERIES.counter)
 
@@ -349,7 +350,7 @@ def test_code_50_keeps_the_key_and_queries_before_a_second_send_could_return_43(
     rig: SigningTestRig,
 ) -> None:
     _authorize_queue(rig)
-    receiver = _receiver(
+    receiver = reception_sequence(
         rig,
         SriReception(ReceptionStatus.RETURNED, (ReturnCode.INTERNAL_ERROR,)),
         SriReception(ReceptionStatus.RETURNED, (ReturnCode.ACCESS_KEY_REGISTERED,)),
@@ -407,7 +408,7 @@ def _credit_correction_change(change: str) -> dict[str, JsonValue]:
 def _returned_credit_note(rig: SigningTestRig, original: str, details: list[JsonValue]) -> str:
     series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
     rig.series.initializer.execute(series, CUT)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     accepted = _post_note(rig, original, detalles=details)
     assert accepted.status_code == 202
     document = accepted.headers["Location"].rsplit("/", 1)[-1]
@@ -478,7 +479,7 @@ def _old_intent(rig: SigningTestRig, key: StateKey) -> OutboxIntent:
 
 
 def _returned(rig: SigningTestRig, *, code: str = "35", enabled: bool = True) -> str:
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
     document, dispatch = _signed(rig)
     assert rig.series.process(dispatch) is OutboxEffectOutcome.APPLIED
     rig.patch_profile(StateChanges(assign={"correctionEnabled": enabled}))

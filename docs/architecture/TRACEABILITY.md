@@ -300,3 +300,4 @@
 | §13.1 | Variantes efectivas del worker y costos del lote | `test_batch_delivery_budget_tracks_actual_notice_variants` |
 | §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |
 | §3, §9, §17 P-02 | Actualizar la API preserva los once identificadores desplegados y evita rutas duplicadas | `test_stage_two_upgrade_preserves_existing_route_identities` |
+| §3, §4.1, §7.1 | T5.1. La admisión y los componentes compartidos no importan workers de lotes | `test_admission_and_shared_operations_do_not_depend_on_batch_workers`, `test_domain_and_application_imports_respect_the_infrastructure_boundary` |

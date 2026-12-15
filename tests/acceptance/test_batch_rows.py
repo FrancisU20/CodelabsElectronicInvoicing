@@ -18,7 +18,7 @@ from invoicing.application.admission.admission_records import (
 )
 from invoicing.application.admission.admission_service import AFTER_RESERVATION, AdmissionService
 from invoicing.application.admission.manifest_admission import manifest_reference
-from invoicing.application.batches.batch_counters import counts, move_row
+from invoicing.application.batch_counters import counts, move_row
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
@@ -32,7 +32,6 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
-from tests.acceptance.test_batch_reservation import TRANSPORT
 from tests.acceptance.test_invoice_admission import (
     BODY,
     BUSINESS_KEY,
@@ -41,9 +40,10 @@ from tests.acceptance.test_invoice_admission import (
     _assert_feed,
     _client,
 )
+from tests.fakes.batch_rig import TRANSPORT
 from tests.fakes.import_rig import ImportRig
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
-from tests.unit.test_manifest_admission import ManifestRig
 
 pytestmark = pytest.mark.arch("§4.1 §6.1 §6.2 §7.1 §8")
 

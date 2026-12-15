@@ -1,15 +1,15 @@
 from datetime import date, datetime
 
+from invoicing.application.admission.activation_writes import (
+    TRANSPORT_EXPIRY_ATTRIBUTE,
+    TRANSPORT_TTL,
+)
 from invoicing.application.admission.admission_error import NOT_FOUND, UNAVAILABLE, AdmissionError
 from invoicing.application.admission.admission_records import (
     admission_state_key,
     document_header_key,
 )
-from invoicing.application.admission.admission_state import (
-    ADMISSION_TIMEOUT,
-    TRANSPORT_EXPIRY_ATTRIBUTE,
-    TRANSPORT_TTL,
-)
+from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
 from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.document_actions.action_kind import ActionKind

@@ -10,8 +10,8 @@ from invoicing.application.admission.admission_error import (
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.invoice_request import InvoiceRequest
-from invoicing.application.batches.batch_counters import DUPLICATE, REJECTED, ROW_STATE, counter
-from invoicing.application.batches.import_row import ImportRow
+from invoicing.application.batch_counters import DUPLICATE, REJECTED, ROW_STATE, counter
+from invoicing.application.import_row import ImportRow
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue

@@ -13,7 +13,7 @@ from invoicing.application.batches.batch_importer import (
     BatchImporter,
 )
 from invoicing.application.batches.batch_source import RowEffects
-from invoicing.application.batches.import_row import ImportRow
+from invoicing.application.import_row import ImportRow
 from invoicing.composition import batch_import
 from invoicing.composition.intent_route import IntentRoute
 from invoicing.domain.hashing.canonical_json import JsonValue
