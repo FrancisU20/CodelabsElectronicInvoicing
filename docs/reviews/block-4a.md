@@ -186,3 +186,102 @@ La mutación 6 muestra una condición redundante sin prueba propia. No rompe el 
 - T4.7 no depende de etiquetas del manifiesto;
 - lee siempre por `VersionId`;
 - incluye el enrutamiento de `IMPORT` desde `BATCH#`.
+
+---
+
+# Segunda revisión · H1–H5
+
+**Dictamen:** Aprobado. Bloque 4a cerrado en código.
+**Commit revisado:** `ae0d356`. PR #96 ya estaba fusionado en `dev` como `da8c394` al iniciar esta revisión; su árbol es idéntico a `ae0d356`, por lo que el dictamen ratifica la fusión.
+**Alcance:** solo H1–H5 y sus efectos colaterales, según CLAUDE.md §6.
+
+## Verificación ejecutada
+
+En un worktree limpio sobre `da8c394`, eliminado al terminar:
+
+| Comprobación | Resultado |
+|---|---|
+| `ruff check .` | All checks passed |
+| `ruff format --check .` | 680 archivos formateados |
+| `mypy --strict src infra simulators tests` | Sin errores en 565 archivos |
+| `pytest -m "not integration"` | 986 aprobadas, 30 deseleccionadas |
+| `fab guard --target origin/dev` | Sin hallazgos. Solo el aviso de HEAD separado sin tarjeta de decisión, propio del worktree de revisión |
+
+Coincide con `docs/reports/T4.6.md`. El reporte es veraz.
+
+### Mutaciones propias
+
+Una copia por mutación, sin `__pycache__`, con `PYTHONPATH` a la copia y control previo sin cambios (986 aprobadas).
+
+| Mutación | Resultado | Prueba que la detecta |
+|---|---|---|
+| `ANCHOR_WINDOW` en 35 días | Detectada | `test_protection_failure_blocks_commit_then_inline_retry_protects_original_version` (el reporte nombra además las dos de expiración) |
+| Omitir la ampliación antes del paso 3 | Detectada | la misma |
+| Quitar la comprobación de longitud de línea | Detectada | `test_manifest_line_over_limit_is_rejected_before_anchor` y `test_manifest_stream_limits_bytes_before_decoding_or_reading_the_whole_line` |
+| `readline(-1)`, lectura sin límite | Detectada | `test_manifest_stream_limits_bytes_before_decoding_or_reading_the_whole_line` |
+| `readline(límite)` en vez de `límite + 1` | Detectada | la misma |
+| `INLINE_MAX_ROWS = 499` | Detectada | `test_batch_inline_row_limit[500-202]` |
+| Quitar `epoch_ms(now) > deadline` | Detectada | `test_batch_commit_after_due_is_rejected` |
+| Copia con retención de 90 días en vez de 24 h | Detectada | `test_post_batch_interrupted_copy_leaves_only_short_lived_orphan[admission.after_manifest_copy]` |
+
+8 de 8 detectadas. Las dos supervivientes de la primera revisión atribuibles a 4a (499 filas y guarda de vencimiento) quedan cubiertas; la tercera era D1, deuda preexistente.
+
+## Verificación de hallazgos
+
+| # | Estado | Evidencia |
+|---|---|---|
+| H1 | Corregido | `manifest_admission.py`: `ANCHOR_WINDOW = 90 días`; `protect` solo amplía la retención y responde 503 ante `ObjectUnavailable` o `PreconditionFailed`. Sin `abandon`, `BEFORE_MANIFEST_TAG` ni la segunda lectura de decisión. `copy_manifest` sin `Tagging` ni `TaggingDirective`. El reconciliador ya no toca el manifiesto. `set_tags` pierde `missing_ok` y se conserva para el anchor de `admissions/` y la entrega, que lo siguen usando. Las dos pruebas pedidas existen y prueban la expiración un segundo antes (rechazada) y al vencer (permitida) |
+| H2 | Corregido | `manifest_lines.py` lee con `readline(1 MiB + 1)` y rechaza antes de decodificar. El adaptador S3 y el fake comparten el lector. La prueba del adaptador usa un `StreamingBody` real con contenido multibyte y comprueba que no se lee la línea completa. La de admisión comprueba 400 sin objetos en `admissions/` ni en `manifests/` |
+| H3 | Corregido | `test_batch_commit_after_due_is_rejected`: protección hecha, reloj en vencimiento + 1 ms → 409 `ADMISSION_IN_PROGRESS` sin `decision.json` |
+| H4 | Corregido | `test_batch_inline_row_limit` parametrizada: 500 → 202 y 501 → 400 por la ruta HTTP |
+| H5 | Corregido | T4.16: +2 PUT y 2 operaciones de retención por lote con manifiesto, con lecturas y renovaciones aparte. T4.5, T4.6, T4.8 y T4.12 del plan y `TRACEABILITY.md` actualizados según la decisión de arquitectura |
+
+**Efectos colaterales revisados.**
+- Retirar `abandon` del reconciliador no cambia la liberación de la reserva ni el `decision.json` ABANDONED. Las pruebas de abandono y reconciliación tardía siguen en verde.
+- La importación `application → adapters` de `manifest_lines` sigue el precedente existente de `evidence_buckets.py` y `scoped_xml_signer.py`. No invierte la dirección hexagonal.
+- `infra/` todavía no concede ningún permiso sobre `manifests/*`; llega con T4.12. Los permisos de etiquetado existentes son de `admissions/*` y de etapa 2.
+
+**Observación, no hallazgo.** El límite de 1 MiB cuenta el salto de línea, como declara el reporte. Debe constar así cuando se publique el contrato de integración del manifiesto.
+
+## Riesgo residual de retención
+
+Queda acotado como decidió la primera revisión.
+- Ningún manifiesto puede borrarse antes de su `retain-until`.
+- Ninguno queda conservado más de 90 días después de su última ampliación, porque la regla de ciclo de vida no depende de etiquetas.
+- Peor caso, abandono tras la protección: 90 días de conservación, sin efecto en invariantes y con costo despreciable.
+
+Dependencias, que no son hallazgos de 4a:
+- **T4.8** conecta `extend_closed_manifest` (cierre + 90 días) y la renovación de lotes abiertos más de 80 días con `GSI_DUE`.
+- **T4.12** crea el ciclo de vida sin filtro de `manifests/`, sin permisos de etiquetado y con la denegación de `BypassGovernanceRetention`.
+
+Hasta entonces se mantiene la regla: **no desplegar 4a sin 4b**.
+
+## T4.4 incorporada mediante #95
+
+Confirmado.
+- Los commits `8321921` y `8c1abd7`, equivalentes reescritos de #93, son ancestros de `dev`.
+- De los 23 archivos que tocaba #93 (`5e36748` frente a `1ef2488`), 16 son idénticos en `dev`.
+- En los otros 7, todas las líneas añadidas por #93 están presentes en `dev`. La única excepción es la fila T4.1 de `TRACEABILITY.md`, sustituida por H4 al añadir `test_batch_inline_row_limit`.
+- `tests/unit/test_batch_uploads.py`, `s3_upload_url_signer.py` y `batch_uploads.py` son idénticos.
+
+Cerrar #93 como redundante fue correcto.
+
+## Respuestas
+
+1. **¿Autorizo fusionar #96?** Sí. Ya está fusionado (`da8c394`). Ratifico la fusión: el árbol fusionado es el revisado.
+2. **¿Queda cerrado el bloque 4a?** Sí, en código. Para cerrarlo administrativamente faltan dos cosas:
+   - registrar en `dev` esta versión del dictamen, en un commit de solo documentación;
+   - cerrar el issue #90 enlazando este archivo.
+
+   La deuda D1–D3 sigue registrada y no bloquea.
+3. **¿Algún impedimento arquitectónico para 4b?** No. Se mantienen las condiciones ya fijadas:
+   - T4.7 enruta `IMPORT` desde `BATCH#`, lee por `VersionId` y no depende de etiquetas;
+   - T4.8 amplía la retención al cierre y renueva lotes abiertos;
+   - T4.12 aplica el ciclo de vida sin filtro y los permisos de la decisión.
+4. **¿Qué correcciones adicionales son estrictamente necesarias?** Ninguna de código. Solo el registro de este dictamen y el cierre de #90.
+
+## Para Francisco
+
+- Nada que desplegar: el despliegue a `dev` espera el cierre de 4b (importación, cierre y ciclo de vida).
+- PR #98 (`feat/issue-97-ride-layout`) no pertenece al bloque 4a y no fue revisado aquí.
+- La rama de T4.7 (`feat/issue-99-batch-importer`) parte de `b7071f1`, anterior a #96, y su trabajo en curso modifica `manifest_admission.py`. Debe actualizarse sobre `dev` (`da8c394`) antes de su PR. Ante un conflicto, se conserva la versión sin etiquetas y sin `abandon`.
