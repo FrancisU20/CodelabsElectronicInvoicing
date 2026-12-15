@@ -271,3 +271,9 @@
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
 | §4.1, §6.2, §7.1, §7.5, §17 P-09 | Conservar la referencia de negocio y la intención completada al vencer el transporte | `test_batch_replays_at_day_thirty_and_after_transport_expiry` |
+
+### T4.16 · Presupuesto de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.5, §13.1, §13.2 | PUT de origen, retención, reutilización de pins y revisión de lote abierto | `test_batch_origin_writes_match_catalog_budget`, `test_open_batch_review_writes_only_the_due_header_every_five_minutes` |

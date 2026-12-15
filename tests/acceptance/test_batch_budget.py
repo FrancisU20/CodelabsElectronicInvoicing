@@ -1,0 +1,166 @@
+import json
+from dataclasses import replace
+from datetime import timedelta
+from unittest.mock import Mock, patch
+
+import pytest
+
+from invoicing.adapters.ride.invoice_ride import InvoiceRide
+from invoicing.application.admission.admission_records import batch_header_key
+from invoicing.application.batches.batch_lifecycle import BatchLifecycle
+from invoicing.application.delivery.delivery_journal import DeliveryJournal
+from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_source import DeliverySource
+from invoicing.application.delivery.email_event import EmailEvent
+from invoicing.application.delivery.email_ingress import EmailIngress
+from invoicing.application.delivery.email_provider import EmailProvider
+from invoicing.application.delivery.ride_archive import RideArchive
+from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.templates.template_catalog import TemplateCatalog
+from invoicing.domain.batch_row import row_document_id
+from invoicing.domain.states.delivery_status import DeliveryStatus
+from invoicing.ports.services.reception_status import ReceptionStatus
+from invoicing.ports.services.sri_reception import SriReception
+from tests.acceptance.test_batch_activation import _imports, _post
+from tests.acceptance.test_batch_rows import materialize
+from tests.acceptance.test_bulk_dispatch import FIRST, LAST, _advance, _import
+from tests.acceptance.test_delivery_safety import RECIPIENT, _cipher, _control
+from tests.acceptance.test_invoice_admission import SCOPE
+from tests.acceptance.test_invoice_correction import _authorize_received
+from tests.acceptance.test_series_turn import CUT, SERIES
+from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_soap_dispatch import _receiver
+from tests.fakes.import_rig import ImportRig
+from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.memory_object_store import MemoryObjectStore
+from tests.integration.acceptance_stores import AcceptanceStores
+from tests.unit.test_manifest_admission import ManifestRig
+
+pytestmark = pytest.mark.arch("§7.1 §7.5 §13.1 §13.2")
+ROWS = [{**json.loads(FIRST), "deliveryEmail": RECIPIENT}, json.loads(LAST)]
+
+
+def _admit(objects: Mock, manifest: bool) -> tuple[ManifestRig, OutboxIntent]:
+    with patch("tests.acceptance.test_batch_reservation.MemoryObjectStore", return_value=objects):
+        batch = ManifestRig(b"\n".join(json.dumps(row).encode() for row in ROWS))
+    envelope = json.loads(batch.body)
+    body = batch.body
+    if not manifest:
+        objects.reset_mock()
+        body = json.dumps(
+            {"documentType": "01", "batchExternalId": envelope["batchExternalId"], "rows": ROWS}
+        )
+    accepted = _post(batch.service(), body=body)
+    assert accepted.status_code == 202
+    (stored,) = _imports(batch, json.loads(accepted.body)["id"])
+    intent = OutboxIntent.read(stored, SCOPE.environment)
+    assert intent
+    return batch, intent
+
+
+def _record_notice(batch: ManifestRig, journal: DeliveryJournal, notice: DeliveryNotice) -> None:
+    now = batch.clock.now()
+    assert journal.attempted(notice, EmailProvider.SIMULATOR, now)
+    journal.result(notice, DeliveryStatus.SENT, notice.attempt_id)
+    ingress = EmailIngress(
+        SCOPE.environment,
+        _control(),
+        batch.objects,
+        SuppressionStore(batch.store, _cipher()),
+        MemoryFaultInjector(),
+        clock=batch.clock,
+    )
+    ingress.receive(
+        EmailEvent(
+            SCOPE.environment,
+            SCOPE.issuer_id,
+            notice.attempt_id,
+            notice.attempt_id,
+            RECIPIENT,
+            DeliveryStatus.DELIVERED,
+            now,
+        )
+    )
+
+
+def _delivery(batch: ManifestRig, document: str, catalogs: int) -> None:
+    renderer = InvoiceRide()
+    archive = RideArchive(
+        batch.objects, renderer, Mock(return_value=renderer) if catalogs else None
+    )
+    catalog = TemplateCatalog(batch.store) if catalogs else None
+    source = DeliverySource(batch.store, batch.objects, batch.journal, archive, catalog)
+    progress = DocumentProgress(SCOPE.target, document, 1)
+    notice = source.load(progress, "initial-rev1", document.replace("-", "")[:26], authorized=True)
+    assert notice and notice.recipient == RECIPIENT
+    journal = DeliveryJournal(batch.objects, _cipher())
+    journal.request(notice)
+    if catalogs == 2:
+        journal.pin_email(notice, lambda: None, Mock())
+    _record_notice(batch, journal, notice)
+    followup = replace(notice, retry_attempt_id=notice.intent_id[1:] + "X")
+    _record_notice(batch, journal, followup)
+    assert source.load(progress, notice.request_id, notice.intent_id, authorized=True) == notice
+    assert journal.restore(progress, notice.request_id)
+    if catalogs == 2:
+        assert journal.pin_email(notice, Mock(side_effect=AssertionError), Mock()) is None
+
+
+def _complete(batch: ManifestRig, intent: OutboxIntent, catalogs: int) -> None:
+    rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
+    rig.series.initializer.execute(replace(SERIES, establishment="002"), CUT)
+    _import(batch, intent, rig)
+
+    def authorize(position: int) -> None:
+        document = row_document_id(intent.message.resource_id, position)
+        _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+        tuple(map(lambda stage: _advance(rig, document), range(3)))
+        _authorize_received(rig, document, 1)
+        _delivery(batch, document, catalogs)
+        rig.series.clock.advance(timedelta(seconds=1))
+
+    tuple(map(authorize, (1, 2)))
+    batch.clock.advance(timedelta(minutes=5))
+    lifecycle = BatchLifecycle(batch.store, batch.objects, batch.clock)
+    key = batch_header_key(intent.message.resource_id)
+    assert lifecycle.reconcile(key, SCOPE.environment)
+    assert "closedAt" in rig.series.attributes(key)
+
+
+@pytest.mark.parametrize("manifest", [False, True], ids=["inline", "manifest"])
+@pytest.mark.parametrize(
+    ("catalogs", "per_row"), [(0, 13), (1, 14), (2, 15)], ids=["base", "ride", "both"]
+)
+def test_batch_origin_writes_match_catalog_budget(
+    manifest: bool, catalogs: int, per_row: int
+) -> None:
+    objects = Mock(wraps=MemoryObjectStore())
+    batch, intent = _admit(objects, manifest)
+    _complete(batch, intent, catalogs)
+    keys = [call.args[0] for call in objects.put_if_absent.call_args_list]
+    assert len(keys) == len(set(keys))
+    assert sum(key.endswith(".template.json") for key in keys) == len(ROWS) * (catalogs >= 1)
+    assert sum(key.endswith("email-template.json") for key in keys) == len(ROWS) * (catalogs == 2)
+    assert objects.copy_manifest.call_count == int(manifest)
+    assert objects.extend_retention.call_count == 2 * int(manifest)
+    assert len(keys) + objects.copy_manifest.call_count == per_row * len(ROWS) + 2 + 2 * int(
+        manifest
+    )
+
+
+def test_open_batch_review_writes_only_the_due_header_every_five_minutes() -> None:
+    rig = ImportRig()
+    materialize(rig)
+    key = batch_header_key(rig.batch_id)
+    lifecycle = BatchLifecycle(rig.store, rig.objects, rig.clock)
+    with patch.object(rig.store, "transact", wraps=rig.store.transact) as writes:
+        rig.clock.advance(timedelta(minutes=4))
+        assert not lifecycle.reconcile(key, SCOPE.environment)
+        writes.assert_not_called()
+        rig.clock.advance(timedelta(minutes=1))
+        assert lifecycle.reconcile(key, SCOPE.environment)
+        writes.assert_called_once()
+        (update,) = writes.call_args.args[0]
+        assert update.key == key and set(update.changes.assign) == {"dueAt"}
