@@ -254,3 +254,14 @@
 | §3, §7.1, §8, §11 | Consumidor de IMPORT, concurrencia, fallos parciales, DLQ, edad y republicación al carril correcto | `test_standard_queues_have_visibility_batch_failure_and_dlq[batch-importer]`, `test_import_has_bounded_concurrency_and_monitored_queues`, `test_import_intentions_can_be_published_and_resumed` |
 | §3, §7.5, §9, §13 | Lectura por versión, retención por objeto, denegación de bypass, ciclo de vida sin etiquetas | `test_importer_reads_only_admissions_and_pinned_manifests`, `test_manifest_permissions_preserve_retention_without_tagging`, `test_manifests_expire_by_version_without_tags_or_governance_bypass`, `test_foundation_lifecycle_matches_retention_table` |
 | §6, §9, §11 | Autorización de las cuatro rutas, carga temporal y alarma de almacenamiento | `test_staging_is_scoped_and_batch_routes_require_jwt` |
+
+### Bloque 4b · Recuperación e integridad de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1, §9 | H1. Escritura transaccional de IMPORT por API, activador y reconciliador | `test_batch_activation_roles_can_write_the_import_intent` |
+| §1.1, §4.1, §7.1 | H2–H3. Una generación obsoleta, decisión abandonada o revisión distinta conserva la intención publicada sin importar | `test_production_import_rejects_a_stale_activation_generation`, `test_import_rejects_uncommitted_or_mismatched_header` |
+| §6, §7.1, §7.5 | H4. El cierre requiere contadores coherentes y la consulta exige además cierre registrado | `test_batch_does_not_close_on_an_inconsistent_counter_view` |
+| §1.1, §4.1, §7.1, §7.5 | H8. Identidad de la fila, ambiente, posición y longitud del rango del manifiesto | `test_row_move_rejects_a_header_bound_to_another_row`, `test_batch_lifecycle_ignores_another_environment`, `test_row_payload_rejects_a_header_with_another_position`, `test_manifest_range_rejects_a_short_response` |
+| §4.1, §6.2, §7.1 | H9. La reserva individual pendiente impide avanzar hasta su abandono o confirmación | `test_batch_row_waits_for_a_pending_individual_reservation` |
+| §4.1, §7.1, §7.5 | H10. Cerrar una devolución mueve la fila, ajusta los contadores y permite el cierre del lote | `test_closed_returned_row_counts_as_terminal_and_closes_the_batch` |
