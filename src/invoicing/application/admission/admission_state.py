@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from invoicing.application.admission.abandonment_writes import abandonment_writes
 from invoicing.application.admission.activation_writes import ActivationWrites
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
@@ -14,7 +15,6 @@ from invoicing.application.admission.admission_records import (
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.admission_writes import (
     batch_fields,
-    change,
     create,
     header_fields,
     pending_admission,
@@ -27,7 +27,6 @@ from invoicing.application.admission.correction_identity import (
     CORRECTION_OWNER,
 )
 from invoicing.application.admission.correction_reservation import (
-    abandon_correction,
     correction_fields,
     grant_correction,
     hold_correction,
@@ -37,7 +36,6 @@ from invoicing.application.admission.credit_invoice_snapshot import credit_invoi
 from invoicing.application.admission.credit_note_limit import (
     NoteReservation,
 )
-from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.invoice_request import (
     InvoiceRequest,
 )
@@ -49,7 +47,6 @@ from invoicing.application.document_effects import (
 )
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import (
-    DUE_ATTRIBUTES,
     DUE_TIME,
 )
 from invoicing.application.import_row import ImportRow
@@ -57,12 +54,8 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
-from invoicing.domain.states.transition import Transition
-from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
-from invoicing.ports.state.state_condition import StateCondition
-from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
@@ -261,58 +254,8 @@ class AdmissionState:
             batch=batch,
         )
 
-    def abandon(self, pending: PendingAdmission) -> None:
-        key, identifier = pending.admission_key, pending.document_id
-        abandoned = AdmissionRecordState.apply(
-            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ABANDONED), self._observer
-        )
-        admission = change(
-            admission_state_key(key),
-            {"state": abandoned},
-            {
-                "state": AdmissionRecordState.PENDING,
-                "resourceId": identifier,
-                DUE_TIME: pending.due_at,
-            },
-            remove=DUE_ATTRIBUTES,
-        )
-        reference = StateDelete(
-            pending.reservation_key,
-            (
-                StateCondition(
-                    equal={
-                        "state": ReservationState.RESERVED,
-                        "ownerAdmissionKey": key,
-                        "resourceId": identifier,
-                    }
-                ),
-            ),
-        )
-        self._store.transact((admission, reference, *self._abandon_resource(pending)))
-
-    def _abandon_resource(self, pending: PendingAdmission) -> tuple[StateOperation, ...]:
-        if pending.correction is not None:
-            return (abandon_correction(pending.correction, pending.admission_key, pending.target),)
-        fiscal_abandoned = FiscalStatus.apply(
-            Transition(
-                FiscalStatus.ADMISSION_PENDING,
-                FiscalStatus.ABANDONED,
-                TransitionCause.ADMISSION_DECIDED,
-            ),
-            self._observer,
-        )
-        header_key = batch_header_key if pending.batch else document_header_key
-        header = change(
-            header_key(pending.document_id),
-            {"fiscalStatus": fiscal_abandoned},
-            {
-                "admissionKey": pending.admission_key,
-                "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
-            },
-        )
-        if pending.batch:
-            return (header,)
-        return header, *release_credit(self.header(pending.document_id), pending.target)
+    def abandon(self, pending: PendingAdmission, *, superseded: bool = False) -> None:
+        self._store.transact(abandonment_writes(pending, self._store, self._observer, superseded))
 
 
 def _pending_correction(

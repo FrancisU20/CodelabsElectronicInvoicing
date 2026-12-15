@@ -35,6 +35,7 @@ from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
 
 NOTE_FAMILIES = (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
@@ -50,6 +51,12 @@ class RestoreAdmissions:
         self._state = AdmissionState(store, observer)
 
     def __call__(self, target: AdmissionTarget, line: PlanLine) -> None:
+        self._reconcile(target, line, verify_only=False)
+
+    def verify_owner(self, target: AdmissionTarget, line: PlanLine) -> None:
+        self._reconcile(target, line, verify_only=True)
+
+    def _reconcile(self, target: AdmissionTarget, line: PlanLine, *, verify_only: bool) -> None:
         anchor = self._evidence(target, line)
         external = anchor.business_reference
         if not external or anchor.operation not in (*OPERATIONS.values(), BATCH_OPERATION):
@@ -57,7 +64,10 @@ class RestoreAdmissions:
         reference = batch_reference_key if anchor.operation == BATCH_OPERATION else business_key
         key = reference(target, external)
         reservation = self._state.reservation_for(key)
-        if reservation is None:
+        if not verify_only and reservation is not None and reservation.owner != line.admission_key:
+            self._release_previous(target, key, reservation)
+            reservation = None
+        if not verify_only and reservation is None:
             self._recreate(target, line, anchor)
             reservation = self._state.reservation_for(key)
         if reservation is None or (
@@ -67,7 +77,33 @@ class RestoreAdmissions:
         ):
             raise ValueError("Incompatible restored reservation")
         if self._pending(target, anchor, reservation):
+            if verify_only:
+                raise ValueError("Unactivated reservation")
             self._state.activate(target, external, reservation, line.at)
+
+    def _release_previous(
+        self, target: AdmissionTarget, key: StateKey, reservation: BusinessReservation
+    ) -> None:
+        owner = reservation.owner
+        if not owner or "/" in owner:
+            raise ValueError("Invalid reservation owner")
+        decision = self._journal.decision(target, owner)
+        if reservation.state != ReservationState.RESERVED:
+            raise ValueError("Incompatible restored reservation")
+        if not decision or decision.outcome not in (
+            DecisionOutcome.ABANDONED,
+            DecisionOutcome.SUPERSEDED,
+        ):
+            raise ValueError("Unresolved admission owner")
+        pending = self._state.pending(owner, target.environment)
+        if (
+            not pending
+            or pending.reservation_key != key
+            or pending.document_id != reservation.document_id
+            or pending.due_at is None
+        ):
+            raise ValueError("Inconsistent pending owner")
+        self._state.abandon(pending, superseded=decision.outcome == DecisionOutcome.SUPERSEDED)
 
     def _evidence(self, target: AdmissionTarget, line: PlanLine) -> AdmissionAnchor:
         key = line.admission_key

@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from json import loads
 
 import pytest
@@ -78,8 +78,8 @@ def _cut(rig: ManifestRig, channel: str, pending: bool) -> str:
     return original.document_id
 
 
-def _recover(rig: ManifestRig) -> None:
-    run = replace(RUN, point=rig.clock.now() - timedelta(seconds=1))
+def _recover(rig: ManifestRig, *, point: datetime | None = None) -> RestoreOrchestrator:
+    run = replace(RUN, point=point or rig.clock.now() - timedelta(seconds=1))
     proof = replace(PROOF, paused_at=rig.clock.now())
     rig.clock.advance(timedelta(seconds=15))
     restore = RestoreOrchestrator(run, rig.objects, MemoryControlParams(CONTROL), rig.clock)
@@ -99,6 +99,7 @@ def _recover(rig: ManifestRig) -> None:
     activated = rig.store.snapshot()
     assert discovery.apply(restore, recover) == 1
     assert rig.store.snapshot() == activated
+    return restore
 
 
 @pytest.mark.parametrize("channel", ["invoice", "inline", "manifest"])
