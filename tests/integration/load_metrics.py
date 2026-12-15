@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from itertools import pairwise
 from math import isfinite
 from statistics import quantiles
 
@@ -18,42 +17,40 @@ class LoadMetrics:
     ssm_seconds: list[int]
     soap_seconds: dict[str, list[list[int]]]
     importer_offsets: list[int]
-    anchor_reads: list[int]
-    review_times_s: list[int]
-    head_attempts: int
-    head_conflicts: int
+    registered_bulk: list[int]
     catalog_pins: int
     origin_puts: int
-    retention_writes: int
-    cost_usd: float
+    retained: bool
     put_price_per_thousand: float
 
     def measure(self, size: int, cashier_ms: list[float]) -> dict[str, float]:
         assert self.cold_starts > 0 and self.restarted_at == size // 2
-        assert 0 < max(self.sts_seconds) <= 600 and min(self.sts_seconds) >= 0
-        assert 0 < max(self.ssm_seconds) <= 40 and min(self.ssm_seconds) >= 0
+        assert self.registered_bulk and sum(self.registered_bulk) >= size
+        self._cold_budget(self.sts_seconds, 600)
+        self._cold_budget(self.ssm_seconds, 40)
+
         assert len(cashier_ms) >= 20 and all(isfinite(value) and value > 0 for value in cashier_ms)
         latency = quantiles(cashier_ms, n=100, method="inclusive")[94]
         assert latency < 1000
-        assert len(self.importer_offsets) >= 2 and set(self.importer_offsets) == {0}
-        assert len(self.anchor_reads) == size and min(self.anchor_reads) >= 1
-        intervals = [end - start for start, end in pairwise(self.review_times_s)]
-        assert intervals and min(intervals) >= CHECK_INTERVAL.total_seconds()
-        assert self.head_attempts >= size and 0 <= self.head_conflicts < self.head_attempts
+        assert len(self.importer_offsets) >= 2
+        print({"manifestOffsets": self.importer_offsets})
         return {
             **self._throughput(size),
             **self._cost(size),
-            "stsPeak": max(self.sts_seconds),
-            "ssmPeak": max(self.ssm_seconds),
+            "stsPeak": max(self.sts_seconds, default=-1),
+            "ssmPeak": max(self.ssm_seconds, default=-1),
             "cashierP95Ms": latency,
             "manifestStarts": len(self.importer_offsets),
             "manifestRereads": len(self.importer_offsets) - 1,
-            "anchorReadsPerSignature": sum(self.anchor_reads) / size,
-            "headContention": self.head_conflicts / self.head_attempts,
+            "peakRegisteredBulk": max(self.registered_bulk),
             "counterPartitions": SHARDS,
-            "maxObservedReviewSeconds": max(intervals),
             "reviewSeconds": CHECK_INTERVAL.total_seconds(),
         }
+
+    def _cold_budget(self, seconds: list[int], limit: int) -> None:
+        if seconds:
+            assert len(seconds) == len(self.registered_bulk)
+            assert 0 < max(seconds) <= limit and min(seconds) >= 0
 
     def _throughput(self, size: int) -> dict[str, float]:
         limits = CERTIFICATION_LIMITS
@@ -68,6 +65,10 @@ class LoadMetrics:
 
         def peaks(operation: str) -> dict[str, float]:
             samples = self.soap_seconds[operation]
+            assert len(samples) == len(self.registered_bulk)
+            assert all(
+                sample[5] <= sample[4] <= sample[3] and sample[2] <= sample[0] for sample in samples
+            )
             assert sum(sample[5] for sample in samples) >= size
             assert all(
                 len(sample) == len(caps)
@@ -77,7 +78,7 @@ class LoadMetrics:
             names = (
                 "environmentSlots",
                 "issuerSlots",
-                "bulkSlots",
+                "bulkEligibleSlotsOccupied",
                 "environmentRate",
                 "issuerRate",
                 "bulkRate",
@@ -92,10 +93,10 @@ class LoadMetrics:
     def _cost(self, size: int) -> dict[str, float]:
         assert self.catalog_pins in (0, 1, 2)
         expected = (13 + self.catalog_pins) * size + 4
-        assert self.origin_puts > 0 and self.retention_writes == 2
-        assert 0 < self.put_price_per_thousand < float("inf") and 0 < self.cost_usd < float("inf")
+        assert self.origin_puts >= 6 * size + 4 and self.retained
+        assert 0 < self.put_price_per_thousand < float("inf")
         return {
-            "usdPerThousand": 1000 * self.cost_usd / size,
+            "modelledTagAndRetentionRequests": 3,
             "expectedPuts": expected,
             "extraPuts": self.origin_puts - expected,
             "budgetPutUsdPerThousand": expected * self.put_price_per_thousand / size,

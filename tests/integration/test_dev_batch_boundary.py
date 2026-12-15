@@ -14,6 +14,7 @@ from invoicing.application.admission.batch_request import BATCH_OPERATION
 from invoicing.application.admission.batch_uploads import BatchUploads, staging_key
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.due_index import due_shard
+from invoicing.composition.reconcile import COMMITTED_ALERT
 from invoicing.composition.reconcile_cursor import ReconcileCursor
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.hashing.admission_key import AdmissionKey
@@ -26,7 +27,7 @@ from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_upload_url_signer import MemoryUploadUrlSigner
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
-from tests.integration.dev_batch import DevBatch
+from tests.integration.dev_batch import DevBatch, simulate_batch_role
 
 
 def _prepare(dev: DevBatch, transport: str, offset: int, manifest: bool) -> None:
@@ -112,12 +113,25 @@ def test_dev_recovers_committed_batch_without_client_retry(component: str, manif
     ).encode()
     phase = environ["INVOICING_DEV_BATCH_PHASE"]
     if phase == "prepare":
+        started = datetime.now(UTC)
         _prepare(dev, transport, offset, manifest)
+        _activate(dev, component, owner)
+        if component == "admission-activator":
+            assert datetime.now(UTC) - started < COMMITTED_ALERT
         return
     decision = AdmissionJournal(dev.objects).decision(scope.target, owner)
     assert decision and decision.outcome == DecisionOutcome.COMMITTED and decision.document_id
-    if phase == "activate":
-        _activate(dev, component, owner)
-        return
     assert phase == "verify"
     _verify(dev, component, decision.document_id)
+
+
+@pytest.mark.integration
+@pytest.mark.arch("§4.1 §7.1 §17 P-02(b)")
+def test_dev_batch_roles_can_write_the_import_intent() -> None:
+    dev = DevBatch.open("P02")
+    tuple(
+        map(
+            lambda component: simulate_batch_role(dev.session, component, dev.run),
+            ("api", "admission-activator", "reconciler"),
+        )
+    )

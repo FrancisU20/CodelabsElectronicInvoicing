@@ -132,7 +132,7 @@ def test_import_restart_cannot_release_uncertain_turn_before_query() -> None:
     receiver = _receiver(rig, timeout)
     dispatch = _dispatch_key(rig, document)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
-    _held(rig)
+    waiting = _held(rig)
     rig.series.clock.advance(timedelta(hours=2))
     importer = BatchImporter(
         BatchSource(batch.store, batch.objects),
@@ -150,6 +150,9 @@ def test_import_restart_cannot_release_uncertain_turn_before_query() -> None:
         == FiscalStatus.RECONCILING
     )
     _control(rig, intent)
+    (pending,) = rig.series.intents(waiting)
+    assert rig.series.process(pending) == OutboxEffectOutcome.RETRY
+    receiver.receive.assert_called_once()
     assert rig.series.attributes(SERIES.counter)["inFlightSeq"] == 1042
     assert rig.series.claims.read(SERIES.claim(1043)) is None
     _authorize_received(rig, document, 1)

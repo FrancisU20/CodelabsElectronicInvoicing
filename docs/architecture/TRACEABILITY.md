@@ -282,16 +282,20 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §4.1, §6.2, §7.1, §7.5, §17 P-02(a–c) | Cortes con consumidores, recuperación única y reserva exclusiva | `test_batch_cut_exposes_only_decided_work`, `test_batch_lost_response_activates_once`, `test_batch_competing_transports_materialize_only_the_winner`, `test_dev_recovers_committed_batch_without_client_retry` |
+| §4.1, §6.2, §7.1, §7.5, §17 P-02(a–c) | Cortes con consumidores, recuperación única y reserva exclusiva | `test_batch_cut_exposes_only_decided_work`, `test_batch_lost_response_activates_once`, `test_batch_competing_transports_materialize_only_the_winner`, `test_dev_recovers_committed_batch_without_client_retry` (preparada, pendiente de ejecución autorizada en dev) |
 
 ### T4.15 · Orden entre carriles
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §7.1, §7.2, §7.3, §8, §17 P-14(a–e) | Exclusión por serie con importación e interacción de caja | `test_imported_slot_wait_preserves_order_and_control_capacity`, `test_import_restart_cannot_release_uncertain_turn_before_query`, `test_imported_r1_preserves_fiscal_identity_and_advances_once`, `test_imported_gap_requires_wait_or_a_void_before_dispatch`, `test_imported_decreasing_dates_conflict_regardless_of_arrival`, `test_late_correction_excludes_next_batch_row_and_preserves_cursor`, `test_dev_measures_mixed_series_with_attempt_evidence` |
+| §7.1, §7.2, §7.3, §8, §17 P-14(a–e) | Exclusión por serie con importación e interacción de caja | `test_imported_slot_wait_preserves_order_and_control_capacity`, `test_import_restart_cannot_release_uncertain_turn_before_query`, `test_imported_r1_preserves_fiscal_identity_and_advances_once`, `test_imported_gap_requires_wait_or_a_void_before_dispatch`, `test_imported_decreasing_dates_conflict_regardless_of_arrival`, `test_late_correction_excludes_next_batch_row_and_preserves_cursor`, `test_dev_measures_mixed_series_with_attempt_evidence` (preparada, pendiente de ejecución autorizada en dev) |
 
 ### T4.17 · Ensayo de carga
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §3, §7.1, §7.2, §8, §13, §17 P-15 | Reinicio controlado, conteos por estado, trazabilidad, límites y medición de carga | `test_load_generator_spreads_unique_sequences_over_multiple_series`, `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_load_measurement_enforces_every_second_and_reports_budget_delta`, `test_dev_load_with_concurrent_cashier_and_halfway_restart` |
+| §3, §7.1, §7.2, §8, §13, §17 P-15 | Reinicio controlado, conteos por estado, trazabilidad, límites y medición de carga | `test_load_generator_spreads_unique_sequences_over_multiple_series`, `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_load_measurement_enforces_every_second_and_reports_budget_delta`, `test_dev_load_with_concurrent_cashier_and_halfway_restart` (preparada, pendiente de ejecución autorizada en dev) |
+| §4.1, §9, §17 P-02 | Permisos transaccionales y preflight antes de escribir | `test_batch_role_simulation_requires_leading_keys_and_enclosing_operation`, `test_dev_batch_preflight_rejects_unbound_client_or_foreign_poller` (local), `test_dev_batch_roles_can_write_the_import_intent` (preparada, pendiente de ejecución autorizada en dev) |
+| §7.3, §17 P-14 | R1 y recepción única. T4.15 demuestra orden, T4.17 mide rendimiento sostenido por serie con `seriesPerSecond` | `test_receipt_accepts_r1_and_requires_one_received_pair` |
+| §13.1 | Variantes efectivas del worker y costos del lote | `test_batch_delivery_budget_tracks_actual_notice_variants` |
+| §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |

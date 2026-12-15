@@ -38,7 +38,10 @@ def test_dev_measures_mixed_series_with_attempt_evidence() -> None:
     assert other[0] <= other[1]
     assert len({earlier[2], other[2], later[2]}) == 3
     start = min(earlier[0], other[0])
-    print(f"primary/s={throughput(start, later[1], 2)} control/s={throughput(start, other[1], 1)}")
+    print(
+        f"informational primary/s={throughput(start, later[1], 2)} "
+        f"control/s={throughput(start, other[1], 1)}"
+    )
     print(
         [
             (sent.isoformat(), end.isoformat(), digest[:12])

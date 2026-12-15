@@ -8,7 +8,7 @@ from invoicing.application.admission.admission_records import batch_header_key, 
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_BYTES, MANIFEST_MAX_ROWS
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.batches.batch_counters import counts
-from invoicing.application.batches.batch_importer import BatchImporter
+from invoicing.application.batches.batch_importer import CHECKPOINT_MARGIN_MS, BatchImporter
 from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.batches.batch_source import BatchSource
 from invoicing.application.dispatch.dispatch_settings import RECEIVE_OPERATION
@@ -20,6 +20,7 @@ from invoicing.domain.batch_row import row_document_id
 from invoicing.ports.services.injected_fault import InjectedFault
 from tests.acceptance.test_batch_activation import _imports, _post
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.fakes.import_rig import ImportRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
 from tests.integration.batch_load import LoadRun, manifest
@@ -118,26 +119,26 @@ def test_load_measurement_enforces_every_second_and_reports_budget_delta() -> No
         run="load",
         cold_starts=1,
         restarted_at=100,
-        sts_seconds=[600],
-        ssm_seconds=[40],
+        sts_seconds=[600] * 200,
+        ssm_seconds=[40] * 200,
         soap_seconds={RECEIVE_OPERATION: samples, AUTHORIZE_OPERATION: samples},
         importer_offsets=[0, 0],
-        anchor_reads=[1] * 200,
-        review_times_s=[0, 301],
-        head_attempts=400,
-        head_conflicts=4,
+        registered_bulk=[1] * 200,
         catalog_pins=1,
         origin_puts=2804,
-        retention_writes=2,
-        cost_usd=1,
+        retained=True,
         put_price_per_thousand=0.01,
     )
     timings = [900.0] * 20
     measured = metrics.measure(200, timings)
-    assert measured["extraPuts"] == 0 and measured["usdPerThousand"] == 5
-    assert measured["headContention"] == 0.01 and measured["manifestRereads"] == 1
+    assert (
+        measured["extraPuts"] == 0
+        and measured["actualPutUsdPerThousand"] == measured["budgetPutUsdPerThousand"]
+    )
+    assert replace(metrics, importer_offsets=[0, 5000]).measure(200, timings) == measured
+    assert measured["manifestRereads"] == 1
     with pytest.raises(AssertionError):
-        replace(metrics, ssm_seconds=[1, 41]).measure(200, timings)
+        replace(metrics, ssm_seconds=[1] * 199 + [41]).measure(200, timings)
     with pytest.raises(AssertionError):
         metrics.measure(200, [1000.0] * 20)
     with pytest.raises(AssertionError):
@@ -145,6 +146,19 @@ def test_load_measurement_enforces_every_second_and_reports_budget_delta() -> No
             metrics,
             soap_seconds={
                 **metrics.soap_seconds,
-                RECEIVE_OPERATION: [*samples, [2, 2, 1, 2, 2, 2]],
+                RECEIVE_OPERATION: [*samples[:-1], [2, 2, 1, 2, 2, 2]],
             },
         ).measure(200, timings)
+
+
+def test_import_stops_when_read_consumes_checkpoint_margin() -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    ticks = iter((2, 1, -1, -2))
+    assert (
+        rig.worker.process(
+            rig.intent(), SCOPE.target, lambda: CHECKPOINT_MARGIN_MS + next(ticks), rig.effects
+        )
+        == OutboxEffectOutcome.RETRY
+    )
+    assert not rig.positions and rig.position() == 0
