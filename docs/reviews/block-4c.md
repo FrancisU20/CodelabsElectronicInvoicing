@@ -567,3 +567,255 @@ Cada mutación usa una extracción independiente con `git archive`, `PYTHONPATH=
 | A14 | `116bd31` | Historial DLQ ignorado | Detectada |
 | B1–B6 | `b242477` | Puertas y corte de `ImportHalt` y CDK | Las seis detectadas |
 | C1 | `18f052b` | Identidad de `PilotRoute10` | Detectada |
+
+## Revisión de P-15 · contención del feed en el importador
+
+**Dictamen: Cambios requeridos (H18 y H19).** El intento de P-15 no se acepta ni se repite hasta que el importador conserve su avance bajo contención. La causa queda identificada y reproducida en local.
+
+**Base revisada:** `origin/dev@863d798`. Producto desplegado en dev: `446b8d8`. Fuentes leídas:
+- [T4.17](../reports/T4.17.md#intento-en-dev-del-15-de-diciembre);
+- [evidencia de la etapa 4](../reports/stage-4-dev-evidence.md#reintento-del-15-de-diciembre--446b8d8);
+- los dos últimos comentarios de #115.
+
+### Verificación ejecutada
+
+| Comprobación | Resultado en `863d798` |
+|---|---|
+| `ruff check` / `ruff format --check` | Sin errores; 759 archivos formateados |
+| `mypy --strict src infra simulators tests` | Sin errores en 626 archivos |
+| `pytest -m "not integration"` | 1106 aprobadas, 37 excluidas |
+| Reproducción local del fallo | Con `ImportRig` y `BatchMaterializer` reales, una sola escritura concurrente sobre la cabecera del feed entre la lectura y la transacción de la fila 2 produce `PreconditionFailed`. `ITEM#00001` queda persistido e `importedThrough` = 0. Coincide con lo observado en dev. |
+
+No ejecuté nada contra AWS. Las cifras de dev provienen del informe y de #115.
+
+### 1. Causa y alcance
+
+**Causa: contención optimista sobre la cabecera del feed del emisor, sin reintento por fila y con pérdida del avance de toda la invocación.**
+
+- **El feed es un secuenciador único por emisor y ambiente.** `document_effects.py:34-75` lee `FEED#<env>#<issuerId>/HEAD` con lectura fuerte y condiciona la transacción a `lastSeq = n` (`_advance_feed_head`, `:128-132`), como exige §6.1.
+- **Toda transición fiscal del emisor escribe en esa cabecera.** La usan la firma, el despacho, la autorización, los turnos de serie, la entrega y la activación (15 llamadas a `append_feed`).
+- **Cada fila importada también la escribe.** `AdmissionState.batch_document` (`admission_state.py:136-167`) añade `append_feed(…ACCEPTED…)` a la transacción de la fila.
+- **Así se produce el conflicto.** En cuanto las primeras filas importadas empiezan a firmarse y despacharse, esos trabajadores avanzan `lastSeq` entre la lectura del importador y su `TransactWriteItems`.
+  - La condición falla (`ConditionalCheckFailed`). `DynamoStateStore.transact` emite `FeedWriteConflict` (`dynamo_state_store.py:95-102`) y lanza `PreconditionFailed` (`:112-113`).
+  - El primer fallo ocurrió 4 s después del inicio, con 72 filas escritas, cuando ya había autorizaciones en curso. Eso coincide con este mecanismo.
+  - Con una sola publicación (`publishCount=1`) no había otro importador sobre el lote, así que el escritor concurrente fue el pipeline fiscal del mismo emisor.
+- **Por qué no hay reintento por fila.** `BatchSource.materialize` (`batch_source.py:71-79`) hace una sola transacción por fila y deja propagar la excepción.
+- **Por qué se pierde el avance de toda la invocación.**
+  - `BatchImporter._materialize` (`batch_importer.py:68-77`) calcula `through` solo cuando termina `deque(map(write, ready))`.
+  - La excepción atraviesa `prepare`, `OutboxPublisher.apply_effect` (`outbox_publisher.py:114`) y `consume` (`intent_batch.py:59-65`), que registra `intent_consumer_failure`. No se confirma ningún checkpoint.
+  - Las filas ya escritas quedan confirmadas (cada una es atómica), pero `importedThrough` sigue en 0.
+
+**Impacto:**
+- **Corrección: sin pérdida.**
+  - Cada fila con su evento de feed es todo o nada.
+  - `lastSeq` condicionado y `SEQ#` con `attribute_not_exists` mantienen el feed sin huecos ni duplicados.
+  - El reintento omite las filas existentes con el mismo `documentId` (`batch_source.py:72-76`).
+  - `importedThrough` es una cota inferior obsoleta, nunca una sobreestimación.
+  - El cierre del lote exige `importedThrough == rowCount` (`batch_lifecycle.py:68-70`), así que no hay cierre prematuro.
+  - Las 76 filas son documentos legítimos.
+- **Progreso: inanición del importador.**
+  - Cada intento avanza solo hasta la siguiente colisión. Con la carga de P-15 fueron 72 filas y después 4.
+  - El reintento depende de la visibilidad de SQS (6 × 300 s = 1.800 s) o de la republicación del reconciliador.
+  - Cada intento relee el manifiesto y hace un `GetItem` fuerte por cada fila ya escrita. Con miles de filas eso consume el margen de la invocación antes de escribir: el coste crece de forma cuadrática.
+  - Con `MAX_RECEIVES = 5` el mensaje acaba en la DLQ.
+  - **No es un bloqueo permanente:** cada fallo del importador implica que otro escritor sí confirmó. Pero el lote de 10.000 filas no termina en un tiempo acotado.
+- **Visibilidad para el cliente.** `GET` del lote muestra `importedThrough = 0` con contadores de 76 filas. Es coherente con la semántica de cota inferior, pero no informa del avance real.
+- **Alcance.** Afecta a cualquier lote de un emisor con tráfico fiscal concurrente, incluida su propia emisión. No depende de `ImportHalt` ni del contexto de P-15: el contexto solo cambia `remaining` y el corte en 5.000.
+
+### Hallazgos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| H18 | Bloqueante para P-15 y el cierre de la etapa 4 | `batch_importer.py:68-77` | Un fallo en la fila k descarta el avance de las filas ya confirmadas de la invocación | Ver «Corrección», puntos 2 y 3 | `test_import_checkpoints_committed_rows_when_contention_persists`, `test_import_without_progress_fails_without_advancing_the_checkpoint` |
+| H19 | Mayor | `batch_source.py:71-79` | Sin reintento por fila ante un conflicto optimista, aunque basta con releer la cabecera | Ver «Corrección», punto 1 | `test_import_retries_a_row_after_a_concurrent_feed_write` (dos variantes) y `test_concurrent_importers_keep_a_contiguous_checkpoint` |
+| H20 | Menor, se decide en #83 | `infra/stage2_alarms.py:28` | La alarma `FeedWriteConflict` con umbral 1 se dispara con conflictos optimistas normales de un emisor activo | Sin cambio ahora. P-15 debe registrar la suma y la tasa de `FeedWriteConflict` y el número de `RowContention`. Con esos datos, en el cierre operativo (#83) la alarma pasa a basarse en `IntentConsumerFailure` con `RowContention`, o en una tasa | Agregados en `docs/reports/T4.17.md` |
+
+### 2. Corrección: progreso bajo concurrencia sin perder atomicidad, idempotencia ni continuidad del feed
+
+No cambia el feed, el esquema ni la infraestructura. Solo cambian `batch_source.py` y `batch_importer.py`, y se añade un tipo.
+
+1. **Reintento acotado de la fila completa (H19).**
+   - Nuevo `src/invoicing/application/batches/row_contention.py` con `class RowContention(RuntimeError)`.
+   - En `BatchSource`:
+     - añadir `ROW_WRITE_ATTEMPTS = 3`;
+     - mover el cuerpo actual de `materialize` a `_write(row, effects) -> bool`. Hace la lectura fuerte de la fila (`True` si existe con el mismo `documentId`; `ValueError` si pertenece a otro), luego `effects(row)` y luego `transact`. Captura `(PreconditionFailed, WriteConflict)` y devuelve `False`;
+     - `materialize` pasa a ser `if not any(starmap(self._write, repeat((row, effects), ROW_WRITE_ATTEMPTS))): raise RowContention()`.
+   - Cada intento repite todas las lecturas, cabecera del feed incluida. Nunca se reutilizan operaciones calculadas en un intento anterior.
+   - Sin `sleep` ni backoff: el conflicto es optimista y una relectura inmediata ve el `lastSeq` vigente.
+   - Si el fallo viene de otro importador que escribió la misma fila, el reintento la encuentra y la omite.
+   - `ImportHalt` no cambia. Como `super().materialize` lanza la excepción antes de calcular `_stopped`, una fila del corte que no se confirma nunca activa el corte.
+2. **Checkpoint parcial al agotar los intentos (H18).** En `BatchImporter._materialize`:
+
+   ```python
+   progress: deque[int] = deque(maxlen=1)
+   try:
+       progress.extend(map(write, ready))
+   except RowContention:
+       if not progress:
+           raise
+   ```
+
+   - `through` se calcula como hoy.
+   - Si hubo avance, `_checkpoint` devuelve `advance(through)` con `retry_at = now`. `OutboxPublisher._defer_effect` confirma en una sola transacción el avance condicionado a `importedThrough = position` y la versión de la intención, y republica.
+   - Si no hubo avance, la excepción se propaga por la vía actual: métrica `IntentConsumerFailure` con `error_type=RowContention`, reintento SQS y DLQ. Así, una condición que falle siempre no puede convertirse en un bucle de republicación silencioso.
+   - Una fila con `REJECTED`/`DUPLICATE` cuenta como confirmada, igual que hoy.
+3. **Invariantes que se conservan:**
+   - `importedThrough` solo avanza al máximo prefijo contiguo confirmado por esta invocación. Las escrituras son secuenciales y se detienen en la primera fila no confirmada, que nunca se salta, así se preserva el orden de secuenciales por serie.
+   - El avance es monótono, por la condición `importedThrough = position`.
+   - Si dos importadores trabajan sobre el mismo lote, uno pierde la condición del checkpoint y devuelve `RETRY` sin daño.
+   - La continuidad del feed queda intacta: cada intento calcula `n+1` desde una lectura fresca y la transacción sigue siendo única.
+   - Los errores de integridad (`ValueError`), así como `AdmissionError` `IN_PROGRESS` y `UNAVAILABLE`, se propagan como hoy, sin checkpoint parcial.
+
+**Por qué no agrupar filas ni particionar el feed ahora.** Un feed particionado rompería el contrato de secuencia única de §6.1 y H-31. Agrupar varias filas con secuencias consecutivas en una transacción, como `following`, reduciría la contención, pero añade complejidad que hoy no está justificada. Queda como optimización condicionada a los datos de P-15: se reabre solo si el tiempo de importación supera el presupuesto por la tasa de escrituras en la cabecera del feed.
+
+### 3. ¿Checkpoint parcial ante conflictos?
+
+**Sí, con tres condiciones:**
+1. Solo el prefijo contiguo confirmado.
+2. En la misma transacción que difiere la intención (`_defer_effect`), condicionado a `importedThrough` y a la versión.
+3. Solo ante `RowContention` con avance mayor que cero.
+
+**No** ante errores de integridad ni con avance cero. En esos casos el fallo debe ser visible y acotado por la DLQ, no silencioso.
+
+### 4. Pruebas y mutaciones obligatorias
+
+**Pruebas.** Van en `tests/acceptance/test_batch_import.py`, salvo la 5, que va junto a las pruebas de `ImportHalt` en `tests/acceptance/test_batch_load.py`.
+- Usan `ImportRig` con `BatchMaterializer(rig.service(), rig.scope).effects` real, envuelto por un `RowEffects` de prueba. En las posiciones y los intentos configurados, ese envoltorio confirma un avance ajeno de `HEAD` (`lastSeq + 1` condicionado) después de calcular los efectos. Así se fuerza la intercalación sin `sleep`.
+- La variante `WriteConflict` usa `rig.store.arm_write_conflicts(1)`.
+
+1. **`test_import_retries_a_row_after_a_concurrent_feed_write`**, parametrizada en `precondition` y `write_conflict`. Un conflicto en la fila 2.
+   - Resultado `APPLIED` en una invocación.
+   - `importedThrough == rowCount`.
+   - Un `ITEM#` por posición.
+   - Un evento de feed `ACCEPTED` por fila.
+   - Secuencias `SEQ#` contiguas desde 1 hasta `lastSeq`, incluido el evento ajeno.
+2. **`test_import_checkpoints_committed_rows_when_contention_persists`**. La fila 2 falla en los 3 intentos.
+   - Resultado `RETRY`.
+   - `importedThrough == 1`.
+   - `ITEM#00002` ausente.
+   - Intención con versión incrementada y un mensaje republicado en `rig.queue`.
+   - Una segunda invocación sin contención termina con `APPLIED` y `importedThrough == 2`, y no vuelve a llamar a `effects` para la fila 1.
+3. **`test_import_without_progress_fails_without_advancing_the_checkpoint`**. La fila 1 falla en los 3 intentos.
+   - `pytest.raises(RowContention)`.
+   - `importedThrough == 0`.
+   - Versión de la intención sin cambios.
+   - Ningún `ITEM#`.
+4. **`test_concurrent_importers_keep_a_contiguous_checkpoint`**. Mientras A calcula la fila 2, el envoltorio de A ejecuta completo un importador B sobre la misma intención.
+   - B termina con `APPLIED`.
+   - La transacción de A falla, su reintento encuentra la fila y A termina con `RETRY`.
+   - Un `ITEM#` por posición.
+   - Un evento de feed por fila.
+   - `importedThrough == rowCount`.
+   - Intención `DONE` una sola vez.
+5. **`test_load_halt_cuts_only_after_the_contended_row_commits`**. Usa `ImportHalt` con `position=100` y 200 filas, como las pruebas actuales. La fila 100 falla en los 3 intentos de la primera invocación.
+   - Resultado `RETRY`, `importedThrough == 99`, sin `InjectedFault` ni `checkpoint_cut`.
+   - La segunda invocación confirma la fila 100 y lanza `InjectedFault` en `AFTER_CHECKPOINT` con `importedThrough == 100`.
+
+**Mutaciones.** Cada una en una copia limpia, con control previo en verde, `PYTHONPATH` a la copia, `PYTHONDONTWRITEBYTECODE=1` y sin `__pycache__`. Todas deben detectarse.
+
+| # | Mutación | Debe fallar |
+|---|---|---|
+| M1 | `ROW_WRITE_ATTEMPTS = 1` | Prueba 1, las dos variantes |
+| M2 | Capturar solo `PreconditionFailed` | Prueba 1 `write_conflict` |
+| M3 | Calcular `effects(row)` una vez fuera de los intentos y reutilizar sus operaciones | Prueba 1 `precondition` |
+| M4 | Quitar `except RowContention` de `_materialize` | Prueba 2 |
+| M5 | Ante contención, avanzar a la posición de la fila fallida | Prueba 2 |
+| M6 | Quitar `if not progress: raise` | Prueba 3 |
+| M7 | Seguir con la fila siguiente tras la fallida (filtrar en lugar de detener) | Prueba 2 |
+| M8 | En `ImportHalt`, calcular `_stopped` antes de `super().materialize` | Prueba 5 |
+
+Las pruebas actuales siguen verdes sin cambiar ninguna aserción, en especial `test_batch_import_recovers_across_checkpoint_without_repeating_rows` y `test_resume_rejects_a_row_owned_by_another_document`. `fab guard` no puede tener ningún `fail`.
+
+### 5. Recuperación del lote existente y repetición de P-15
+
+**Mientras dev siga en `446b8d8`:**
+- No se toca el lote: sin purga, sin cancelación y sin editar checkpoints, filas ni series.
+- El código antiguo seguirá avanzando a saltos y puede llevar el mensaje a la DLQ tras cinco recepciones. Es esperado y no requiere acción.
+
+**Despliegue de la corrección.**
+1. **Rama.** Crear la rama `fix/issue-115-import-feed-contention` desde `9277183`, el merge de #130.
+   - Entre `446b8d8` y `9277183` solo cambian pruebas.
+   - Así el SHA desplegable no incluye T5.2 ni T5.13, que no se despliegan hasta la revisión de sus bloques.
+   - La rama se fusiona en dev sin conflictos: T5.2 y T5.13 no tocan estos archivos.
+2. **Revisión y fusión.** Codex abre el PR a dev y lo fusiona con Quality en verde. El despliegue espera mi revisión de la corrección, que se limita a H18–H20 y M1–M8.
+3. **SHA de despliegue.** Es el head de la rama revisada, nunca el head de dev.
+   - `git diff --stat 446b8d8 <head> -- src infra` debe mostrar solo `batch_importer.py`, `batch_source.py` y `row_contention.py`.
+   - `cdk diff` sin contexto: solo cambios de código en las funciones de Stage 2. Sin IAM, sin reemplazos y sin `INVOICING_IMPORT_HALT_AT_ROW`.
+   - Foundation y Simulators sin diferencias.
+
+**Drenaje del lote antiguo con el código corregido, sin intervención:**
+- **Reanudación.** La siguiente entrega del mensaje, o la republicación del reconciliador, omite las filas existentes y avanza `importedThrough` con checkpoints parciales.
+- **Durante el drenaje se vigila:**
+  - `importedThrough` muestreado cada pocos minutos, nunca decreciente;
+  - ausencia de `intent_consumer_failure` con `PreconditionFailed`;
+  - `RowContention` y `FeedWriteConflict` solo como agregados.
+- **Al terminar debe cumplirse:**
+  - `IMPORT` `DONE`;
+  - `importedThrough = rowCount`;
+  - `closedAt` y `countsAreFinal`;
+  - 10.000 `ITEM#`;
+  - todas las filas en estado terminal;
+  - un número por documento en cada serie;
+  - secuencias del feed contiguas en la ventana.
+- **Evidencia.** Se registra en `docs/reports/stage-4-dev-evidence.md` como «recuperación bajo contención». No es evidencia de P-15.
+
+**DLQ.** Si hay mensajes del `IMPORT` de este lote, se reenvían a la cola de origen después de `DONE`, sin purgar, y se verifica que se reconozcan como `ALREADY_DONE` o `IGNORED`. Al final: DLQ en 0, alarmas de DLQ en `OK` y las doce colas vacías.
+
+**Repetición de P-15.** Rigen las ocho condiciones de P-15, con estos cambios:
+- **SHA.** El de la corrección desplegada, con `-c invoicing:loadRestartRun=<run nuevo>`. En `cdk diff`, el único cambio es la variable.
+- **Series.** Cuatro series nuevas, en cuatro establecimientos exclusivos, y una de caja. Todas inicializadas con corte cero antes de admitir (lección de P-14). Las series del intento anterior no se reutilizan.
+- **Alarma `FeedWriteConflict`.** Si está en `ALARM` durante la ventana, no invalida el ensayo (H20). Una DLQ en `ALARM` sí lo invalida.
+- **Agregados adicionales en `T4.17.md`:**
+  - suma de `FeedWriteConflict`;
+  - número de `RowContention`;
+  - invocaciones del importador y sus `resumedAt`. La reanudación tras el corte debe partir de 5.000; las demás, de checkpoints parciales crecientes;
+  - tasa de avance de `lastSeq` del emisor durante la ventana.
+- **Cierre.** #115 sigue abierto hasta que revise los resultados.
+
+### 6. Continuidad en paralelo con la etapa 5
+
+**Sí.** Los carriles A, B y C del [plan de la etapa 5](stage-5-plan.md) continúan, se fusionan en dev y no se despliegan hasta la revisión de sus bloques.
+- **Prioridad.** La corrección H18–H19 va primero en revisión y en uso de dev.
+- **Archivos.** No se solapan con T5.2 ni T5.13. Si T5.12 (P1) toca `batch_source.py` o `batch_importer.py`, se rebasa sobre la corrección después de fusionarla.
+- **Restauración.** T5.5 y T5.6 reactivarán admisiones y por tanto importaciones; con esta corrección no heredan la inanición.
+- **Revisiones de bloque.** Las de 5a y 5b no dependen de P-15.
+- **Cierre de la etapa 4.** El cierre operativo (#83) y el de #115 sí dependen de la repetición de P-15.
+
+### Propuestas de cambio de arquitectura
+
+Ninguna ahora. §6.1 se mantiene. H20 (semántica de la alarma de conflictos del feed, §11) se decide en #83 con los datos de P-15.
+
+### Directriz para Codex
+
+```text
+Repositorio FrancisU20/CodelabsElectronicInvoicing. Lee AGENTS.md y docs/reviews/block-4c.md, sección «Revisión de P-15 · contención del feed en el importador». No escribas que Claude aprobó nada salvo que exista el archivo del dictamen y lo enlaces.
+
+1. Registra este dictamen:
+   - rama docs/issue-115-p15-review desde origin/dev;
+   - copia docs/reviews/block-4c.md tal cual y verifícalo con cmp;
+   - abre el PR documental y fusiónalo.
+2. Corrección:
+   - rama fix/issue-115-import-feed-contention desde 9277183 (no desde el head de dev);
+   - implementa exactamente los puntos 1 y 2 de «Corrección»: RowContention, ROW_WRITE_ATTEMPTS = 3, BatchSource._write y materialize con starmap/repeat, y el checkpoint parcial con deque y except RowContention;
+   - ImportHalt no cambia;
+   - pruebas 1 a 5 con sus nombres exactos;
+   - mutaciones M1–M8, cada una con control verde previo y detectada.
+   PR a dev con «Refs #115». Fusiónalo con Quality en verde. No despliegues hasta que exista mi revisión de la corrección en docs/reviews/block-4c.md.
+3. Tras esa revisión, sigue el punto 5 del dictamen: SHA del head de la rama, comprobaciones de diff, drenaje del lote antiguo, DLQ sin purgar y repetición de P-15 con series nuevas y los agregados adicionales.
+4. La etapa 5 continúa en paralelo según el punto 6, sin despliegues.
+
+Antes de cada push: ruff check, ruff format --check, mypy --strict src infra simulators tests, pytest -m "not integration", fab guard --target origin/dev, cdk synth --no-lookups con infra/targets.example.json sin credenciales y escaneo de secretos.
+Código en inglés, sin comentarios, sin bucles, sin else tras return, un tipo por archivo.
+Sin secretos, IDs de cuenta, ARN ni datos personales.
+Nunca master ni prod.
+Si SSO caduca, detente y pide solo eso.
+Máximo dos rondas por puerta.
+
+Informe final:
+- PR y SHA;
+- tabla de mutaciones;
+- SHA desplegado y resumen del cdk diff;
+- evidencia del drenaje;
+- resultados de P-15 con los agregados;
+- un bloque «Para Claude» que pida (1) la revisión de la corrección antes del despliegue y (2) la revisión de los resultados de P-15.
+```
