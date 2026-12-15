@@ -202,3 +202,13 @@
 | §4.1, §6.2 | Vencimiento y cambio de propietario entre la reserva y la decisión | `test_batch_abandonment_expires_reservation_without_commit`, `test_batch_owner_change_blocks_commit_and_release` |
 | §3, §4.1, §6.2, §7.5 | `ManifestAdmission`, `S3ObjectStore.copy_manifest`, `manifest_rows` | `test_manifest_line_over_limit_is_rejected_before_anchor`, `tests/unit/test_manifest_admission.py`, `tests/unit/adapters/test_manifest_store.py` | T4.5 |
 | §4.1, §7.5, §13 | `ManifestAdmission.protect`, `extend_closed_manifest`, `S3ObjectStore.extend_retention` | `test_manifest_abandoned_after_protection_expires_with_its_retention`, `test_committed_manifest_expires_after_its_retention`, `test_batch_commit_after_due_is_rejected`, `tests/unit/test_manifest_retention.py`, `tests/unit/adapters/test_manifest_store.py` | T4.6 |
+
+### T4.7 · Fuente y avance de la importación
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1 | Publicar una sola vez en la cola de importación del lote activado | `test_activated_batch_publishes_once_only_to_import_queue` |
+| §4.1, §7.1, §7.5 | Reanudar desde el anchor o la versión fijada, aislar emisor y rechazar avance obsoleto | `test_import_resumes_only_the_activated_version` |
+| §4.1, §7.1 | Rechazar ambiente ajeno y cabecera sin activar | `test_import_rejects_wrong_environment_and_inactive_header` |
+| §4.1, §7.1, §7.5 | Controlar la publicación y cortar con 120 s de margen conservando la identidad del intento | `test_import_waits_for_publication_and_redrives_same_intent_at_margin` |
+| §7.1, §7.5, §8 | Reanudar tras fallo antes o después del checkpoint y confirmar el avance final junto a DONE | `test_batch_import_recovers_across_checkpoint_without_repeating_rows`, `test_done_and_final_checkpoint_share_the_transaction`, `test_resume_rejects_a_row_owned_by_another_document` |
