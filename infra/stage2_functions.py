@@ -8,6 +8,9 @@ from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
 
+BATCH_IMPORTER = "batch-importer"
+IMPORT_TIMEOUT = 300
+IMPORT_RESERVED = 2
 DISPATCH_TIMEOUT = 60
 BATCH_WINDOW_SECONDS = 0
 DISPATCH_RESERVED_INTERACTIVE = 4
@@ -17,6 +20,7 @@ CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
 WORKERS = (
+    WorkerSpec(BATCH_IMPORTER, "batch_import.handler", IMPORT_TIMEOUT, IMPORT_RESERVED),
     WorkerSpec("api", "api.handler", 28),
     WorkerSpec("signer", "signer.handler", 25),
     WorkerSpec("initialize-series", "initialize_series.handler", 20),
@@ -103,5 +107,7 @@ def _function(
         log_group=log,
         reserved_concurrent_executions=spec.reserved,
         environment=dict(variables),
-        recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component == "reconciler" else None,
+        recursive_loop=lambda_.RecursiveLoop.ALLOW
+        if spec.component in {"reconciler", BATCH_IMPORTER}
+        else None,
     )

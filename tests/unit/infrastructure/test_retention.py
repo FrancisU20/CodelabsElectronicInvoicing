@@ -18,7 +18,7 @@ def _expiring(prefix: str, days: int) -> Matcher:
     ("purpose", "rules"),
     [
         ("staging", [("staging/", 7), ("raw-sensitive/", 1)]),
-        ("journal", [("email-events/", 90)]),
+        ("journal", [("email-events/", 90), ("manifests/", 1)]),
         (
             "fiscal",
             [

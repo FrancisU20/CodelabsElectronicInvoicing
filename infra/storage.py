@@ -30,6 +30,8 @@ def create_bucket(scope: Construct, name: str, key: kms.IKey, purpose: StorageKi
         lifecycle_rules=_lifecycle(purpose),
         removal_policy=RemovalPolicy.RETAIN,
     )
+    if purpose is StorageKind.JOURNAL:
+        _protect_retention(bucket, "manifests/*")
     if purpose is StorageKind.FISCAL:
         resource = cast(s3.CfnBucket, bucket.node.default_child)
         resource.object_lock_configuration = s3.CfnBucket.ObjectLockConfigurationProperty(
@@ -40,7 +42,7 @@ def create_bucket(scope: Construct, name: str, key: kms.IKey, purpose: StorageKi
                 )
             ),
         )
-        _protect_claims(bucket)
+        _protect_retention(bucket, "claim/*", "s3:DeleteObject", "s3:DeleteObjectVersion")
     return bucket
 
 
@@ -49,7 +51,7 @@ def _lifecycle(purpose: StorageKind) -> list[s3.LifecycleRule]:
         case StorageKind.STAGING:
             return [_expire("staging/", 7), _expire("raw-sensitive/", 1)]
         case StorageKind.JOURNAL:
-            return [_expire("email-events/", 90)]
+            return [_expire("email-events/", 90), _expire("manifests/", 1)]
         case StorageKind.FISCAL:
             return [_expire(prefix, FISCAL_EXPIRY_DAYS) for prefix in FISCAL_EXPIRING_PREFIXES]
         case _:
@@ -64,12 +66,12 @@ def _expire(prefix: str, days: int) -> s3.LifecycleRule:
     )
 
 
-def _protect_claims(bucket: s3.Bucket) -> None:
+def _protect_retention(bucket: s3.Bucket, prefix: str, *deletions: str) -> None:
     bucket.add_to_resource_policy(
         iam.PolicyStatement(
             effect=iam.Effect.DENY,
             principals=[iam.AnyPrincipal()],
-            actions=["s3:DeleteObject", "s3:DeleteObjectVersion", "s3:BypassGovernanceRetention"],
-            resources=[bucket.arn_for_objects("claim/*")],
+            actions=[*deletions, "s3:BypassGovernanceRetention"],
+            resources=[bucket.arn_for_objects(prefix)],
         )
     )

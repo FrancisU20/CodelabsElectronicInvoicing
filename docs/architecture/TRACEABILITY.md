@@ -246,3 +246,11 @@
 |---|---|---|
 | P-08, §6, §7.2 | Conflicto de numeración tras el 202, consulta, fila, contadores y evento contiguo | `test_p08_batch_number_conflict_is_visible_after_acceptance` |
 | P-08, §6.1, §7.1 | Detección de hueco y resincronización con código de conflicto en el snapshot | `test_p08_resync_preserves_the_conflict_code_after_a_feed_gap` |
+
+### T4.12 · Infraestructura de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §7.1, §8, §11 | Consumidor de IMPORT, concurrencia, fallos parciales, DLQ, edad y republicación al carril correcto | `test_standard_queues_have_visibility_batch_failure_and_dlq[batch-importer]`, `test_import_has_bounded_concurrency_and_monitored_queues`, `test_import_intentions_can_be_published_and_resumed` |
+| §3, §7.5, §9, §13 | Lectura por versión, retención por objeto, denegación de bypass, ciclo de vida sin etiquetas | `test_importer_reads_only_admissions_and_pinned_manifests`, `test_manifest_permissions_preserve_retention_without_tagging`, `test_manifests_expire_by_version_without_tags_or_governance_bypass`, `test_foundation_lifecycle_matches_retention_table` |
+| §6, §9, §11 | Autorización de las cuatro rutas, carga temporal y alarma de almacenamiento | `test_staging_is_scoped_and_batch_routes_require_jwt` |

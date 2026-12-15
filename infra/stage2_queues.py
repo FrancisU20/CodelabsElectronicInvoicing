@@ -9,9 +9,15 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
-from infra.stage2_functions import BATCH_WINDOW_SECONDS, WORKERS
+from infra.stage2_functions import BATCH_IMPORTER, BATCH_WINDOW_SECONDS, WORKERS
 
-QUEUE_NAMES = ("issue-interactive", "issue-bulk", "authorization-poller", "delivery-worker")
+QUEUE_NAMES = (
+    BATCH_IMPORTER,
+    "issue-interactive",
+    "issue-bulk",
+    "authorization-poller",
+    "delivery-worker",
+)
 DLQ_RETENTION_DAYS = 14
 MAX_RECEIVES = 5
 
@@ -74,6 +80,19 @@ def _queue(
             max_batching_window=Duration.seconds(BATCH_WINDOW_SECONDS),
         )
     )
+    if label == BATCH_IMPORTER:
+        oldest = queue.metric_approximate_age_of_oldest_message(
+            statistic="Maximum", period=Duration.minutes(1)
+        )
+        age = oldest.create_alarm(
+            scope,
+            "ImportBacklog",
+            threshold=timeout,
+            evaluation_periods=1,
+            comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+            treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+        )
+        age.add_alarm_action(actions.SnsAction(alarm_topic))
     return queue
 
 
