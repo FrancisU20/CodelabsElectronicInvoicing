@@ -13,6 +13,9 @@ from invoicing.ports.state.state_value import StateScalar
 
 INTENT_PREFIX = "INTENT#"
 PUBLISHING = "publishing"
+MISSED_DELIVERIES = "missedDeliveries"
+RESUME_AT = "resumeAt"
+MAX_BACKOFF_POWER = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +29,8 @@ class OutboxIntent:
     publishing: bool
     operation: str = INVOICE_OPERATION
     delivery_request_id: str | None = None
+    missed: int = 0
+    resume_at: int | None = None
 
     @classmethod
     def read(cls, stored: StateItem, environment: FiscalEnvironment) -> "OutboxIntent | None":
@@ -52,6 +57,10 @@ class OutboxIntent:
                 publishing = stored.attributes.get(PUBLISHING, False)
                 if "version" in stored.attributes and type(version) is not int:
                     return None
+                missed = stored.attributes.get(MISSED_DELIVERIES, 0)
+                resume = stored.attributes.get(RESUME_AT)
+                missed = min(MAX_BACKOFF_POWER, max(0, missed)) if type(missed) is int else 0
+                resume = resume if type(resume) is int else None
                 request_id = stored.attributes.get("deliveryRequestId")
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
@@ -65,6 +74,8 @@ class OutboxIntent:
                     publishing,
                     operation,
                     request_id if isinstance(request_id, str) else None,
+                    missed,
+                    resume,
                 )
             case _:
                 return None
