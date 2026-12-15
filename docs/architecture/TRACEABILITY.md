@@ -236,6 +236,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §8, §17 P-15 | Corrección T4.26 | `test_bulk_ladder_pressure_limits`, `test_bulk_ladder_accepts_exact_limits_and_small_sample_exemptions` |
 | §3, §8, §17 | Escalera de carga | `test_bulk_ladder_requires_a_clean_previous_step`, `test_bulk_wait_republishes_without_advancing_the_series` |
 
 ### T4.10 · Estado y filas
