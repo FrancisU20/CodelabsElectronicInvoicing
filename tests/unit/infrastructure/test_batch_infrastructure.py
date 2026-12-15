@@ -203,3 +203,26 @@ def test_staging_is_scoped_and_batch_routes_require_jwt(deployment: Template) ->
             "Dimensions": Match.array_with([{"Name": "StorageType", "Value": "StandardStorage"}]),
         },
     )
+
+
+@pytest.mark.arch("§4.1 §7.1 §9")
+@pytest.mark.parametrize("component", ["api", "admission-activator", "reconciler"])
+def test_batch_activation_roles_can_write_the_import_intent(
+    deployment: Template, component: str
+) -> None:
+    assert any(
+        entry["Effect"] == "Allow"
+        and "dynamodb:PutItem" in _actions(entry)
+        and _allows_batch_transaction(entry.get("Condition"))
+        for entry in _role_policies(deployment, component)
+    )
+
+
+def _allows_batch_transaction(condition: object) -> bool:
+    match condition:
+        case {
+            "ForAllValues:StringLike": {"dynamodb:LeadingKeys": list(keys)},
+            "ForAnyValue:StringEquals": {"dynamodb:EnclosingOperation": ["TransactWriteItems"]},
+        }:
+            return "BATCH#*" in keys
+    return False
