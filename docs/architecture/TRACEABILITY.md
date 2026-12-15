@@ -214,6 +214,12 @@
 | §4.1, §7.1, §7.5 | Controlar la publicación y cortar con 120 s de margen conservando la identidad del intento | `test_import_waits_for_publication_and_redrives_same_intent_at_margin` |
 | §7.1, §7.5, §8 | Reanudar tras fallo antes o después del checkpoint y confirmar el avance final junto a DONE | `test_batch_import_recovers_across_checkpoint_without_repeating_rows`, `test_done_and_final_checkpoint_share_the_transaction`, `test_resume_rejects_a_row_owned_by_another_document` |
 
+### T4.24
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8, §10.4 | Protección del carril masivo | `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
+
 ### T4.8 · Filas, contadores y retención
 
 | Sección | Comportamiento | Prueba |

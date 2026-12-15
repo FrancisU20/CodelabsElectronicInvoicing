@@ -10,6 +10,7 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.stage2_functions import BATCH_IMPORTER, BATCH_WINDOW_SECONDS, WORKERS
+from invoicing.composition.metrics import METRIC_NAMESPACE
 
 QUEUE_NAMES = (
     BATCH_IMPORTER,
@@ -80,6 +81,8 @@ def _queue(
             max_batching_window=Duration.seconds(BATCH_WINDOW_SECONDS),
         )
     )
+    if label == "issue-bulk":
+        _monitor_bulk(scope, deployment, queue, alarm_topic)
     if label == BATCH_IMPORTER:
         oldest = queue.metric_approximate_age_of_oldest_message(
             statistic="Maximum", period=Duration.minutes(1)
@@ -117,3 +120,38 @@ def dead_letter_queue(
     )
     alarm.add_alarm_action(actions.SnsAction(alarm_topic))
     return queue
+
+
+def _monitor_bulk(scope: Construct, deployment: str, queue: sqs.Queue, topic: sns.ITopic) -> None:
+    minute = Duration.minutes(1)
+    progress = cloudwatch.Metric(
+        namespace=METRIC_NAMESPACE,
+        metric_name="BulkFiscalProgress",
+        dimensions_map={"Environment": deployment},
+        period=minute,
+        statistic="Sum",
+    )
+    pressure = cloudwatch.MathExpression(
+        expression="IF((depth > 20000) OR ((depth > 0) AND (age >= 360) "
+        "AND (FILL(progress, 0) < 1)), 1, 0)",
+        using_metrics={
+            "age": queue.metric_approximate_age_of_oldest_message(
+                statistic="Maximum", period=minute
+            ),
+            "depth": queue.metric_approximate_number_of_messages_visible(
+                statistic="Maximum", period=minute
+            ),
+            "progress": progress,
+        },
+        period=minute,
+    )
+    alarm = cloudwatch.Alarm(
+        scope,
+        "BulkPressure",
+        metric=pressure,
+        threshold=1,
+        evaluation_periods=3,
+        comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+    )
+    alarm.add_alarm_action(actions.SnsAction(topic))
