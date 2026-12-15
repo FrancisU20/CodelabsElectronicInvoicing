@@ -2,6 +2,7 @@ from collections.abc import Iterator, Mapping
 from datetime import datetime
 from typing import Protocol
 
+from invoicing.ports.objects.listing_view import ListingView
 from invoicing.ports.objects.object_page import ObjectPage
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_version import ObjectVersion
@@ -18,9 +19,18 @@ class ObjectStore(Protocol):
         retain_until: datetime | None = None,
     ) -> ObjectRef: ...
 
+    def put_if_match(self, key: str, content: bytes, etag: str) -> ObjectRef: ...
+
     def get(self, key: str, *, version_id: str | None = None) -> StoredObject | None: ...
 
-    def list_prefix(self, prefix: str, *, limit: int, cursor: str | None = None) -> ObjectPage: ...
+    def list_prefix(
+        self,
+        prefix: str,
+        *,
+        limit: int,
+        cursor: str | None = None,
+        view: ListingView = ListingView.REFERENCES,
+    ) -> ObjectPage: ...
 
     def set_tags(self, reference: ObjectRef, tags: Mapping[str, str]) -> None: ...
 

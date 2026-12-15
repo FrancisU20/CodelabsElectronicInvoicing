@@ -9,3 +9,4 @@ class StoredObject:
     reference: ObjectRef
     content: bytes
     tags: Mapping[str, str] = field(default_factory=dict)
+    etag: str | None = field(default=None, compare=False)

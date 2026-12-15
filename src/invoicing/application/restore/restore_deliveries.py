@@ -1,6 +1,5 @@
 from collections.abc import Iterator
 from dataclasses import replace
-from itertools import chain
 from json import loads
 
 from invoicing.application.admission.admission_records import document_header_key
@@ -14,6 +13,7 @@ from invoicing.application.delivery.delivery_retry import successor
 from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.restore.object_pages import object_pages
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -84,19 +84,11 @@ class RestoreDeliveries:
         return sum(map(replay, self._list("email-events/")))
 
     def _list(self, prefix: str) -> Iterator[ObjectRef]:
-        cursor: str | None = None
-        finished = False
-
-        def read_page() -> tuple[ObjectRef, ...] | None:
-            nonlocal cursor, finished
-            if finished:
-                return None
-            page = self._objects.list_prefix(prefix, limit=PAGE_SIZE, cursor=cursor)
-            cursor = page.next_cursor
-            finished = cursor is None
-            return page.objects
-
-        return chain.from_iterable(iter(read_page, None))
+        return (
+            reference
+            for page in object_pages(self._objects, prefix, PAGE_SIZE)
+            for reference in page.objects
+        )
 
     def _evidence(self, reference: ObjectRef) -> dict[str, JsonValue]:
         stored = self._objects.get(reference.key, version_id=reference.version_id)

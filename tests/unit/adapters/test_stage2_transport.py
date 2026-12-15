@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from io import BytesIO
 from json import loads
 from unittest.mock import Mock
@@ -13,6 +14,7 @@ from invoicing.adapters.sqs.fair_queue import FairQueue
 from invoicing.adapters.sqs.sqs_client import SqsClient
 from invoicing.adapters.sqs.sqs_message_visibility import SqsMessageVisibility
 from invoicing.ports.messaging.intent_message import IntentMessage
+from invoicing.ports.objects.listing_view import ListingView
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_changes import StateChanges
@@ -257,3 +259,27 @@ def test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page() -> None:
     assert query["FilterExpression"] == "#field = :match"
     assert query["ExpressionAttributeNames"] == {"#field": "rowState"}
     assert query["ExpressionAttributeValues"][":match"] == {"S": "AUTHORIZED"}
+
+
+@pytest.mark.arch("§7.4.3")
+def test_restore_listing_skips_head_and_matches_the_cursor_etag() -> None:
+    client = Mock()
+    objects = S3ObjectStore(client, EvidenceBuckets("journal", "fiscal"))
+    client.list_objects_v2.return_value = {
+        "CommonPrefixes": [{"Prefix": "admissions/test/issuer/"}],
+        "NextContinuationToken": "next",
+    }
+    page = objects.list_prefix("admissions/test/", limit=1, view=ListingView.PREFIXES)
+    assert page.prefixes == ("admissions/test/issuer/",)
+    assert client.list_objects_v2.call_args.kwargs["Delimiter"] == "/"
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    client.list_objects_v2.return_value = {
+        "Contents": [{"Key": "admissions/test/issuer/key/decision.json", "LastModified": instant}]
+    }
+    detail = objects.list_prefix(page.prefixes[0], limit=1, view=ListingView.MODIFIED)
+    assert detail.modified == {"admissions/test/issuer/key/decision.json": instant}
+    client.head_object.assert_not_called()
+    client.put_object.return_value = {"VersionId": "new"}
+    objects.put_if_match("restores/run/cursor.json", b"2", "old-tag")
+    assert client.put_object.call_args.kwargs["IfMatch"] == "old-tag"
+    assert "IfNoneMatch" not in client.put_object.call_args.kwargs
