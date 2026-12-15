@@ -6,6 +6,7 @@ import pytest
 from invoicing.application.admission.admission_activator import AdmissionActivator
 from invoicing.application.admission.admission_reconciler import AdmissionReconciler
 from invoicing.application.admission.admission_records import admission_state_key, batch_header_key
+from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import (
     AFTER_ANCHOR,
     AFTER_COMMIT,
@@ -44,9 +45,13 @@ DEADLINE = timedelta(minutes=15)
 
 
 def _post(
-    service: AdmissionService, transport: str = TRANSPORT, body: str = BATCH_BODY
+    service: AdmissionService,
+    transport: str = TRANSPORT,
+    body: str = BATCH_BODY,
+    *,
+    scope: AdmissionScope = SCOPE,
 ) -> HttpResponse:
-    return InvoiceHandler(service, _validate_invoice).post_batch(SCOPE, transport, body)
+    return InvoiceHandler(service, _validate_invoice).post_batch(scope, transport, body)
 
 
 def _reconcile(rig: BatchRig) -> bool:

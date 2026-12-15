@@ -171,3 +171,26 @@ def test_resume_rejects_a_row_owned_by_another_document() -> None:
     with pytest.raises(ValueError, match="another document"):
         rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, rig.effects)
     assert rig.position() == 0 and rig.positions == [1, 2]
+
+
+def _assert_inactive(rig: ImportRig) -> None:
+    with pytest.raises(ValueError, match="Inactive"):
+        rig.worker.process(rig.intent(), rig.scope.target, lambda: 180_000, rig.effects)
+    assert not rig.positions and rig.position() == 0
+    assert rig.store.get_strong(StateKey(f"BATCH#{rig.batch_id}", "ITEM#00001")) is None
+    assert rig.intent().state == IntentStatus.PUBLISHED
+
+
+@pytest.mark.arch("§1.1 §7.1")
+def test_production_import_rejects_a_stale_activation_generation() -> None:
+    scope = replace(SCOPE, environment=FiscalEnvironment.PRODUCTION)
+    rig = ImportRig(scope=scope)
+    assert rig.publisher.publish_pending(rig.intent().key, scope.environment)
+    profile = StateKey(f"ISSUER#{scope.issuer_id}", f"PROFILE#{scope.environment}")
+    generation = scope.activation_generation
+    header = rig.store.get_strong(batch_header_key(rig.batch_id))
+    assert header and header.attributes["activationGeneration"] == generation
+    rig.store.transact(
+        (StatePatch(profile, StateChanges(assign={"activationGeneration": generation + 1})),)
+    )
+    _assert_inactive(rig)

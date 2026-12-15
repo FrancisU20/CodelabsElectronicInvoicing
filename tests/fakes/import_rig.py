@@ -2,6 +2,7 @@ import json
 from datetime import timedelta
 
 from invoicing.application.admission.admission_records import batch_header_key
+from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.batches.batch_importer import BatchImporter
 from invoicing.application.batches.batch_source import BatchSource
 from invoicing.application.batches.import_row import ImportRow
@@ -19,9 +20,10 @@ from tests.fakes.memory_queue import MemoryQueue
 
 
 class ImportRig(BatchRig):
-    def __init__(self, *points: FaultPoint) -> None:
+    def __init__(self, *points: FaultPoint, scope: AdmissionScope = SCOPE) -> None:
         super().__init__()
-        self.batch_id = json.loads(_post(self.service()).body)["id"]
+        self.scope = scope
+        self.batch_id = json.loads(_post(self.service(), scope=scope).body)["id"]
         self.queue = MemoryQueue()
         self.dispatch = MemoryQueue()
         self.publisher = OutboxPublisher(
@@ -42,7 +44,7 @@ class ImportRig(BatchRig):
 
     def intent(self) -> OutboxIntent:
         (stored,) = _imports(self, self.batch_id)
-        intent = OutboxIntent.read(stored, SCOPE.environment)
+        intent = OutboxIntent.read(stored, self.scope.environment)
         assert intent is not None
         return intent
 
