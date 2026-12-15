@@ -265,3 +265,9 @@
 | §1.1, §4.1, §7.1, §7.5 | H8. Identidad de la fila, ambiente, posición y longitud del rango del manifiesto | `test_row_move_rejects_a_header_bound_to_another_row`, `test_batch_lifecycle_ignores_another_environment`, `test_row_payload_rejects_a_header_with_another_position`, `test_manifest_range_rejects_a_short_response` |
 | §4.1, §6.2, §7.1 | H9. La reserva individual pendiente impide avanzar hasta su abandono o confirmación | `test_batch_row_waits_for_a_pending_individual_reservation` |
 | §4.1, §7.1, §7.5 | H10. Cerrar una devolución mueve la fila, ajusta los contadores y permite el cierre del lote | `test_closed_returned_row_counts_as_terminal_and_closes_the_batch` |
+
+### T4.14 · Replay de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §6.2, §7.1, §7.5, §17 P-09 | Conservar la referencia de negocio y la intención completada al vencer el transporte | `test_batch_replays_at_day_thirty_and_after_transport_expiry` |
