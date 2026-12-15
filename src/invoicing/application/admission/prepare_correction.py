@@ -82,15 +82,19 @@ def correction_request(
                     CORRECTION_OPERATION,
                     transport_key,
                 ).encode(),
-                digest=payload_hash(
-                    CORRECTION_OPERATION,
-                    scope.environment,
-                    scope.issuer_id,
-                    [identifier, reference, revision, request.digest],
-                ),
+                digest=correction_digest(request, identity),
             )
         case _:
             raise ValueError("Invalid correction")
+
+
+def correction_digest(request: InvoiceRequest, identity: CorrectionIdentity) -> str:
+    return payload_hash(
+        CORRECTION_OPERATION,
+        request.scope.environment,
+        request.scope.issuer_id,
+        [identity.document_id, identity.reference, identity.base_revision, request.digest],
+    )
 
 
 def correction_header(store: StateStore, request: InvoiceRequest) -> StateItem:
