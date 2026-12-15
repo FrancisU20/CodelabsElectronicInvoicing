@@ -7,19 +7,17 @@ from invoicing.application.admission.admission_activator import AdmissionActivat
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_error import (
-    ABANDONED,
-    BUSINESS_CONFLICT,
     IN_PROGRESS,
     INVALID_REQUEST,
     KEY_REUSED,
-    NOT_CONFIRMED,
-    NOT_FOUND,
     PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED,
     UNAVAILABLE,
     AdmissionError,
 )
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_outcome import AdmissionOutcome
+from invoicing.application.admission.admission_request import AdmissionRequest
+from invoicing.application.admission.admission_resolution import AdmissionResolution
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
 from invoicing.application.admission.batch_envelope import BatchEnvelope
@@ -38,14 +36,12 @@ from invoicing.application.admission.modified_document_reference import (
     prepare_note,
 )
 from invoicing.application.admission.prepare_correction import prepare_correction
-from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.due_index import epoch_ms
-from invoicing.application.series.series_error_code import conflict_code
+from invoicing.application.import_row import ImportRow
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue
-from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
@@ -58,10 +54,10 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
-type AdmissionRequest = InvoiceRequest | BatchRequest
 type ReservationResult = (
     tuple[AdmissionAnchor, BusinessReservation | AdmissionDecision] | AdmissionOutcome
 )
+
 
 AFTER_ANCHOR = FaultPoint("admission.after_anchor")
 AFTER_RESERVATION = FaultPoint("admission.after_reservation")
@@ -83,7 +79,9 @@ class AdmissionService:
         self._journal = AdmissionJournal(objects)
         self._manifests = ManifestAdmission(objects, clock, faults)
         self._state = AdmissionState(state, observer)
-        self._activator = AdmissionActivator(self._state, self._journal, faults)
+        self._resolution = AdmissionResolution(
+            self._state, self._journal, AdmissionActivator(self._state, self._journal, faults)
+        )
         self._clock = clock
         self._faults = faults
         self._validate_size = validate_size
@@ -121,63 +119,18 @@ class AdmissionService:
                 return reserved
             anchor, progress = reserved
             if isinstance(progress, AdmissionDecision):
-                return self._resolve(request, anchor, progress, replay=True)
+                return self._resolution.resolve(request, anchor, progress, replay=True)
             return self._commit(request, anchor, progress)
         except WriteConflict:
             raise AdmissionError(IN_PROGRESS) from None
 
     def read(self, scope: AdmissionScope, document_id: str) -> AdmissionOutcome:
-        header = self.confirmed_header(scope, document_id)
-        status = header.attributes["fiscalStatus"]
-        if status == FiscalStatus.ADMISSION_PENDING:
-            return self._accepted(document_id)
-        code = conflict_code(str(status), header.attributes.get("errorCode"))
-        return AdmissionOutcome(document_id, FiscalStatus(str(status)), error_code=code)
+        return self._resolution.read(scope, document_id)
 
     def confirmed_header(
         self, scope: AdmissionScope, identifier: str, *, batch: bool = False
     ) -> StateItem:
-        header = self._state.header(identifier, batch=batch)
-        if header is None or header.attributes.get("issuerId") != scope.issuer_id:
-            raise AdmissionError(NOT_FOUND)
-        fields = header.attributes
-        if fields.get("fiscalEnvironment") != scope.environment:
-            raise AdmissionError(NOT_FOUND)
-        if (batch or "batchId" in fields) and fields.get("clientId") != scope.client_id:
-            raise AdmissionError(NOT_FOUND)
-        external = fields.get("batchExternalId" if batch else "externalId")
-        owner = fields.get("admissionKey")
-        status = fields.get("fiscalStatus")
-        if (
-            not isinstance(external, str)
-            or not isinstance(owner, str)
-            or not isinstance(status, str)
-        ):
-            raise AdmissionError(UNAVAILABLE)
-        if status == FiscalStatus.ABANDONED:
-            raise AdmissionError(NOT_CONFIRMED)
-        if status != FiscalStatus.ADMISSION_PENDING:
-            return header
-        self._recover_activation(scope, identifier, owner, external)
-        if not batch:
-            return header
-        recovered = self._state.header(identifier, batch=True)
-        if recovered is None or recovered.attributes.get("fiscalStatus") != FiscalStatus.ACCEPTED:
-            raise AdmissionError(UNAVAILABLE)
-        return recovered
-
-    def _recover_activation(
-        self, scope: AdmissionScope, identifier: str, owner: str, external: str
-    ) -> None:
-        decision = self._journal.decision(scope.target, owner)
-        if decision is None or decision.outcome != DecisionOutcome.COMMITTED:
-            raise AdmissionError(NOT_CONFIRMED)
-        if decision.document_id != identifier or decision.digest is None:
-            raise AdmissionError(UNAVAILABLE)
-        identity = BusinessReservation(
-            owner, identifier, decision.digest, ReservationState.RESERVED
-        )
-        self._activator.apply(scope.target, external, identity, decision)
+        return self._resolution.confirmed_header(scope, identifier, batch=batch)
 
     def reserve(
         self,
@@ -191,7 +144,7 @@ class AdmissionService:
             if existing is not None:
                 anchor = self._journal.anchor(request.scope.target, request.admission_key)
                 if anchor is None:
-                    return self._business_replay(request, existing)
+                    return self._resolution.business_replay(request, existing)
         if anchor is None:
             anchor, limit = self._create_anchor(request, before_anchor)
         if (
@@ -213,7 +166,7 @@ class AdmissionService:
         if existing is not None:
             if existing.state != ReservationState.ACTIVE:
                 raise AdmissionError(IN_PROGRESS)
-            return self._business_replay(request, existing).document_id, ()
+            return self._resolution.business_replay(request, existing).document_id, ()
         prepared, limit = self._prepare_invoice(request, None)
         if limit is not None:
             limit.require_capacity()
@@ -301,14 +254,14 @@ class AdmissionService:
     ) -> AdmissionOutcome:
         existing = self._journal.decision(request.scope.target, request.admission_key)
         if existing is not None:
-            return self._resolve(request, anchor, existing, replay=True)
+            return self._resolution.resolve(request, anchor, existing, replay=True)
         deadline = self._prepare_batch_decision(request, anchor)
         latest = self._state.reservation_for(request.reservation_key)
         if latest is None or latest != reservation or latest.state != ReservationState.RESERVED:
             concurrent = self._journal.decision(request.scope.target, request.admission_key)
             if concurrent is None:
                 raise AdmissionError(IN_PROGRESS)
-            return self._resolve(request, anchor, concurrent, replay=True)
+            return self._resolution.resolve(request, anchor, concurrent, replay=True)
         now = self._clock.now()
         if isinstance(request, BatchRequest) and (deadline is None or epoch_ms(now) > deadline):
             raise AdmissionError(IN_PROGRESS)
@@ -318,7 +271,7 @@ class AdmissionService:
         stored = self._journal.record(request.scope.target, request.admission_key, decision)
         if stored is decision:
             self._faults.hit(AFTER_COMMIT)
-        return self._resolve(request, anchor, stored, replay=stored is not decision)
+        return self._resolution.resolve(request, anchor, stored, replay=stored is not decision)
 
     def _reserve(
         self, request: AdmissionRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
@@ -340,99 +293,3 @@ class AdmissionService:
         if reservation is None and note is not None:
             note_reservation(self._store, note).require_capacity()
         return reservation
-
-    def _resolve(
-        self,
-        request: AdmissionRequest,
-        anchor: AdmissionAnchor,
-        decision: AdmissionDecision,
-        *,
-        replay: bool,
-    ) -> AdmissionOutcome:
-        correction = request.correction if isinstance(request, InvoiceRequest) else None
-        if decision.outcome == DecisionOutcome.SUPERSEDED:
-            if correction is not None:
-                winner = self._state.reservation_for(request.reservation_key)
-                if winner is None or winner.document_id != decision.document_id:
-                    raise AdmissionError(IN_PROGRESS)
-                return self._business_replay(request, winner)
-            return self._resolve_superseded(request, decision.document_id)
-        if decision.outcome == DecisionOutcome.ABANDONED:
-            raise AdmissionError(ABANDONED)
-        if decision.document_id != anchor.document_id or decision.digest != anchor.digest:
-            raise AdmissionError(UNAVAILABLE)
-        identity = BusinessReservation(
-            request.admission_key,
-            anchor.document_id,
-            anchor.digest,
-            ReservationState.RESERVED,
-            correction,
-        )
-        self._activator.apply(request.scope.target, request.business_reference, identity, decision)
-        return self._accepted(
-            anchor.document_id,
-            replay=replay,
-            batch=isinstance(request, BatchRequest),
-            revision=identity.correction.revision if identity.correction else None,
-        )
-
-    def _resolve_superseded(
-        self, request: AdmissionRequest, winner_id: str | None
-    ) -> AdmissionOutcome:
-        if (
-            winner_id is None
-            or (header := self._state.header(winner_id, batch=isinstance(request, BatchRequest)))
-            is None
-        ):
-            raise AdmissionError(IN_PROGRESS)
-        if (
-            header.attributes.get("issuerId") != request.scope.issuer_id
-            or header.attributes.get("fiscalEnvironment") != request.scope.environment
-        ):
-            raise AdmissionError(IN_PROGRESS)
-        status = header.attributes.get("fiscalStatus")
-        if status == FiscalStatus.ABANDONED:
-            raise AdmissionError(ABANDONED)
-        owner = header.attributes.get("admissionKey")
-        if not isinstance(owner, str):
-            raise AdmissionError(IN_PROGRESS)
-        if status == FiscalStatus.ADMISSION_PENDING:
-            decision = self._journal.decision(request.scope.target, owner)
-            if decision is not None and decision.outcome == DecisionOutcome.ABANDONED:
-                raise AdmissionError(ABANDONED)
-        current = self._state.reservation_for(request.reservation_key)
-        if current is None:
-            raise AdmissionError(IN_PROGRESS)
-        same_owner = current.owner == owner
-        same_document = current.document_id == winner_id
-        if same_owner != same_document:
-            raise AdmissionError(IN_PROGRESS)
-        return self._business_replay(request, current)
-
-    def _business_replay(
-        self, request: AdmissionRequest, reservation: BusinessReservation
-    ) -> AdmissionOutcome:
-        if reservation.digest != request.digest:
-            raise AdmissionError(BUSINESS_CONFLICT)
-        if reservation.state == ReservationState.RESERVED:
-            raise AdmissionError(IN_PROGRESS)
-        return self._accepted(
-            reservation.document_id,
-            replay=True,
-            batch=isinstance(request, BatchRequest),
-            revision=reservation.correction.revision if reservation.correction else None,
-        )
-
-    def _accepted(
-        self,
-        document_id: str,
-        *,
-        replay: bool = False,
-        revision: int | None = None,
-        batch: bool = False,
-    ) -> AdmissionOutcome:
-        header = self._state.header(document_id, batch=batch)
-        status = header.attributes.get("fiscalStatus") if header is not None else None
-        if not isinstance(status, str) or status == FiscalStatus.ADMISSION_PENDING:
-            return AdmissionOutcome(document_id, FiscalStatus.ACCEPTED, replay, revision)
-        return AdmissionOutcome(document_id, FiscalStatus(status), replay, revision)

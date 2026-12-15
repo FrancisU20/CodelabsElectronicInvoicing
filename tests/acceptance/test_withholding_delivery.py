@@ -46,13 +46,13 @@ from tests.acceptance.test_invoice_correction import (
     _submit_correction,
 )
 from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.acceptance.test_withholding_schema import (
     PAYLOAD,
     RETENTION,
     SUPPORT,
     _signed_withholding,
 )
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 from tools.preview_delivery_templates import email_template
 
@@ -148,7 +148,7 @@ def test_withholding_template_uses_profile_title_and_total(signed: bytes) -> Non
 
 def _dispatch_withholding(rig: SigningTestRig, reception: SriReception) -> str:
     _authorize_queue(rig)
-    _receiver(rig, reception)
+    reception_sequence(rig, reception)
     document = _signed_withholding(rig, RECEIPT)
     return _dispatch_signed(rig, document)
 
@@ -228,7 +228,7 @@ def test_withholding_correction_reissues_with_the_same_access_key(
         rig, returned, "correct-withholding", {**RECEIPT, "parteRel": "SI"}
     )
     assert corrected.status_code == 202 and json.loads(corrected.body)["revision"] == 2
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     _process_revision(rig, returned)
     _authorize_received(rig, returned, 2)
     assert rig.access_key(returned) == key

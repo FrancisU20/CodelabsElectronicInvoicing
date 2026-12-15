@@ -31,9 +31,10 @@ from invoicing.ports.state.state_value import StateScalar
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import FEED_EVENTS, SERIES
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _receiver, _signed
+from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 
 
@@ -71,7 +72,7 @@ def _start(rig: SigningTestRig, *, received: bool = False) -> tuple[str, StateKe
         )
     )
     _authorize_queue(rig)
-    receiver = _receiver(rig, reception)
+    receiver = reception_sequence(rig, reception)
     document, dispatch = _signed(rig)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
     (intent,) = tuple(
@@ -139,7 +140,7 @@ def _ready(rig: SigningTestRig, intent: StateKey) -> None:
 def test_reception_result_enqueues_authorization_in_the_completion_transaction(
     rig: SigningTestRig, received: bool
 ) -> None:
-    receiver = _receiver(rig)
+    receiver = reception_sequence(rig)
     document, dispatch = _signed(rig)
     original = rig.series.intents(document)
 
@@ -160,7 +161,7 @@ def test_reception_result_enqueues_authorization_in_the_completion_transaction(
 
 @pytest.mark.arch("§4")
 def test_classified_return_does_not_enqueue_authorization(rig: SigningTestRig) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, (ReturnCode.INVALID_DOCUMENT,)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, (ReturnCode.INVALID_DOCUMENT,)))
     document, dispatch = _signed(rig)
     original = rig.series.intents(document)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED

@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from invoicing.application.batches.batch_counters import TERMINAL_STATES
+from invoicing.application.batch_counters import TERMINAL_STATES
 from invoicing.application.feed.feed_keys import PAGE_LIMIT
 from invoicing.domain.states.fiscal_status import FiscalStatus
 

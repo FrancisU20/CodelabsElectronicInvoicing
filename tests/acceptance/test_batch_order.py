@@ -1,7 +1,6 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import patch
 
 import pytest
 
@@ -27,8 +26,6 @@ from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.services.transport_failure import TransportFailure
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
-from tests.acceptance.test_batch_activation import _imports, _post
-from tests.acceptance.test_bulk_dispatch import FIRST, LAST, _advance, _assert_bulk_window, _import
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_invoice_correction import (
     _authorize_received,
@@ -37,10 +34,12 @@ from tests.acceptance.test_invoice_correction import (
 )
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _attempt, _evidence, _receiver
+from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.bulk_dispatch import FIRST, LAST, advance_bulk, assert_bulk_window, import_batch
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.soap_receiver import attempt_evidence, attempt_id, reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
-from tests.unit.test_manifest_admission import ManifestRig
 
 pytestmark = pytest.mark.arch("§7.1 §7.2 §7.3 §8 §17 P-14")
 CONTROL = replace(SERIES, establishment="002")
@@ -49,28 +48,25 @@ RECEIVED = SriReception(ReceptionStatus.RECEIVED)
 
 def _mixed(*rows: str, interrupt: bool = False) -> tuple[SigningTestRig, ManifestRig, OutboxIntent]:
     batch = ManifestRig("\n".join((FIRST, *rows)).encode())
-    accepted = _post(batch.service(), body=batch.body)
-    (stored,) = _imports(batch, json.loads(accepted.body)["id"])
+    accepted = post_batch(batch.service(), body=batch.body)
+    (stored,) = import_intents(batch, json.loads(accepted.body)["id"])
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent
     rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
     rig.series.initializer.execute(CONTROL, CUT)
     if interrupt:
         fault = MemoryFaultInjector(frozenset({BEFORE_CHECKPOINT}))
-        with (
-            patch("tests.acceptance.test_bulk_dispatch.MemoryFaultInjector", return_value=fault),
-            pytest.raises(InjectedFault),
-        ):
-            _import(batch, intent, rig)
+        with pytest.raises(InjectedFault):
+            import_batch(batch, intent, rig, fault)
     else:
-        _import(batch, intent, rig)
+        import_batch(batch, intent, rig)
     rig.use_worker(MemoryFaultInjector())
     return rig, batch, intent
 
 
 def _dispatch_key(rig: SigningTestRig, document: str) -> StateKey:
-    _advance(rig, document)
-    _advance(rig, document)
+    advance_bulk(rig, document)
+    advance_bulk(rig, document)
     (dispatch,) = tuple(
         key
         for key in rig.series.intents(document)
@@ -83,11 +79,11 @@ def _dispatch_key(rig: SigningTestRig, document: str) -> StateKey:
 
 def _control(rig: SigningTestRig, intent: OutboxIntent) -> None:
     rig.series.clock.advance(timedelta(seconds=1))
-    receiver = _receiver(rig, RECEIVED)
+    receiver = reception_sequence(rig, RECEIVED)
     document = row_document_id(intent.message.resource_id, 1)
-    tuple(map(lambda stage: _advance(rig, document), range(3)))
+    tuple(map(lambda stage: advance_bulk(rig, document), range(3)))
     receiver.receive.assert_called_once()
-    _assert_bulk_window(rig, RECEIVE_OPERATION)
+    assert_bulk_window(rig, RECEIVE_OPERATION)
     assert rig.series.attributes(CONTROL.counter)["nextToDispatch"] == 1043
     rig.series.clock.advance(timedelta(seconds=1))
 
@@ -107,17 +103,17 @@ def _held(rig: SigningTestRig) -> str:
 def test_imported_slot_wait_preserves_order_and_control_capacity() -> None:
     rig, _, intent = _mixed(LAST)
     document = row_document_id(intent.message.resource_id, 2)
-    receiver = _receiver(rig, faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})))
+    receiver = reception_sequence(rig, faults=MemoryFaultInjector(frozenset({AFTER_WAITING_SLOT})))
     dispatch = _dispatch_key(rig, document)
     with pytest.raises(InjectedFault):
         rig.series.process(dispatch)
-    attempt = StateKey(f"DOC#{document}", f"ATTEMPT#{_attempt(rig, document)}")
+    attempt = StateKey(f"DOC#{document}", f"ATTEMPT#{attempt_id(rig, document)}")
     assert rig.series.attributes(attempt)["phase"] == AttemptPhase.WAITING_SLOT
     _held(rig)
     receiver.receive.assert_not_called()
     _control(rig, intent)
     assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1042
-    resumed = _receiver(rig, RECEIVED)
+    resumed = reception_sequence(rig, RECEIVED)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
     resumed.receive.assert_called_once()
     assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
@@ -129,7 +125,7 @@ def test_import_restart_cannot_release_uncertain_turn_before_query() -> None:
     timeout = SriReception(
         ReceptionStatus.UNCERTAIN, transport_failure=TransportFailure.READ_TIMEOUT
     )
-    receiver = _receiver(rig, timeout)
+    receiver = reception_sequence(rig, timeout)
     dispatch = _dispatch_key(rig, document)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
     waiting = _held(rig)
@@ -170,12 +166,12 @@ def test_imported_r1_preserves_fiscal_identity_and_advances_once() -> None:
     failed = SriReception(
         ReceptionStatus.PRE_SEND_FAILURE, transport_failure=TransportFailure.CONNECT_ERROR
     )
-    receiver = _receiver(rig, failed, RECEIVED)
+    receiver = reception_sequence(rig, failed, RECEIVED)
     dispatch = _dispatch_key(rig, document)
     first = rig.series.attributes(SERIES.counter)["inFlightAttemptId"]
     assert isinstance(first, str)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
-    second = _attempt(rig, document)
+    second = attempt_id(rig, document)
     assert second != first
     _held(rig)
     assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
@@ -184,12 +180,15 @@ def test_imported_r1_preserves_fiscal_identity_and_advances_once() -> None:
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
     assert rig.series.process(dispatch) == OutboxEffectOutcome.ALREADY_DONE
     assert receiver.receive.call_count == 2
-    left = _evidence(rig, document, first, "request")
-    right = _evidence(rig, document, second, "request")
+    left = attempt_evidence(rig, document, first, "request")
+    right = attempt_evidence(rig, document, second, "request")
     assert left["accessKey"] == right["accessKey"]
     assert left["signedSha256"] == right["signedSha256"]
-    assert _evidence(rig, document, first, "result")["outcome"] == ReceptionStatus.PRE_SEND_FAILURE
-    assert _evidence(rig, document, second, "result")["outcome"] == ReceptionStatus.RECEIVED
+    assert (
+        attempt_evidence(rig, document, first, "result")["outcome"]
+        == ReceptionStatus.PRE_SEND_FAILURE
+    )
+    assert attempt_evidence(rig, document, second, "result")["outcome"] == ReceptionStatus.RECEIVED
     assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
 
 
@@ -218,7 +217,7 @@ def test_imported_gap_requires_wait_or_a_void_before_dispatch() -> None:
     assert series.resolve(GapResolution.SKIP_AND_CONTINUE, "void-gap").status_code == 202
     claim = series.claims.read(SERIES.claim(1042))
     assert claim and claim["outcome"] == "VOIDED"
-    _advance(rig, waiting)
+    advance_bulk(rig, waiting)
     assert series.attributes(SERIES.counter)["inFlightSeq"] == 1043
 
 
@@ -232,8 +231,8 @@ def test_imported_decreasing_dates_conflict_regardless_of_arrival(reverse: bool)
     (original,) = rig.series.intents(second)
     if reverse:
         assert rig.series.start(second) == OutboxEffectOutcome.RETRY
-    _receiver(rig, RECEIVED)
-    tuple(map(lambda stage: _advance(rig, first), range(3)))
+    reception_sequence(rig, RECEIVED)
+    tuple(map(lambda stage: advance_bulk(rig, first), range(3)))
     if not reverse:
         assert rig.series.outbox.publish_pending(original, SCOPE.environment)
     assert rig.series.process(original) == OutboxEffectOutcome.APPLIED
@@ -247,13 +246,13 @@ def test_late_correction_excludes_next_batch_row_and_preserves_cursor() -> None:
     rig, _, intent = _mixed(LAST, _following())
     returned = row_document_id(intent.message.resource_id, 2)
     following = row_document_id(intent.message.resource_id, 3)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
-    tuple(map(lambda stage: _advance(rig, returned), range(3)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    tuple(map(lambda stage: advance_bulk(rig, returned), range(3)))
     rig.patch_profile(StateChanges(assign={"correctionEnabled": True}))
     _control(rig, intent)
     assert _correct(rig, returned, "late-bulk", {"placa": "TST2026"}).status_code == 202
     before = rig.series.attributes(SERIES.counter)
-    _receiver(rig, RECEIVED)
+    reception_sequence(rig, RECEIVED)
 
     def advance_revision() -> None:
         key = _revision_intent(rig, returned, INVOICE_OPERATION)

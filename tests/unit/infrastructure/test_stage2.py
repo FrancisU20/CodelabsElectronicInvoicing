@@ -979,3 +979,28 @@ def _matches_partition_access(
         .test(statement)
         .has_failed()
     )
+
+
+@pytest.mark.arch("§3 §9 §17 P-02")
+def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template) -> None:
+    routes = stage2.find_resources("AWS::ApiGatewayV2::Route")
+    deployed = (
+        "POST /v1/issuers/{issuerId}/invoices",
+        "GET /v1/documents/{documentId}",
+        "POST /v1/documents/{documentId}/download-urls",
+        "GET /v1/issuers/{issuerId}/delivery-capacity",
+        "GET /v1/issuers/{issuerId}/changes",
+        "GET /v1/issuers/{issuerId}/snapshot",
+        "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/documents/{documentId}/deliveries",
+        "POST /v1/documents/{documentId}/cancellation-requests",
+        "POST /v1/documents/{documentId}/corrections",
+    )
+    assert (
+        tuple(
+            routes[f"PilotRoute{index}"]["Properties"]["RouteKey"] for index in range(len(deployed))
+        )
+        == deployed
+    )
+    assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})

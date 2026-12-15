@@ -4,9 +4,7 @@ from datetime import timedelta
 import pytest
 
 from invoicing.application.admission.admission_activator import AdmissionActivator
-from invoicing.application.admission.admission_reconciler import AdmissionReconciler
 from invoicing.application.admission.admission_records import admission_state_key, batch_header_key
-from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import (
     AFTER_ANCHOR,
     AFTER_COMMIT,
@@ -18,16 +16,13 @@ from invoicing.application.admission.batch_envelope import INLINE_MAX_BYTES
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
-from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
-from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateOperation
-from tests.acceptance.test_batch_reservation import BATCH_BODY, REFERENCE, TRANSPORT, BatchRig
 from tests.acceptance.test_invoice_admission import (
     BUSINESS_KEY,
     FEED_EVENTS,
@@ -36,35 +31,14 @@ from tests.acceptance.test_invoice_admission import (
     _validate_invoice,
 )
 from tests.acceptance.test_m2m_security import SecurityRig
+from tests.fakes.batch_operations import import_intents, post_batch, reconcile_batch
+from tests.fakes.batch_rig import BATCH_BODY, REFERENCE, TRANSPORT, BatchRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
 from tests.integration.acceptance_stores import AcceptanceStores
 
 ROUTE = f"/v1/issuers/{SCOPE.issuer_id}/batches"
 DEADLINE = timedelta(minutes=15)
-
-
-def _post(
-    service: AdmissionService,
-    transport: str = TRANSPORT,
-    body: str = BATCH_BODY,
-    *,
-    scope: AdmissionScope = SCOPE,
-) -> HttpResponse:
-    return InvoiceHandler(service, _validate_invoice).post_batch(scope, transport, body)
-
-
-def _reconcile(rig: BatchRig) -> bool:
-    reconciler = AdmissionReconciler(
-        rig.store, rig.objects, rig.clock, MemoryFaultInjector(), observer=rig.observer
-    )
-    return reconciler.reconcile(admission_state_key(rig.request.admission_key), SCOPE.environment)
-
-
-def _imports(rig: BatchRig, identifier: str) -> tuple[StateItem, ...]:
-    return rig.store.query_strong(
-        StateRange(f"BATCH#{identifier}", "INTENT#", "INTENT#~"), limit=2
-    ).items
 
 
 def _assert_active(rig: BatchRig, identifier: str) -> None:
@@ -78,7 +52,7 @@ def _assert_active(rig: BatchRig, identifier: str) -> None:
     assert reference.attributes["ownerAdmissionKey"] == owner
     assert header is not None and header.attributes["fiscalStatus"] == "ACCEPTED"
     assert transport is not None and transport.attributes["resourceId"] == identifier
-    (intent,) = _imports(rig, identifier)
+    (intent,) = import_intents(rig, identifier)
     assert intent.attributes["operation"] == "IMPORT"
     assert intent.attributes["state"] == "PENDING" and intent.attributes["revision"] == 1
     assert intent.attributes["resourceId"] == identifier
@@ -132,7 +106,7 @@ def test_batch_route_confirms_one_import_without_advancing_feed() -> None:
 )
 def test_batch_route_rejects_invalid_input_before_anchor(body: str, status: int) -> None:
     rig = BatchRig()
-    assert _post(rig.service(), body=body).status_code == status
+    assert post_batch(rig.service(), body=body).status_code == status
     assert rig.journal.anchor(SCOPE.target, rig.request.admission_key) is None
 
 
@@ -141,11 +115,11 @@ def test_batch_route_rejects_invalid_input_before_anchor(body: str, status: int)
 def test_batch_activation_race_after_lost_response(monkeypatch: pytest.MonkeyPatch) -> None:
     rig = BatchRig()
     with pytest.raises(InjectedFault):
-        _post(rig.service(AFTER_COMMIT))
+        post_batch(rig.service(AFTER_COMMIT))
     decision = rig.journal.decision(SCOPE.target, rig.request.admission_key)
     assert decision is not None and decision.document_id
     identifier = decision.document_id
-    assert not _imports(rig, identifier)
+    assert not import_intents(rig, identifier)
     activator = AdmissionActivator(
         AdmissionState(rig.store, rig.observer), rig.journal, MemoryFaultInjector()
     )
@@ -155,17 +129,17 @@ def test_batch_activation_race_after_lost_response(monkeypatch: pytest.MonkeyPat
     def compete(operations: tuple[StateOperation, ...]) -> None:
         monkeypatch.setattr(rig.store, "transact", transact)
         assert len(operations) == 5
-        assert _reconcile(rig)
+        assert reconcile_batch(rig)
         transact(operations)
 
     monkeypatch.setattr(rig.store, "transact", compete)
     assert not activator.activate(admission_state_key(rig.request.admission_key), SCOPE.environment)
     _assert_active(rig, identifier)
-    replay = _post(rig.service())
+    replay = post_batch(rig.service())
     assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
     assert replay.headers["Location"] == f"/v1/batches/{identifier}"
     assert rig.journal.decision(SCOPE.target, rig.request.admission_key) == decision
-    assert len(_imports(rig, identifier)) == 1
+    assert len(import_intents(rig, identifier)) == 1
 
 
 @pytest.mark.arch("§4.1 P-02(c)")
@@ -174,18 +148,18 @@ def test_batch_loser_replays_winner_without_activating_own_anchor() -> None:
     rig = BatchRig()
     loser = rig.interrupt(AFTER_ANCHOR)
     with pytest.raises(InjectedFault):
-        _post(rig.service(AFTER_RESERVATION), "winner")
-    pending = _post(rig.service())
+        post_batch(rig.service(AFTER_RESERVATION), "winner")
+    pending = post_batch(rig.service())
     assert pending.status_code == 409 and pending.headers["Retry-After"] == "1"
-    winner = _post(rig.service(), "winner")
-    replay = _post(rig.service())
+    winner = post_batch(rig.service(), "winner")
+    replay = post_batch(rig.service())
     assert replay.status_code == winner.status_code == 202
     assert replay.headers["Idempotent-Replay"] == "true"
     assert winner.headers["Location"] == replay.headers["Location"]
     decision = rig.journal.decision(SCOPE.target, rig.request.admission_key)
     assert decision is not None and decision.outcome == DecisionOutcome.SUPERSEDED
-    assert not _imports(rig, loser)
-    assert not _reconcile(rig)
+    assert not import_intents(rig, loser)
+    assert not reconcile_batch(rig)
 
 
 @pytest.mark.arch("§4.1")
@@ -193,14 +167,14 @@ def test_batch_abandonment_expires_reservation_without_commit() -> None:
     rig = BatchRig()
     identifier = rig.interrupt(AFTER_RESERVATION)
     rig.clock.advance(DEADLINE + timedelta(milliseconds=1))
-    assert _post(rig.service()).status_code == 409
+    assert post_batch(rig.service()).status_code == 409
     assert rig.journal.decision(SCOPE.target, rig.request.admission_key) is None
-    assert _reconcile(rig)
+    assert reconcile_batch(rig)
     header = rig.store.get_strong(batch_header_key(identifier))
     assert header is not None and header.attributes["fiscalStatus"] == "ABANDONED"
-    assert rig.store.get_strong(REFERENCE) is None and not _imports(rig, identifier)
-    assert json.loads(_post(rig.service()).body) == {"code": "ADMISSION_ABANDONED"}
-    assert _post(rig.service(), "replacement").status_code == 202
+    assert rig.store.get_strong(REFERENCE) is None and not import_intents(rig, identifier)
+    assert json.loads(post_batch(rig.service()).body) == {"code": "ADMISSION_ABANDONED"}
+    assert post_batch(rig.service(), "replacement").status_code == 202
 
 
 @pytest.mark.arch("§4.1")
@@ -218,9 +192,9 @@ def test_batch_owner_change_blocks_commit_and_release(monkeypatch: pytest.Monkey
             rig.store.transact((StatePut(updated),))
 
     monkeypatch.setattr(faults, "hit", change_owner)
-    assert _post(service).status_code == 409
+    assert post_batch(service).status_code == 409
     assert rig.journal.decision(SCOPE.target, rig.request.admission_key) is None
     rig.clock.advance(DEADLINE)
-    assert not _reconcile(rig)
+    assert not reconcile_batch(rig)
     current = rig.store.get_strong(REFERENCE)
     assert current is not None and current.attributes["ownerAdmissionKey"] == "another"

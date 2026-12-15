@@ -7,7 +7,7 @@ import pytest
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_service import AFTER_COMMIT, AFTER_RESERVATION
-from invoicing.application.batches.batch_counters import CLOSED, counter
+from invoicing.application.batch_counters import CLOSED, counter
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.security.client_access import ClientAccess
@@ -24,10 +24,10 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_value import StateValue
-from tests.acceptance.test_batch_activation import _imports, _post
-from tests.acceptance.test_batch_reservation import BatchRig
 from tests.acceptance.test_invoice_admission import SCOPE, _validate_invoice
 from tests.acceptance.test_m2m_security import SecurityRig
+from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.batch_rig import BatchRig
 from tests.integration.acceptance_stores import AcceptanceStores
 
 
@@ -52,7 +52,7 @@ class QueryRig(BatchRig):
         return self.handler.handle(event)
 
     def active(self) -> str:
-        return str(json.loads(_post(self.service()).body)["id"])
+        return str(json.loads(post_batch(self.service()).body)["id"])
 
 
 @pytest.mark.arch("§4.1 §7.1")
@@ -64,13 +64,13 @@ def test_batch_get_waits_for_commit_and_recovers_activation_once() -> None:
     assert hidden.status_code == 404
     assert json.loads(hidden.body) == {"code": "ADMISSION_NOT_CONFIRMED"}
     with pytest.raises(InjectedFault):
-        _post(rig.service(AFTER_COMMIT))
-    assert not _imports(rig, batch_id)
+        post_batch(rig.service(AFTER_COMMIT))
+    assert not import_intents(rig, batch_id)
     accepted = rig.get(path)
     assert accepted.status_code == 200
     assert json.loads(accepted.body)["countsAreFinal"] is False
     assert rig.get(path).body == accepted.body
-    assert len(_imports(rig, batch_id)) == 1
+    assert len(import_intents(rig, batch_id)) == 1
 
 
 @pytest.mark.arch("§6 §7.1")

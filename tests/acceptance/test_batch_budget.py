@@ -25,9 +25,7 @@ from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_put import StatePut
-from tests.acceptance.test_batch_activation import _imports, _post
 from tests.acceptance.test_batch_rows import materialize
-from tests.acceptance.test_bulk_dispatch import FIRST, LAST, _advance, _import
 from tests.acceptance.test_delivery_guards import (
     HEADER,
     PROGRESS,
@@ -42,20 +40,21 @@ from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_invoice_correction import _authorize_received
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _receiver
+from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.bulk_dispatch import FIRST, LAST, advance_bulk, import_batch
 from tests.fakes.import_rig import ImportRig
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
-from tests.unit.test_manifest_admission import ManifestRig
 
 pytestmark = pytest.mark.arch("§7.1 §7.5 §13.1 §13.2")
 ROWS = [{**json.loads(FIRST), "deliveryEmail": RECIPIENT}, json.loads(LAST)]
 
 
 def _admit(objects: Mock, manifest: bool) -> tuple[ManifestRig, OutboxIntent]:
-    with patch("tests.acceptance.test_batch_reservation.MemoryObjectStore", return_value=objects):
-        batch = ManifestRig(b"\n".join(json.dumps(row).encode() for row in ROWS))
+    batch = ManifestRig(b"\n".join(json.dumps(row).encode() for row in ROWS), objects=objects)
     envelope = json.loads(batch.body)
     body = batch.body
     if not manifest:
@@ -63,9 +62,9 @@ def _admit(objects: Mock, manifest: bool) -> tuple[ManifestRig, OutboxIntent]:
         body = json.dumps(
             {"documentType": "01", "batchExternalId": envelope["batchExternalId"], "rows": ROWS}
         )
-    accepted = _post(batch.service(), body=body)
+    accepted = post_batch(batch.service(), body=body)
     assert accepted.status_code == 202
-    (stored,) = _imports(batch, json.loads(accepted.body)["id"])
+    (stored,) = import_intents(batch, json.loads(accepted.body)["id"])
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent
     return batch, intent
@@ -122,12 +121,12 @@ def _delivery(batch: ManifestRig, document: str, catalogs: int) -> None:
 def _complete(batch: ManifestRig, intent: OutboxIntent, catalogs: int) -> None:
     rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
     rig.series.initializer.execute(replace(SERIES, establishment="002"), CUT)
-    _import(batch, intent, rig)
+    import_batch(batch, intent, rig)
 
     def authorize(position: int) -> None:
         document = row_document_id(intent.message.resource_id, position)
-        _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
-        tuple(map(lambda stage: _advance(rig, document), range(3)))
+        reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
+        tuple(map(lambda stage: advance_bulk(rig, document), range(3)))
         _authorize_received(rig, document, 1)
         _delivery(batch, document, catalogs)
         rig.series.clock.advance(timedelta(seconds=1))

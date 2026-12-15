@@ -14,7 +14,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
-from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.batch_importer import BatchImporter
 from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.batches.batch_source import BatchSource, RowEffects

@@ -8,14 +8,14 @@ from invoicing.application.admission.batch_uploads import BatchUploads, staging_
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_key import StateKey
-from tests.acceptance.test_batch_activation import _imports, _post
-from tests.acceptance.test_batch_reservation import TRANSPORT
-from tests.acceptance.test_bulk_dispatch import FIRST, LAST, _held_batch, _import
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.batch_rig import TRANSPORT
+from tests.fakes.bulk_dispatch import FIRST, LAST, held_batch, import_batch
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_upload_url_signer import MemoryUploadUrlSigner
 from tests.integration.acceptance_stores import AcceptanceStores
-from tests.unit.test_manifest_admission import ManifestRig
 
 
 def _content(batch: ManifestRig, manifest: bool, *, changed: bool) -> str:
@@ -45,14 +45,14 @@ def _check_replays(batch: ManifestRig, identifier: str, manifest: bool) -> None:
     changed = _content(batch, manifest, changed=True)
 
     def check(transport: str, conflict: str) -> None:
-        replay = _post(batch.service(), transport, original)
+        replay = post_batch(batch.service(), transport, original)
         assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
         assert replay.headers["Location"] == f"/v1/batches/{identifier}"
         body = json.loads(replay.body)
         assert (
             body["id"] == identifier and body["fiscalStatus"] == header.attributes["fiscalStatus"]
         )
-        rejected = _post(batch.service(), transport, changed)
+        rejected = post_batch(batch.service(), transport, changed)
         assert rejected.status_code == 409 and json.loads(rejected.body)["code"] == conflict
 
     check(TRANSPORT, "IDEMPOTENCY_KEY_REUSED")
@@ -63,11 +63,11 @@ def _check_replays(batch: ManifestRig, identifier: str, manifest: bool) -> None:
 @pytest.mark.arch("§4.1 §6.2 §7.1 §7.5 §17 P-09")
 @pytest.mark.parametrize("manifest", [False, True], ids=["inline", "manifest"])
 def test_batch_replays_at_day_thirty_and_after_transport_expiry(manifest: bool) -> None:
-    batch, intent = _held_batch(manifest)
+    batch, intent = held_batch(manifest)
     rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
-    _import(batch, intent, rig)
+    import_batch(batch, intent, rig)
     identifier = intent.message.resource_id
-    (done,) = _imports(batch, identifier)
+    (done,) = import_intents(batch, identifier)
     assert done.attributes["state"] == IntentStatus.DONE
     business = batch.store.get_strong(batch.request.reservation_key)
     assert business and "expiresAt" not in business.attributes
@@ -82,4 +82,4 @@ def test_batch_replays_at_day_thirty_and_after_transport_expiry(manifest: bool) 
     batch.store.transact((StateDelete(transport),))
     _check_replays(batch, identifier, manifest)
     assert batch.store.get_strong(business.key) == business
-    assert _imports(batch, identifier) == (done,)
+    assert import_intents(batch, identifier) == (done,)

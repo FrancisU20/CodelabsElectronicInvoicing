@@ -7,7 +7,7 @@ import pytest
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_BYTES, MANIFEST_MAX_ROWS
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
-from invoicing.application.batches.batch_counters import counts
+from invoicing.application.batch_counters import counts
 from invoicing.application.batches.batch_importer import CHECKPOINT_MARGIN_MS, BatchImporter
 from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.batches.batch_source import BatchSource
@@ -20,14 +20,14 @@ from invoicing.composition.import_halt import HALT_SETTING, ImportHalt, restart_
 from invoicing.domain.batch_row import row_document_id
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
-from tests.acceptance.test_batch_activation import _imports, _post
 from tests.acceptance.test_invoice_admission import SCOPE
+from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.import_rig import ImportRig
+from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
 from tests.integration.batch_load import LoadRun, manifest
 from tests.integration.load_metrics import LoadMetrics
-from tests.unit.test_manifest_admission import ManifestRig
 
 RUN = "abcdef01" * 2
 pytestmark = pytest.mark.arch("§7.1 §7.2 §17 P-15")
@@ -69,9 +69,9 @@ def test_load_resumes_halfway_with_exact_counters_and_row_links() -> None:
         manifest(LoadRun(RUN, ("001", "002", "003", "004"), 1042, "10/12/2026"), size)
     )
     batch = loads(
-        _post(rig.service(), body=dumps({**loads(rig.body), "batchExternalId": RUN})).body
+        post_batch(rig.service(), body=dumps({**loads(rig.body), "batchExternalId": RUN})).body
     )["id"]
-    (stored,) = _imports(rig, batch)
+    (stored,) = import_intents(rig, batch)
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent
     publisher = _publisher(rig)
@@ -187,8 +187,8 @@ def test_import_halt_requires_a_selected_dev_certification_run(
 
 def test_import_halt_ignores_another_batch_with_matching_rows() -> None:
     rig = ManifestRig(manifest(LoadRun(RUN, ("001", "002"), 1042, "10/12/2026"), 2))
-    batch = loads(_post(rig.service(), body=rig.body).body)["id"]
-    (stored,) = _imports(rig, batch)
+    batch = loads(post_batch(rig.service(), body=rig.body).body)["id"]
+    (stored,) = import_intents(rig, batch)
     intent = OutboxIntent.read(stored, SCOPE.environment)
     assert intent
     publisher = _publisher(rig)

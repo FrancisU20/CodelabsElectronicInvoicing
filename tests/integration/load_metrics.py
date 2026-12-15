@@ -3,8 +3,8 @@ from math import isfinite
 from statistics import quantiles
 
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
-from invoicing.application.batches.batch_counters import SHARDS
-from invoicing.application.batches.batch_lifecycle import CHECK_INTERVAL
+from invoicing.application.batch_counters import SHARDS
+from invoicing.application.batch_schedule import CHECK_INTERVAL
 from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS, RECEIVE_OPERATION
 
 

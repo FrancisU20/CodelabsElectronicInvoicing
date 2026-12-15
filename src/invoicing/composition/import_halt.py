@@ -7,10 +7,10 @@ from aws_lambda_powertools import Logger
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
-from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, CHECKPOINT_MARGIN_MS
 from invoicing.application.batches.batch_source import BatchSource, RowEffects
-from invoicing.application.batches.import_row import ImportRow
+from invoicing.application.import_row import ImportRow
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.composition.measured_manifest import MeasuredManifest
 from invoicing.ports.objects.object_store import ObjectStore
