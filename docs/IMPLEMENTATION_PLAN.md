@@ -175,11 +175,51 @@ El §16 asigna el cierre de P-14 a la etapa 4. T2.3, T2.5 y T2.6 ya prueban los 
 
 [Dictamen y respuestas 1 a 6 del plan de la etapa 4](reviews/stage-4-plan.md#respuestas-a-las-preguntas-del-plan)
 
-### Etapa 5 · Resumen
+### Etapa 5 · Recuperación y producción
 
-| Etapa | Tareas previstas |
-|---|---|
-| **5 · Producción** | `restore-orchestrator` (§7.4 y §10.4), P-02 (d)(e), P-03 secuencia 1, P-05, P-12 completo, ensayo de restauración en `dev`; runbooks; despliegue en `prod` |
+Cada tarea corresponde a un PR de hasta unas 700 líneas netas. Si lo supera, separar antes de implementar por escenario y conservar el criterio completo en la última parte. Los números de invariantes corresponden a AGENTS.md §5. Toda prueba local de recuperación usa dobles, reloj controlado y cortes inyectados. La columna operativa define evidencia por producir, no resultados obtenidos.
+
+**Orden de trabajo.** Solo T5.1 puede adelantarse a la revisión de este plan. No implementar restauración, P1 ni D4 sin dictamen. El código de etapa 5 no se despliega antes de la revisión del bloque. Antes de ensayar PITR, revisar la corrección de rutas de Stage 2 y ejecutar el piloto, recuperación de SQS, preflight H10, IAM, P-02(b) y P-14 de [4c](reviews/block-4c.md#ratificación-del-arquitecto-sobre-la-contraverificación) con el segundo emisor sintético. Registrar las cuatro variantes y separar atribución de permisos de identidad del escritor.
+
+#### 5a · Preparación y recuperación fiscal
+
+| Tarea | Entregable | Prueba local | Prueba operativa | Sección e invariantes |
+|---|---|---|---|---|
+| T5.1 · Admisión | [D2 y D5](reviews/block-4b.md) y [D6](reviews/block-4c.md). Dividir admission_state y admission_service por responsabilidad, romper el ciclo admission ↔ batches y compartir el montaje de pruebas en tests/fakes. Mantener contratos, condiciones, serialización y aserciones. | Comprobar dirección de imports, compatibilidad, fallos entre pasos, replay, orden y costos con inyección explícita. | Sin despliegue propio. Tras revisión, contrastar admisión y replay individual y por lote en dev. | §3, §4.1, §6.2, §7.1–2 · 1–3, 6, 7, 13 |
+| T5.2 · Congelación | restore-orchestrator con identificador de ensayo, pasos reanudables, evidencia y compuertas manuales. PAUSED_RESTORE fuera de la tabla, agotar caché de 10 s, generación g en S3_ONLY, congelar ERP y series, detener publicadores y renovar workers. | Repetir cada paso y simular fallo de pausa. Ningún efecto saliente. | Operaciones acredita corte, drenaje, generaciones y control SSM antes de continuar. | §7.4.1, §10.4 · 5–8, 12, 13 |
+| T5.3 · Tabla de destino | Restaurar en tabla nueva y validar índices, TTL, Streams, IAM, PITR y nueva generación de feed. Mantener destino aislado. | Fallo de cada comprobación bloquea el cambio de tabla. Sin TTL en HEADER ni claves de negocio. | Comparar inventarios y probar resincronización del cursor anterior. | §6.1, §7.1, §7.4.2 · 7, 9–11 |
+| T5.4 · Descubrimiento | Enumerar decisiones por emisor y ambiente desde PITR menos 5 min. Verificar anchor y propietario. Procesar por at con desempate estable y cursor durable. | Dos páginas con orden de claves distinto de at, reinicio y repetición. Omitir ACTIVE y anchors sin decisión. | Conciliar enumerados, omitidos, procesados y bloqueados sin imprimir payloads. | §4.1, §6.2, §7.4.3 · 1, 2, 7, 10 |
+| T5.5 · P-02(d) | Reponer ADMISSION, reserva y HEADER ausentes. Activar COMMITTED + PENDING aunque ya exista. Importar con versión fijada e IDs determinísticos. | PITR entre reserva y decisión, individual, en línea y manifiesto. Una activación sin POST ni GET, mismo ID y contadores. | Medir una sola intención efectiva y disponibilidad del manifiesto tras restaurar los tres casos. | §4.1, §7.4, §7.5, §17 · 1, 2, 13 |
+| T5.6 · P-02(e) | Conciliar A restaurado frente a B confirmado. Liberar solo RESERVED de A con su propietario tras ABANDONED o SUPERSEDED. Bloquear doble commit o evidencia incompleta. | En los tres formatos restaurar antes del abandono y activar B con ID original sin atascar la serie, incluso al repetir. | Cotejar propietarios, ausencia de efectos de A y un único avance de B. | §6.2, §7.4, §17 · 1, 2, 6, 13 |
+| T5.7 · P-05 | Reconstruir identidad, turnos, permisos, nextToDispatch y lastDispatchedDate desde claim, firma, intentos y conciliación ERP. | PITR antes de 1042, dos revisiones y siguiente turno en competencia. Mismo claim, sin efecto antiguo ni retroceso. | Simulador y diario ERP. Reabrir solo series conciliadas, bloquear si falta evidencia del último envío. | §5.1, §7.2–4, §17 · 3–7, 13 |
+| T5.8 · P-09 | Reconstruir referencias de corrección, reentrega, anulación y ambos tipos de lote. | Día 30 y repetición tras PITR, misma y distinta Idempotency-Key. Mismo ID, 202 e Idempotent-Replay. Cambio de contenido da 409 BUSINESS_KEY_CONFLICT. | Comparar referencias, secuenciales e intenciones antes y después sin duplicar efectos. | §6.2, §7.4, §17 · 1–3, 13 |
+
+#### 5b · Correo y retención
+
+| Tarea | Entregable | Prueba local | Prueba operativa | Sección e invariantes |
+|---|---|---|---|---|
+| T5.9 · P-03 secuencia 1 | Recuperar solicitudes no terminales desde deliveries/ incluso si la factura es AUTHORIZED. Reponer intención, preservar deliveryRequestId y conciliar por tag. | Proveedor acepta, respuesta perdida, PITR antes del evento. UNCERTAIN hasta conciliar, a lo sumo un POSSIBLE_DUPLICATE. Incluir expiración y DLQ. | Con proveedor simulado acreditar una transición local por intención y conteo de reenvíos. | §7.1, §7.4, §10.5, §17 · 8, 10, 12, 13 |
+| T5.10 · P-12(a,b) | Conmutar a g+1 S3_THEN_TABLE antes del catch-up. Drenar g durante timeout + 60 s. C1 enumera g y generaciones pendientes sin descartar ULID menores. | Queja tras el último conteo y PUT tardío de g con ULID inferior. Ningún envío al afectado. | Operaciones compara enumerados y aplicados por eventId en tabla nueva y conserva evidencia del drenaje. | §7.4, §10.4, §17 · 7, 8, 10, 13 |
+| T5.11 · P-12(c,d) | C2 sobre g+1 hasta una pasada sin pendientes. Fusionar listas desde PITR menos una hora, conciliar UNCERTAIN y SENT. Reapertura por proveedor. | Cortar entre S3 y tabla, y fallar escritura después de C2 con worker listo. PENDING_BARRIER bloquea ambos canales hasta conciliar. | Acreditar C1 y C2 comunes. Habilitar cada proveedor solo con lista propia y conciliación completa. Simular un canal pendiente. | §10.4–5, §12, §17 · 8, 10, 12, 13 |
+| T5.12 · P1 | Tras cierre + 90 días, si expiró el payload, devolver 409 SOURCE_PAYLOAD_EXPIRED antes de admitir nueva corrección o reentrega. Conservar replay ya resuelto y distinguir indisponibilidad temporal. | Límites antes y después, individual y lotes, nota de crédito y reentrega. Sin trabajo irrecuperable ni datos personales añadidos a HEADER. | Comparar respuestas, ausencia de intenciones nuevas y DLQ en entorno de ensayo. | §4.1, §7.5, §9, §10.5 · 1, 10, 13 |
+| T5.13 · D4 | Conservar anchor y decisión de admissions/ al menos 90 días desde estado final, también en cierres tardíos, nunca menos que PITR de 35 días. Mantener manifiesto hasta el mayor plazo aplicable. | Lote abierto más de 90 días, cierre tardío y reanudación. Sin expiración anticipada ni pérdida de versión. | Comprobar versión, retención efectiva, coste y conciliación de huérfanos en dev. | §7.4–5, §13 · 1, 2, 10, 11 |
+
+#### Opciones que requieren dictamen antes de implementar
+
+| Decisión | Propuesta | Alternativa y comparación |
+|---|---|---|
+| Descubrimiento | LIST paginado de admissions/ por ambiente y emisor, GET de decisiones y anchors necesarios, concurrencia limitada entre emisores. Generar tramos ordenados por at y fusionarlos antes de activar. Cursor por ejecución, emisor, fase y última decisión aplicada idempotentemente. Reenumerar con solape tras interrupción. | El barrido cuesta páginas LIST y GET proporcionales al volumen retenido. Un índice incremental abarata la lectura pero añade escrituras y riesgo de omisiones tras PITR. No usar el orden lexicográfico como tiempo ni el índice como única evidencia. |
+| D4 | Evaluar retención por versión con renovación de abiertos y ampliación al cierre, más un proceso acotado que solo expire versiones elegibles tras validar estado final y plazo. Conservar lectura por clave durante toda la ventana, incluidos históricos sin fecha comprobable. | HEAD, cambios de retención y almacenamiento adicionales. Un barrido por fecha final sin protección cuesta menos escrituras y deja riesgo de borrado prematuro. Lifecycle por edad de creación puede ocultar claves activas con marcadores de borrado. No usarlo por sí solo. |
+| Orden | Tras congelar, restaurar DynamoDB en paralelo con el inventario de solo lectura de S3. Validar la nueva tabla antes de reproducir las decisiones, después series, entregas, supresiones y reapertura. S3 conserva la evidencia posterior al corte. | Serializar tabla e inventario reduce concurrencia y simplifica seguimiento a costa de mayor RTO. La opción paralela exige reconciliar cambios tardíos y acotar lecturas. No rebobinar S3 al instante de la tabla. |
+
+#### 5c · Ensayo y aceptación final
+
+| Tarea | Entregable | Prueba local | Prueba operativa | Sección e invariantes |
+|---|---|---|---|---|
+| T5.14 · Runbooks | Guías de congelación, corte, restauración, bloqueo, reversión y reapertura con responsables y evidencia sanitizada. | Recorrido en seco con fallo en cada compuerta y retorno seguro sin perder escrituras. | Operaciones registra operador, punto de retorno, tiempos y series bloqueadas. | §7.4, §9, §10.4, §12 · 5–10, 13 |
+| T5.15 · Ensayo en dev | Ejecución íntegra en tabla aislada con simuladores, conciliación y reversión controlada. | Repetir dos veces desde el mismo corte y contrastar resultados. | Tras revisión, ejecutar T5.2–13, medir RPO/RTO y costo, reconciliar conteos y limpiar solo recursos de ensayo autorizados. | §7.4, §12–13, §17 · 1–13 |
+| T5.16 · Aceptación final | Matriz única de pendientes de etapas 2–5 y P-01 a P-15. Evidencia por escenario, SHA, ambiente, responsable y dictamen. | Suite completa, trazabilidad y mutaciones por riesgo. | Operaciones repite controles tempranos y PITR. P-15 en ventana exclusiva tras segunda revisión de 4c y autorización, con reversión de contexto. Francisco valida seis familias, firma y corrección en certificación, RIDE frente al formato SRI, plantillas por cliente, eventos de correo y alarmas. Separar autorización fiscal de entrega. | §8–10, §13, §16–17 · 1–13 |
+| T5.17 · Producción | Promoción, despliegue y reversión documentados. **Requiere el sí de Francisco**. Mantener restricciones particulares de §10.3. | Verificar procedencia del ensamblado, permisos mínimos y negativa de los controles. | Solo tras aceptación y autorización independiente, comprobar alarmas, humo y punto de retorno. Esta planificación no autoriza operar. | §10.3, §11–12, §16 · 1–13 |
 
 ### Pendientes identificados en T0.3
 
