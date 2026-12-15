@@ -576,3 +576,231 @@ Informe final en español:
   (1) la segunda revisión del bloque 4d;
   (2) la revisión del tramo de etapa 5 ya fusionado (stage-5-delta-1e21bdd.md), requisito del despliegue de recuperación.
 ```
+
+## Segunda revisión del bloque 4d
+
+**Dictamen del bloque:** Cambios menores. Solo queda N2, un menor sin cambio de producto en #162. Todos los hallazgos bloqueantes y mayores (H1, H3–H7) quedan resueltos. H2 se resuelve en el [dictamen del tramo de etapa 5](stage-5-delta-1e21bdd.md).
+**Base:** `dev@8d44377` (#149, #170 y #177 ya fusionados).
+
+| PR | Tarea | Cabeza revisada | Correcciones | Dictamen |
+|---|---|---|---|---|
+| #151 | T4.19 | `615a79b` | H8 | **Aprobado** |
+| #166 | T4.25 | `081c2e6` | Sin cambios | **Aprobado** |
+| #161 | T4.20 | `ce81b0d` | H1b, H3, H9, H10 | **Aprobado** |
+| #162 | T4.21 | `94c24a8` | H1a, H1c, H4, H11 | **Cambios menores** (N2) |
+| #163 | T4.22 | `baed270` | H12 | **Aprobado** |
+| #165 | T4.24 | `98c93c2` | H5, H13 | **Aprobado**, con O2 y O3 |
+| #164 | T4.23 | `98e7cb1` | Sin cambios | **Aprobado** |
+| #169 | T4.26 | `54831af` | H6 | **Aprobado** |
+| #167 | T4.27 | `bc8f553` | H7 | **Aprobado** |
+| #168 | T4.28 | `47503e3` | H14 | **Aprobado** |
+
+Cada cabeza desciende de la cabeza revisada antes. No hubo rebase ni force push. Las correcciones solo tocan los archivos de su hallazgo y no introducen mecanismos paralelos. El único módulo nuevo, `reconcile_failure.py`, lo comparten el reconciliador y la ventana.
+
+### Verificación ejecutada
+
+- **Combinación local** sobre `8d44377`, en el orden #151, #166, #161, #162, #163, #165, #164, #169, #167, #168:
+  - sin conflictos;
+  - árbol `8ffb763`, idéntico al árbol `c4175f8` del informe de Codex más el informe de #177, que solo es documental.
+
+  | Comprobación | Resultado |
+  |---|---|
+  | `ruff check` | Sin hallazgos |
+  | `ruff format --check` | 839 archivos |
+  | `mypy --strict src infra simulators tests` | 682 archivos sin errores |
+  | `pytest -m "not integration"` | 1.254 aprobadas, 37 excluidas |
+  | `cdk synth --no-lookups` con `infra/targets.example.json`, sin credenciales | 10 plantillas |
+
+- **Síntesis frente a `45ea783`.** En cada Stage 2 (dev, certification, production):
+  - se añaden las alarmas `BulkPressure` y `ReconcileRecordFailure`;
+  - cambia la política del reconciliador (`RECONCILE#<env>`);
+  - cambia el código de 17 funciones.
+
+  Foundation, Evidence, OIDC y simuladores no cambian.
+- **Combinación ampliada con #178 y #179:** 1.260 aprobadas y 37 excluidas. Ruff, formato (844 archivos) y mypy (684 archivos) correctos. Coincide con el informe de Codex.
+- **Mutaciones.** Las reproduje de forma independiente con este procedimiento:
+  - una copia `git archive` limpia por caso;
+  - `PYTHONPATH` dirigido a la copia, con el origen de `invoicing` comprobado;
+  - `PYTHONDONTWRITEBYTECODE`, `-p no:cacheprovider` y `-x`;
+  - control positivo del mismo conjunto de pruebas antes de mutar.
+
+| Casos | Resultado | Prueba que detecta |
+|---|---|---|
+| M01–M04 | Detectadas | `test_bulk_wait_cannot_commit_after_a_concurrent_change[cursor\|owner\|predecessor]`. M03 la detecta `test_predecessor_index_reassignment_rejects_the_wait`. |
+| M05–M07 | Detectadas | `test_guarded_hold_excludes_declared_cases[grant\|gap_owner\|revision]` |
+| M08 | Detectada | `test_contiguous_bulk_waits_leave_only_the_first_successor_polling[True]` |
+| M09–M11 | Detectadas | `test_conflict_wake_rejects_a_successor_that_changed_after_reading[accepted\|absent]`, `test_conflict_wake_clears_the_delegation_marker`. M09 se endureció respecto de la del informe: conserva la comprobación pero sin condición de estado. |
+| M12–M15 | Detectadas | Las mismas pruebas que en la primera revisión. M15 la detecta `test_expired_legacy_hold_recovers_once_without_an_extra_feed_event`. |
+| M16–M19 | Detectadas | `test_bulk_recovery_backs_off_only_after_unconsumed_publications` |
+| M20 | Detectada | `test_interactive_recovery_keeps_the_base_publication_window` |
+| M21–M23, M25 | Detectadas | `test_late_owner_cannot_overwrite_a_newer_reconciliation_checkpoint`, `test_reconciliation_resumes_after_a_budget_without_chasing_new_due_records` |
+| M24 | Detectada | `test_reconciliation_page_serves_interactive_records_before_bulk_ones` |
+| M26, M27 | Detectadas | `test_slow_bulk_issuer_keeps_checkout_capacity_across_windows`, `test_single_issuer_slot_keeps_bulk_progress` |
+| M28, M29 | Detectadas | `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, `test_load_refuses_a_previous_batch_without_closure` |
+| H1a | Detectada | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due` (la captura se reduce a `ArithmeticError`) |
+| H1b | Detectada | `test_intent_with_out_of_range_recovery_hints_uses_the_base_timer[7-3]` |
+| H5 | Detectada | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
+| H9 | Detectada | `test_long_bulk_deferral_is_not_a_missed_delivery` |
+| H11 | Detectada | `test_invalid_checkpoint_restarts_the_pass_without_operator_repair[position]` |
+| X4: amplificación 1,25 → 1,3 | Detectada | `test_bulk_ladder_pressure_limits[amplification]` |
+| X5: escalera sin DLQ | Detectada | `test_bulk_ladder_pressure_limits[dlq]` |
+| X6: costo sin restar la base ociosa | Detectada | `test_comparable_terminal_cost_subtracts_the_idle_baseline` |
+| X7: aceptar `INSUFFICIENT_DATA` | Detectada | `test_load_requires_quiet_alarms[INSUFFICIENT_DATA]` |
+| X1: `_restart` sin rechazo de versión colección | **Sobrevive** | Ninguna (N2) |
+| X3: umbral de avance `< 1` → `< 0` | **Sobrevive** | Ninguna (O2) |
+
+En total, 39 de 41 mutaciones detectadas: las 29 originales, las 5 de control de Codex y 5 de los 7 controles propios. Las 12 supervivientes de la primera revisión quedan detectadas.
+
+### Estado de los hallazgos originales
+
+| # | Estado | Evidencia |
+|---|---|---|
+| H1 | Resuelto | (a) `due_reconciler.py`: cada clave se procesa aislada y una `InjectedFault` se propaga, así que las pruebas de fallos siguen siendo válidas. Se registran solo `keyHash` y `error_type`; la prueba comprueba que el mensaje de la excepción no aparece. (b) `outbox_intent.py`: el contador se acota a [0, 3] y un `resumeAt` no entero se lee como `None`. Los valores fuera de rango que quedan almacenados son inocuos: el contador se reescribe en la siguiente publicación con avance y el diferimiento siguiente reemplaza `resumeAt`. (c) Alarma de 1 evento en 5 minutos con acción. |
+| H2 | Resuelto en otro dictamen | [stage-5-delta-1e21bdd.md](stage-5-delta-1e21bdd.md) |
+| H3 | Resuelto | M20 detectada |
+| H4 | Resuelto | M24 detectada. Usa `lane_for` y `DOCUMENT_PREFIX`. |
+| H5, H13 | Resuelto | Envíos y eliminaciones con suma de 5 minutos. 20.000 y 360 se derivan de `MANIFEST_MAX_ROWS` y `PUBLICATION_SECONDS`. Ver O2 y O3. |
+| H6 | Resuelto | Seis umbrales con casos justo por encima y por debajo, y exención por debajo de 1.000 filas |
+| H7 | Resuelto | Componentes explícitos, `IdleCost` en la misma ventana, `other` solo con desglose |
+| H8 | Resuelto | M03, M05–M07 y M09–M11 detectadas |
+| H9 | Resuelto | Ver el punto 5 de las respuestas |
+| H10 | Resuelto | El reporte de T4.20 precisa el alcance y enlaza A4 |
+| H11 | Resuelto, con N2 | Reinicio condicionado a la versión leída o a su ausencia. Una versión de tipo colección falla cerrada. |
+| H12 | Resuelto | M27 detectada |
+| H14 | Resuelto | `require_alarms_ok` pagina alarmas métricas y compuestas con prefijo `invoicing-dev-`. El prefijo cubre Foundation, Stage 2 y simuladores de dev, porque las alarmas toman el nombre de su stack. Un conjunto vacío, ALARM o INSUFFICIENT_DATA bloquea. |
+
+### Hallazgos y observaciones nuevos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| N2 | Menor | `src/invoicing/application/reconciliation_window.py:80-81` (#162) | El rechazo de una versión `dict` o `list` es una rama declarada en el reporte, pero no está probada: X1 sobrevive. Tampoco está documentado cómo repararla. | Sin cambio de producto. Ampliar la prueba parametrizada. En `docs/architecture/decisions/reconciliation_window.md`, añadir la reparación: con el modo detenido y la alarma activa, el operador elimina solo el ítem `RECONCILE#<env>` / `<MODE>#<nn>`; la siguiente pasada empieza desde el inicio sin pérdida. | `test_invalid_checkpoint_restarts_the_pass_without_operator_repair` con casos `list` y `dict`: `run` lanza `ValueError`, se registra `ReconcileRecordFailure` y el ítem queda intacto. X1 debe quedar detectada. |
+| N1 | Seguimiento, preexistente | `src/invoicing/composition/reconcile.py:114-115` | El modo WATCH (`_watch_admissions`) recorre la página sin aislar registros. Un registro de admisión o una decisión ilegible detiene ese modo en el shard: se dejan de reactivar admisiones confirmadas sin activar. No lo introduce 4d (antes de T4.21 ocurría igual en cada pasada) y no afecta al lote del incidente. | Generalizar el aislamiento de `DueReconciler._reconcile_isolated` a una función de `reconcile_failure.py` y usarla también en `_watch_admissions`. No crear un segundo mecanismo. | `test_watch_page_isolates_a_failing_admission`: tres claves, la del medio lanza; las otras dos se observan y se registra una `ReconcileRecordFailure`. |
+
+**O2 · Período de `BulkPressure` (#165).**
+- CDK impone un período único a los operandos de una expresión, así que la alarma pasó de 1 a 5 minutos en todos ellos.
+- La cláusula de falta de avance exige ahora 15 minutos sin ninguna transición del lote, en lugar de 3.
+- Lo acepto para dev y P-15, por tres motivos:
+  - la cláusula de amplificación cubre el caso del incidente;
+  - el operador muestrea cada 5 minutos;
+  - las condiciones de detención miden directamente la relación entre envíos y eliminaciones.
+- Antes de producción multicliente, la cláusula de avance se expresará relativa a la tasa configurada, con datos de la escalera. Se registra en A2 (#172).
+
+**O3 · Posible falso positivo de la cláusula de amplificación.**
+- En una importación de 10.000 filas, el importador envía hasta unos 3.300 mensajes cada 5 minutos.
+- Con T4.19 las filas que no tienen turno se delegan y se eliminan enseguida, así que las eliminaciones deben seguir a los envíos.
+- El escalón de 1.000 debe confirmarlo con `BulkPressure` en OK.
+- Si la alarma salta en un escalón que cumple todos los umbrales de H6, es un dato de calibración y no un fallo de diseño. Se detiene el escalón, se recalibra con revisión y se repite.
+
+### Respuestas a los diez puntos pedidos
+
+1. **Aislamiento por registro.** Una clave venenosa ya no detiene el modo WORK de su shard.
+   - El checkpoint avanza tras visitar el resto de la página.
+   - La clave sigue vencida y se revisita en la siguiente pasada (prueba de H1a).
+   - No hay pérdida, porque la clave no sale del índice. Tampoco hay inanición: un registro fallido consume una de 100 posiciones por pasada.
+   - Los fallos de consulta o de persistencia del checkpoint siguen deteniendo el avance, que es lo correcto.
+   - Queda N1 en el modo WATCH, preexistente.
+2. **Checkpoints inválidos y carreras.**
+   - El reinicio usa una escritura condicional sobre la versión leída, o sobre su ausencia. Dos reinicios simultáneos: gana uno y el otro devuelve 0.
+   - Un dueño tardío no puede confirmar porque su versión ya no coincide (M21 detectada).
+   - El reinicio puede repetir efectos ya aplicados, y esos efectos son idempotentes.
+   - La versión nueva parte de `previous + 1`, o del instante en ms si la anterior no era un entero positivo, así que es monótona.
+3. **Versión de tipo colección.** No requiere corrección de producto antes de fusionar.
+   - El único escritor de `RECONCILE#` es `ReconciliationWindow` y siempre escribe enteros. Una colección solo aparece por una escritura externa o un defecto.
+   - Ante una integridad violada de forma inexplicable, lo correcto en un sistema financiero es detenerse con alarma, no sobrescribir. Así lo hace el código: incrementa `ReconcileRecordFailure` antes de lanzar, la invocación falla y llega a la DLQ del reconciliador.
+   - Además, el puerto no admite comparar colecciones en una condición, así que no hay una escritura condicional segura.
+   - Requiere la prueba y la guía de N2 en el mismo PR.
+4. **Turno fiscal y sucesores.** Sin cambios de producto en T4.19. Las defensas declaradas quedan probadas (H8). Toda salida de ACCEPTED u ORDER_HOLD de un predecesor despierta al sucesor en la misma transacción (M13, M14).
+5. **Amplificación y diferimientos legítimos.**
+   - `missedDeliveries` solo crece si `resumeAt != dueAt`. La igualdad identifica una reanudación programada que no se publicó, y ese caso no se cuenta como pérdida.
+   - Tras republicar, `dueAt` pasa a `ahora + 360 × 2^n` y deja de coincidir con `resumeAt`, así que una pérdida posterior sí se cuenta.
+   - Si el proceso se interrumpe entre el diferimiento y la publicación, el caso se trata, correctamente, como no publicado.
+   - El retroceso solo aplica al masivo (M20).
+6. **Interactivo frente a masivo.**
+   - Dentro de una página, la caja va primero (M24).
+   - El publicador mantiene 360 s fijos para la caja (M20).
+   - La reserva SOAP por emisor se conserva con un solo slot (M27).
+   - El bloqueo de cabeza de línea entre páginas sigue abierto y lo resuelve A3.
+7. **Alarmas y detención de la escalera.**
+   - Con `require_alarms_ok`, ninguna ventana empieza con alarmas activas.
+   - La escalera bloquea por DLQ, throttles, amplificación, reenvíos, eficiencia y feed.
+   - Se añaden las condiciones de evaluación de esta sección.
+8. **Modelo económico.**
+   - `per_thousand` divide entre los terminales el costo variable de la ventana, después de restarle la base ociosa medida en una ventana de igual duración.
+   - Exige `terminal == size`, rechaza tarifas fijas en la lista de precios y exige desglose para `other`.
+   - Los campos nuevos valen 0 por defecto. Por eso la evidencia de cada escalón debe declarar explícitamente cada componente medido y su fuente, sin ceros implícitos. Esto entra en el criterio 6 de cierre.
+   - La estimación de la primera revisión no cambia: unos USD 0,32 variables por mil terminados más unos USD 28 fijos al mes por ambiente. El barrido de etapa 5 añade menos de USD 0,002 por mil (ver el otro dictamen). Nada de esto está medido en AWS.
+9. **T4.19 y `restore_series.py`.** Compatibles.
+   - La restauración fija `nextToDispatch = corte + 1` y, en la misma transacción condicional sobre el contador, despierta la fila del corte + 1 si está en ORDER_HOLD (M14).
+   - Las filas delegadas posteriores esperan la liberación normal de su predecesor. `_repair` retira `delegatedTurn` de las filas ya despachadas, porque forma parte de `HOLD_FIELDS`.
+   - El despertar no comprueba el estado de la fila. En el peor caso deja un vigilante extra por serie, acotado e idempotente.
+   - Como la serie sigue congelada hasta la compuerta 3, ese vigilante solo se publica tras el cambio a la tabla nueva.
+   - No requiere cambios.
+10. **A1–A6.** #171–#176 están abiertos. Cada uno tiene la puerta y el disparador de este dictamen, igual que la sección 4e de `IMPLEMENTATION_PLAN.md`. A4 y A5 detienen la escalera si se activa su disparador.
+
+### Orden exacto de fusión
+
+1. #151 (`615a79b`)
+2. #166 (`081c2e6`)
+3. #161 (`ce81b0d`)
+4. #162, después de añadir N2. Es un commit de prueba y documentación, sin cambio de producto; la fusión no requiere otra revisión mía si pasan la prueba nueva, la mutación X1 y Quality.
+5. #163 (`baed270`)
+6. #165 (`98c93c2`)
+7. #164 (`98e7cb1`)
+8. #169 (`54831af`)
+9. #167 (`bc8f553`)
+10. #168 (`47503e3`)
+
+Reglas para cada fusión:
+- Antes de cada PR, la rama incorpora `dev` con un commit de fusión, sin force push. Comprobé localmente que el orden no produce conflictos.
+- Después de cada fusión se ejecutan en `dev` ruff, formato, mypy, pytest y synth.
+- Las cabezas que se fusionan deben ser exactamente las de la tabla, salvo el commit de N2 en #162.
+
+### Condiciones adicionales para la recuperación y la escalera
+
+Se suman a las de la primera revisión y a las del [dictamen de etapa 5](stage-5-delta-1e21bdd.md).
+
+- **Fotografía previa, además de lo ya pedido:**
+  - la cabecera del lote del incidente contiene `admissionKey`;
+  - existen `anchor.json` y `decision.json` de esa admisión, comprobado con `HeadObject` y sin leer contenido.
+
+  Al cerrar el lote, `BatchLifecycle` amplía su retención. Si faltan, el cierre falla como `ReconcileRecordFailure` y no se alcanza `closedAt`.
+- **Escalón de 100:** si registra más de 3 mensajes enviados por documento autorizado, la línea base no es válida y se analiza antes de continuar. El diseño espera unos 2; el incidente tuvo 3,7.
+- **Tasa configurada:** `configured_rate` se toma de los límites desplegados (`CERTIFICATION_LIMITS`, 1 recepción masiva por segundo) y se registra con su fuente.
+- **Alarmas en la escalera:** O3 se evalúa en el escalón de 1.000. Si `BulkPressure` pasa más de 15 minutos en ALARM, el escalón se detiene.
+
+### Respuesta a la entrega pedida
+
+- **Procede recuperar el incidente de dev:** sí, técnicamente.
+  - Antes, deben estar fusionados en el orden anterior y en `dev` los diez PRs de 4d y, opcionalmente, #178.
+  - Se cumplen las condiciones de los dos dictámenes.
+  - La ventana la autoriza Francisco.
+- **La escalera de carga no empieza todavía.** Primero hay que acreditar la recuperación y yo debo revisar su evidencia.
+
+### Prompt para Codex · segunda ronda
+
+```text
+Repositorio FrancisU20/CodelabsElectronicInvoicing. Lee AGENTS.md, docs/IMPLEMENTATION_PLAN.md, docs/reviews/block-4d.md (sección «Segunda revisión del bloque 4d») y docs/reviews/stage-5-delta-1e21bdd.md completos. No escribas que Claude aprobó nada salvo que exista el archivo del dictamen y lo enlaces. Código en inglés, sin comentarios, sin bucles, sin else tras return, un tipo por archivo, datos sintéticos. Mantén #115, #83, #148 y #124 abiertos.
+
+PASO 0 · Registrar los dictámenes
+- Rama docs/issue-148-second-review desde dev. Copia sin modificar docs/reviews/block-4d.md y docs/reviews/stage-5-delta-1e21bdd.md desde el checkout principal y comprueba con cmp que son idénticos. PR «docs(reviews): record second 4d and stage 5 delta reviews», con «Refs #115 #148 #124». Fusiona con merge commit cuando Quality pase.
+
+PASO 1 · Cerrar 4d (fusión autorizada)
+1. En #162 añade N2: casos list y dict en test_invalid_checkpoint_restarts_the_pass_without_operator_repair (ValueError, ReconcileRecordFailure registrada, ítem intacto) y la reparación operativa en docs/architecture/decisions/reconciliation_window.md. Ningún cambio de producto. Comprueba que la mutación X1 (quitar el rechazo de versión colección en _restart) queda detectada, con copia limpia, PYTHONPATH a la copia, origen comprobado, sin bytecode ni caché y control positivo.
+2. Fusiona en este orden, con merge commit, sin force push, cada rama actualizada con dev mediante un merge: #151 (615a79b), #166 (081c2e6), #161 (ce81b0d), #162 (94c24a8 + N2), #163 (baed270), #165 (98c93c2), #164 (98e7cb1), #169 (54831af), #167 (bc8f553), #168 (47503e3). Ninguna otra cabeza. Tras cada fusión ejecuta en dev ruff, formato, mypy estricto, pytest sin integración y cdk synth sin credenciales con infra/targets.example.json. Si algo falla, detente e informa.
+3. Fusiona #178 (f2f3fac, aprobado). En #179 aplica R1 (deshabilitar la regla AdmissionSweep en la compuerta 1 y rehabilitarla en la compuerta 3 solo cuando la función ya apunte a la tabla y generación nuevas) y R2 (drenaje = timeout de la función de ingreso + 60 s), añade la respuesta a la pregunta del reporte y fusiona. Es documental y no requiere otra revisión.
+
+PASO 2 · Correcciones de etapa 5 (no fusionar)
+- Rama fix/issue-124-retention-guards desde dev tras el PASO 1. Implementa E1–E5 exactamente como están en stage-5-delta-1e21bdd.md. En E1 generaliza el aislamiento de reconcile_failure.py, no lo dupliques. Demuestra con mutaciones independientes que S2, S3a, S3b, S5, S6, S8, S9, S12, S13 y C3 quedan detectadas, más el control de E1 (quitar la captura). PR con «Refs #124». No la fusiones: pide revisión.
+- Crea un issue para N1 (aislamiento por registro del modo WATCH), con la puerta «antes de producción multicliente», enlazado a #153. Si te da tiempo, impleméntalo en una rama aparte reutilizando la misma función, con test_watch_page_isolates_a_failing_admission, y no lo fusiones.
+
+PASO 3 · Recuperación del incidente de dev
+- Ejecuta este paso solo cuando Francisco escriba en este chat «autorizo la recuperación de dev» y haya renovado la sesión SSO. Si no lo hace, detente aquí y entrega el informe.
+- SHA desplegable: el merge final de dev del PASO 1, con worktree limpio. Sin el PR de E1–E5. Confirma la cuenta con aws sts get-caller-identity del perfil de dev.
+- Cumple todas las condiciones de block-4d.md («Condiciones exactas para recuperar el incidente de dev» y «Condiciones adicionales para la recuperación y la escalera») y de stage-5-delta-1e21bdd.md («Condiciones para el despliegue de recuperación»): fotografía previa ampliada, cdk diff con exactamente la lista autorizada (cualquier otra diferencia detiene), secuencia, condiciones de detención, tratamiento de las DLQ sin PurgeQueue, verificación del barrido en sus primeras 24 h y retención del anchor y la decisión del lote al cerrarse.
+- Registra la evidencia en docs/reports/stage-4-dev-evidence.md, sección «Drenaje del lote anterior», sin ARN, identificadores de cuenta, cuerpos de mensajes ni datos personales. PR con «Refs #115». Fusiónalo cuando Quality pase.
+- No empieces la escalera ni P-15.
+
+INFORME FINAL
+- Qué se fusionó y con qué SHA, resultados de los controles, mutaciones y la evidencia de la recuperación si se ejecutó.
+- Bloque «Para Claude» con el texto exacto para pedir: (1) la revisión del PR de E1–E5, y de N1 si existe; (2) la revisión de la evidencia de recuperación, requisito para autorizar la escalera.
+```
