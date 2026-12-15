@@ -104,7 +104,7 @@ class SignInvoice:
         admission_key = header.attributes.get("admissionKey")
         if not isinstance(access_key, str) or not isinstance(admission_key, str):
             raise SigningError(SigningErrorCode.ACCESS_KEY_MISSING)
-        _validate_access_key(access_key, document)
+        validate_access_key(access_key, document)
         previous = self._archive.read(progress, access_key)
         if previous is not None:
             return previous
@@ -124,7 +124,7 @@ class SignInvoice:
         return self._archive.archive(progress, access_key, self._signer.sign(request))
 
 
-def _validate_access_key(value: str, document: SeriesDocument) -> None:
+def validate_access_key(value: str, document: SeriesDocument) -> None:
     try:
         key = AccessKey.decode(value)
     except ValueError:
