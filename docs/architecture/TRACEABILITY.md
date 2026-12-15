@@ -258,6 +258,13 @@
 | §7.1, §7.2, §8 | Republicación del intento de lote con retraso sin pasar al carril interactivo | `test_delayed_bulk_row_is_republished_to_bulk_without_using_interactive` |
 | §4.1, §7.5 | Lectura del rango de bytes de la versión fijada | `test_pinned_manifest_span_reads_only_the_selected_utf8_row` |
 
+### T4.26
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8, §17 P-15 | Corrección T4.26 | `test_bulk_ladder_pressure_limits`, `test_bulk_ladder_accepts_exact_limits_and_small_sample_exemptions` |
+| §3, §8, §17 | Escalera de carga | `test_bulk_ladder_requires_a_clean_previous_step`, `test_bulk_wait_republishes_without_advancing_the_series` |
+
 ### T4.10 · Estado y filas
 
 | Sección | Comportamiento | Pruebas |
