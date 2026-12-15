@@ -6,16 +6,20 @@ from math import ceil
 from invoicing.application.admission.admission_records import BATCH_PREFIX, DOCUMENT_PREFIX
 from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
-from invoicing.application.document_effects import IMPORT_OPERATION
+from invoicing.application.document_effects import IMPORT_OPERATION, INVOICE_OPERATION
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import (
     INTENT_PREFIX,
+    MAX_BACKOFF_POWER,
+    MISSED_DELIVERIES,
     PUBLISHING,
+    RESUME_AT,
     OutboxIntent,
 )
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.batch_row import is_batch_row
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.states.transition import Transition
@@ -76,6 +80,8 @@ class OutboxPublisher:
                     return False
                 return self.publish_pending(key, environment)
             case IntentStatus.PUBLISHED:
+                if _bulk_dispatch(intent):
+                    intent = replace(intent, missed=min(intent.missed + 1, MAX_BACKOFF_POWER))
                 return self._publish(intent)
             case _:
                 return False
@@ -127,12 +133,28 @@ class OutboxPublisher:
         return OutboxEffectOutcome.RETRY
 
     def _defer_effect(self, intent: OutboxIntent, effect: OutboxEffect) -> OutboxEffectOutcome:
+        if (
+            intent.resume_at is not None
+            and intent.resume_at == effect.retry_at
+            and intent.resume_at > epoch_ms(self._clock.now())
+            and not effect.operations
+            and effect.after_commit is None
+        ):
+            return OutboxEffectOutcome.RETRY
         deferred = StateChanges(
-            assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
+            assign={
+                "version": intent.next_version,
+                DUE_TIME: effect.retry_at,
+                **(
+                    {MISSED_DELIVERIES: 0, RESUME_AT: effect.retry_at}
+                    if _bulk_dispatch(intent)
+                    else {}
+                ),
+            },
             remove=frozenset({PUBLISHING}),
         )
         retry = replace(
-            intent, version=intent.next_version, due_at=effect.retry_at, publishing=False
+            intent, version=intent.next_version, due_at=effect.retry_at, publishing=False, missed=0
         )
 
         def after_commit() -> None:
@@ -243,10 +265,17 @@ class OutboxPublisher:
         self, locked: OutboxIntent, published: IntentStatus, delay: int
     ) -> bool:
         deadline = epoch_ms(
-            self._clock.now() + timedelta(seconds=delay) + self._timing.published_timeout
+            self._clock.now()
+            + timedelta(seconds=delay)
+            + self._timing.published_timeout * (1 << locked.missed)
         )
         sent = StateChanges(
-            assign={"state": published, "version": locked.next_version, DUE_TIME: deadline},
+            assign={
+                "state": published,
+                "version": locked.next_version,
+                DUE_TIME: deadline,
+                **({MISSED_DELIVERIES: locked.missed} if locked.missed else {}),
+            },
             increment={"publishCount": 1},
             remove=frozenset({PUBLISHING}),
         )
@@ -261,3 +290,7 @@ class OutboxPublisher:
         except (PreconditionFailed, WriteConflict):
             return False
         return True
+
+
+def _bulk_dispatch(intent: OutboxIntent) -> bool:
+    return intent.operation == INVOICE_OPERATION and is_batch_row(intent.message.resource_id)
