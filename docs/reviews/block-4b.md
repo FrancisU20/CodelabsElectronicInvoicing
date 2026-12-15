@@ -208,3 +208,132 @@ Resultado: 9 detectadas, 3 equivalentes y 10 supervivientes que se convierten en
 - **#110 queda bloqueado** por H1. Sin esa corrección, la recuperación automática de lotes falla en AWS aunque todas las pruebas pasen.
 - **Antes del segundo dictamen**, en #110 también deben llegar las pruebas mayores H2, H9 y H10.
 - **Decisión pendiente:** P1 (reentregas después de cierre + 90 días), para la etapa 5.
+
+# Segunda revisión · H1–H10 (PR #110)
+
+**Dictamen:** Aprobado
+**Commit revisado:** `1c8c34f90f15218e8e26bcd73fa5d202b5bec3f3`, sobre `origin/dev` = `2aca360` (#100, #106, #107, #108 y #109 fusionados)
+
+Alcance según §6 de CLAUDE.md: solo H1–H10 y los efectos colaterales de sus correcciones.
+
+## Verificación ejecutada
+
+Árbol aislado en `1c8c34f` (worktree temporal, sin credenciales):
+
+| Comprobación | Resultado |
+|---|---|
+| `uv run ruff check .` | All checks passed |
+| `uv run ruff format --check .` | 709 files already formatted |
+| `uv run mypy` | Success: no issues found in 587 source files |
+| `uv run pytest -m "not integration"` | 1040 passed, 30 deselected |
+| `fab guard --target origin/dev` | Sin hallazgos. Solo el aviso conocido de ficha de decisión en HEAD separado |
+| `cdk synth --no-lookups` con `infra/targets.example.json` | Sintetiza. En `DevStage`, las políticas de `admission-activator` y `reconciler` tienen `dynamodb:PutItem` con `LeadingKeys` `BATCH#*` y `EnclosingOperation` `TransactWriteItems` |
+| GitHub | #110 abierto, `MERGEABLE`/`CLEAN`, Quality `SUCCESS` en `1c8c34f`. Solo #105 sigue abierto entre los issues de la etapa 4 |
+
+**Alcance del diff `origin/dev...1c8c34f`:** 32 archivos.
+- `57575c0`: T4.12.
+- `6b15691`: este dictamen, idéntico byte a byte al de la primera revisión.
+- `3151169`–`fedfc5c`: un commit por hallazgo, H1 a H10.
+- `1c8c34f`: trazabilidad.
+
+No entra nada de otra tarea.
+
+**Pruebas existentes:** ninguna se retiró ni se debilitó. Las únicas líneas eliminadas en `tests/` son de dos tipos:
+- **Adaptaciones mecánicas:**
+  - `source.rows` → `source.entries`, por H7;
+  - `_post` e `ImportRig` reciben `scope` por palabra clave;
+  - importaciones reagrupadas.
+- **Ampliaciones de parámetros:**
+  - `manifests/` en `test_retention`;
+  - `batch-importer` en `test_stage2`.
+
+## Mutaciones de la segunda revisión
+
+Cada mutación corre en una copia aislada con `PYTHONPATH` propio, sin `__pycache__` y con `pytest -x`. El control sin cambios pasa (1040). Se repitieron sobre el código nuevo las diez mutaciones que sobrevivieron en la primera revisión y m19, cuyo código cambió por H5. Se agregaron ocho sobre las correcciones (n01–n08).
+
+| Mutación | Hallazgo | Resultado | Prueba que la detecta |
+|---|---|---|---|
+| m03 abrir sin `COMMITTED` | H3 | Detectada | `test_import_rejects_uncommitted_or_mismatched_header[uncommitted]` |
+| m04 abrir con otra `revision` | H3 | Detectada | `test_import_rejects_uncommitted_or_mismatched_header[revision]` |
+| m05 abrir sin comprobar generación | H2 | Detectada | `test_production_import_rejects_a_stale_activation_generation` |
+| m07 `move_row` sin `documentId` | H8 | Detectada | `test_row_move_rejects_a_header_bound_to_another_row` |
+| m10 ciclo de vida en cualquier ambiente | H8 | Detectada | `test_batch_lifecycle_ignores_another_environment` |
+| m11 `countsAreFinal` sin `closedAt` | H4 | Detectada | `test_batch_does_not_close_on_an_inconsistent_counter_view` |
+| m14 diario sin enlace fila–documento | H8 | Detectada | `test_row_payload_rejects_a_header_with_another_position` |
+| m15 rango sin `ContentLength` | H8 | Detectada | `test_manifest_range_rejects_a_short_response` |
+| m17 `IN_PROGRESS` tratado como rechazo | H9 | Detectada | `test_batch_row_waits_for_a_pending_individual_reservation[abandoned]` |
+| m18 cierre de devuelto sin contador | H10 | Detectada | `test_closed_returned_row_counts_as_terminal_and_closes_the_batch` |
+| m19 `series_turn_worker` sin `lane_for` | H5 | Detectada | `test_returned_bulk_row_uses_its_correction_anchor_and_keeps_the_lane` |
+| n01 PUT del activador sin `BATCH` | H1 | Detectada | `test_batch_activation_roles_can_write_the_import_intent[admission-activator]` |
+| n02 PUT del reconciliador sin `BATCH` | H1 | Detectada | `test_batch_activation_roles_can_write_the_import_intent[reconciler]` |
+| n03 `counts_are_final` sin la suma | H4 | Detectada | `test_batch_does_not_close_on_an_inconsistent_counter_view` |
+| n04 `counts_are_final` sin terminales | H4 | Detectada | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
+| n05 ciclo de vida cierra siempre | H4 | Detectada | `test_batch_does_not_close_on_an_inconsistent_counter_view` |
+| n06 `lane_for` devuelve siempre el carril por defecto | H5 | Detectada | `test_held_batch_imports_into_bulk_after_promotion_without_changing_environment[inline]` |
+| n07 `authorization_poller` sin `lane_for` | H5 | Detectada | `test_held_batch_imports_into_bulk_after_promotion_without_changing_environment[inline]` |
+| n08 `outbox_publisher` sin `lane_for` | H5 | Detectada | `test_held_batch_imports_into_bulk_after_promotion_without_changing_environment[inline]` |
+
+Resultado: 19 de 19 detectadas, más el control. Los mutantes equivalentes de la primera revisión (m12, m13, m16) no cambian.
+
+## Estado de cada hallazgo
+
+| # | Severidad | Estado | Evidencia |
+|---|---|---|---|
+| H1 | Mayor | **Corregido** | `infra/state_access.py:61,66` añaden `BATCH` al PUT de `admission-activator` y `reconciler`. La síntesis lo confirma. La prueba parametrizada exige `BATCH#*` con `TransactWriteItems` para `api`, activador y reconciliador; n01 y n02 la rompen. La comprobación en AWS queda para T4.13. |
+| H2 | Mayor | **Corregido** | La prueba sube `activationGeneration` del perfil de producción después de publicar. La importación falla con `Inactive`, sin fila, sin checkpoint y con la intención `PUBLISHED`. m05 la rompe. |
+| H3 | Menor | **Corregido** | Prueba parametrizada: decisión `ABANDONED` y `revision` distinta. m03 y m04 la rompen. |
+| H4 | Menor | **Corregido** | `counts_are_final` (`batch_counters.py:116`) exige `imported == total == terminal_count == sum`. Lo usan `BatchLifecycle._update` y `BatchQueries`, que además exige `closedAt`. La prueba con vista inconsistente no cierra y mantiene `countsAreFinal` falso antes y después del ajuste. m11, n03, n04 y n05 la rompen. |
+| H5 | Menor | **Corregido** | `is_batch_row` (`domain/batch_row.py`) y `lane_for` (`domain/dispatch/dispatch_lane.py`) sustituyen las cuatro copias. n06, n07, n08 y m19 lo comprueban. Nota sin efecto: `outbox_publisher` compara `lane_for(...) == BULK` en vez de llamar a `is_batch_row`; el comportamiento es equivalente. |
+| H6 | Menor | **Corregido** | `manifest_destination` es público. `batch_content` y `batch_source` ya no importan un símbolo privado. |
+| H7 | Menor | **Corregido** | `BatchSource.rows` se eliminó junto con su importación sin uso. La única prueba que lo usaba pasó a `entries` sin perder aserciones. |
+| H8 | Menor | **Corregido** | Las cuatro pruebas pedidas existen con el nombre indicado. m07, m10, m14 y m15 las rompen. |
+| H9 | Mayor | **Corregido** | Con una reserva individual pendiente, la fila falla con `IN_PROGRESS` sin crear `ITEM#` ni avanzar. Después cubre dos ramas: abandono por reconciliador → `ACCEPTED` con la referencia de negocio del lote; confirmación → `DUPLICATE` con `existingDocumentId`. m17 la rompe. |
+| H10 | Mayor | **Corregido** | Una fila `RETURNED` cerrada con `CloseRejectedCase` pasa a `CLOSED`, mueve el contador (RETURNED 0, CLOSED 1), el ciclo de vida fija `closedAt` y `countsAreFinal` es verdadero. m18 la rompe. |
+
+**Regresiones:** ninguna. Las correcciones no tocan contratos públicos, GSIs ni recursos con costo fijo. La síntesis solo cambia por la política de H1.
+
+## Decisiones
+
+- **#110:** Aprobado. Francisco puede fusionarlo en `dev` y cerrar #105 con referencia al PR.
+- **Registro del dictamen:** esta sección debe llegar a `dev` antes de la fusión o junto con ella. El archivo final se copia sin cambios en la rama de #110, y la copia se verifica con `cmp`.
+- **Cierre de 4b:** queda cerrado cuando se cumplan las tres condiciones:
+  - #110 fusionado con Quality en verde;
+  - #105 cerrado;
+  - este dictamen registrado en `dev`.
+  
+  No hay hallazgos abiertos.
+- **4c:** autorizado para el trabajo local. El primer despliegue a `dev` (4a + 4b juntos) y cualquier ejecución contra `dev` requieren la autorización explícita de Francisco en esa tarea.
+- **Se mantienen sin cambios:** P1, D4 y las pruebas con restauración siguen en la etapa 5. D2 y D5 siguen como deuda registrada.
+
+## Lineamientos para 4c (T4.13–T4.17)
+
+Reglas comunes:
+- un PR por tarea, de hasta unas 700 líneas netas;
+- marcadores `arch` y `TRACEABILITY.md` al día;
+- `FaultInjector` y reloj controlado, sin `sleep`;
+- datos sintéticos únicamente;
+- sin GSIs nuevos ni costo fijo.
+
+Cada tarea separa dos tipos de pruebas:
+- **Local:** se ejecuta con `pytest -m "not integration"`; es la que cierra el PR.
+- **`dev`:** pruebas `integration` y scripts listos que no se ejecutan sin autorización. Su evidencia sanitizada se adjunta después, en el issue de la tarea.
+
+| Tarea | Local (cierra el PR) | `dev` (requiere autorización de despliegue y operación) |
+|---|---|---|
+| **T4.13** Frontera completa · P-02(a–c) | Ambos formatos, en línea y por manifiesto, con consumidores activos:<ul><li>(a) corte tras cada paso de §4.1; antes de la decisión, ninguna admisión pública, evento, importación, firma ni SOAP;</li><li>(b) respuesta perdida tras el paso 3, recuperada por GET, por el activador y por el reconciliador, con el mismo ID y activación única;</li><li>(c) A y B con distinto transporte y el mismo negocio: un solo ganador, una sola familia `ITEM#` y el manifiesto disponible.</li></ul> | Recuperación (b) real por `admission-activator` y `reconciler` en ambos formatos. Es la comprobación efectiva de H1 con IAM real. Evidencia: `ITEM#00001` y checkpoint creados por el rol, sin `AccessDenied` en logs. |
+| **T4.14** Replay de lotes · P-09 | Todo local, con reloj controlado al día 30 y después del vencimiento de `IDEM#`, conservando `BATCHREF#`:<ul><li>la misma y otra `Idempotency-Key` devuelven `202` con `Idempotent-Replay: true`, el mismo ID, `Location`, el estado actual y sin reimportar;</li><li>contenido distinto con transporte nuevo da `409 BUSINESS_KEY_CONFLICT`; con el mismo transporte, `409 IDEMPOTENCY_KEY_REUSED`.</li></ul> | No aplica: el TTL de DynamoDB no es determinista. Basta la regresión local. |
+| **T4.15** Orden entre carriles · P-14(a–e) | Filas importadas, tráfico interactivo y una serie de control, con la matriz del plan (1042 y 1043 en la misma serie):<ul><li>la serie de control progresa dentro de los cupos;</li><li>P-14(b) se cierra por consulta;</li><li>la corrección tardía se intercala con una fila ordinaria sin retroceder el cursor ni duplicar el turno;</li><li>`RELEASE_TURN` no se ensaya con lotes.</li></ul> | Rendimiento por serie y evidencia por intento contra los simuladores SOAP de `dev`. |
+| **T4.16** Presupuesto | Contar los PUT en origen y las operaciones de retención de un lote en línea y otro por manifiesto, con un almacén que registre las llamadas, por configuración de catálogo (respuesta 6 corregida: 13N + 2 y 14N + 2). Además:<ul><li>la recuperación del PDF y la solicitud repetida reutilizan el pin;</li><li>medir las escrituras DynamoDB de la revisión cada 5 min por lote abierto;</li><li>comparar la síntesis con la base: sin GSI nuevo ni costo fijo.</li></ul> | No requiere `dev`. |
+| **T4.17** Ensayo de carga · P-15 | Generador de 10.000 filas sintéticas en varias series y arnés de medición, validados localmente con N pequeño (por ejemplo 200) y reinicio a mitad. | Ejecución completa en `dev`:<ul><li>10.000 filas, caché fría, SOAP simulado y caja concurrente;</li><li>reinicio al llegar a 5.000 filas;</li><li>contadores exactos por estado, cero duplicados fiscales y trazabilidad por fila;</li><li>slots y tasa dentro de los límites de ambiente, emisor y carril;</li><li>STS ≤ 600/s y SSM ≤ 40/s en frío;</li><li>p95 de admisión de caja < 1 s;</li><li>costo por 1.000 frente a T4.16.</li></ul>Medir también: la relectura del manifiesto desde el byte 0 por invocación, la relectura del anchor por firma de fila, la contención del `HEAD` del feed por emisor, el número de particiones de contadores, el intervalo de revisión y los umbrales de alarmas. |
+
+**Etapa 5, sin cambios:** P-02(d)(e), P-03 secuencia 1, P-05 y P-09 con PITR, P1 y D4.
+
+## Para Francisco
+
+- **#110:** puedes fusionarlo cuando esta sección esté en la rama, copiada sin cambios. Después cierra #105.
+- **4b:** queda cerrado con esa fusión.
+- **Siguiente bloque:** la parte local de 4c puede empezar.
+- **Requieren tu autorización expresa:**
+  - el primer despliegue a `dev`, de 4a + 4b juntos;
+  - las ejecuciones en `dev` de T4.13, T4.15 y T4.17.
+- **Riesgo que vigilar en el primer despliegue:** H1 está probado en la síntesis, pero solo T4.13 en `dev` demuestra la recuperación automática con IAM real.
