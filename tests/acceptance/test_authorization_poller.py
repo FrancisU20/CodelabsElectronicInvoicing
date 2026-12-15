@@ -6,13 +6,9 @@ from unittest.mock import Mock
 import pytest
 from lxml import etree
 
-from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.authorization.authorization_poller import AuthorizationPoller
-from invoicing.application.authorization.authorization_settings import AuthorizationSettings
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
-from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS
-from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
@@ -30,37 +26,19 @@ from invoicing.ports.state.state_store import StateOperation
 from invoicing.ports.state.state_value import StateScalar
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import FEED_EVENTS, SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.authorized_document import authorizer as _authorizer
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import poller as _poller
+from tests.fakes.authorized_document import ready as _ready
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.authorized_document import soap as _soap
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
-
-
-def _entry(signed: bytes, status: str = "AUTORIZADO", number: str = "auth-test") -> etree._Element:
-    entry = etree.Element("autorizacion")
-    etree.SubElement(entry, "estado").text = status
-    etree.SubElement(entry, "ambiente").text = "PRUEBAS"
-    etree.SubElement(entry, "numeroAutorizacion").text = number
-    etree.SubElement(entry, "fechaAutorizacion").text = "2026-12-10T00:00:00Z"
-    if signed:
-        etree.SubElement(entry, "comprobante").text = etree.CDATA(signed.decode())
-    return entry
-
-
-def _soap(access_key: str, *entries: etree._Element) -> bytes:
-    envelope = etree.Element("{http://schemas.xmlsoap.org/soap/envelope/}Envelope")
-    body = etree.SubElement(envelope, "{http://schemas.xmlsoap.org/soap/envelope/}Body")
-    operation = etree.SubElement(
-        body, "{http://ec.gob.sri.ws.autorizacion}autorizacionComprobanteResponse"
-    )
-    receipt = etree.SubElement(operation, "RespuestaAutorizacionComprobante")
-    etree.SubElement(receipt, "claveAccesoConsultada").text = access_key
-    etree.SubElement(receipt, "numeroComprobantes").text = str(len(entries))
-    group = etree.SubElement(receipt, "autorizaciones")
-    group.extend(entries)
-    return etree.tostring(envelope)
 
 
 def _start(rig: SigningTestRig, *, received: bool = False) -> tuple[str, StateKey, Mock]:
@@ -97,42 +75,10 @@ def _authorize_queue(rig: SigningTestRig) -> MemoryQueue:
     return authorization_queue
 
 
-def _poller(rig: SigningTestRig, authorizer: Mock) -> AuthorizationPoller:
-    series = rig.series
-    limiter = SoapLimiter(series.state, series.clock, CERTIFICATION_LIMITS, series.observer)
-    return AuthorizationPoller(
-        series.state,
-        series.outbox,
-        series.objects,
-        authorizer,
-        classifier=AuthorizationClassifier(),
-        limiter=limiter,
-        release=series.release,
-        clock=series.clock,
-        observer=series.observer,
-        settings=AuthorizationSettings(jitter=lambda: 0.0),
-    )
-
-
-def _signed_xml(rig: SigningTestRig, document: str) -> bytes:
-    revision = rig.series.attributes(StateKey(f"DOC#{document}", "REV#1"))
-    key = revision["signedKey"]
-    version = revision["signedVersionId"]
-    assert isinstance(key, str) and isinstance(version, str)
-    saved = rig.series.objects.get(key, version_id=version)
-    assert saved is not None
-    return decompress(saved.content)
-
-
 def _authorized_key(rig: SigningTestRig, document: str) -> str:
     return (
         f"authorized/{SCOPE.environment}/{SCOPE.issuer_id}/{rig.access_key(document)}/rev-1.xml.gz"
     )
-
-
-def _ready(rig: SigningTestRig, intent: StateKey) -> None:
-    rig.series.clock.advance(timedelta(seconds=5))
-    assert rig.series.outbox.publish_pending(intent, SCOPE.environment)
 
 
 @pytest.mark.arch("§4")
@@ -525,12 +471,6 @@ ONE_HOUR_MS = 3_600_000
 
 def _advance_to(rig: SigningTestRig, instant: int) -> None:
     rig.series.clock.advance(timedelta(milliseconds=instant - epoch_ms(rig.series.clock.now())))
-
-
-def _authorizer(reply: bytes | None) -> Mock:
-    authorizer = Mock()
-    authorizer.authorize.return_value = reply
-    return authorizer
 
 
 @pytest.mark.arch("§4")

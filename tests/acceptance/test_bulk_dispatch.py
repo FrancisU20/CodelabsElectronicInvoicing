@@ -28,16 +28,14 @@ from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_credit_note import _delivery_source
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _correct,
-    _process_revision,
-    _revision_xml,
-)
+from tests.acceptance.test_invoice_correction import _correct, _process_revision
 from tests.acceptance.test_series_turn import CUT, SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import revision_xml as _revision_xml
 from tests.fakes.bulk_dispatch import advance_bulk, assert_bulk_window, held_batch, import_batch
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 

@@ -182,6 +182,21 @@ class DeliveryJournal:
             raise ValueError("Invalid blocked delivery evidence")
         return True
 
+    def attempt_provider(self, notice: DeliveryNotice) -> EmailProvider:
+        record = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")
+        if (
+            record is None
+            or record.get("intentId") != notice.intent_id
+            or record.get("deliveryAttemptId") != notice.attempt_id
+            or record.get("revision") != notice.progress.revision
+            or record.get("possibleDuplicate") is not notice.possible_duplicate
+        ):
+            raise ValueError("Attempt outside the delivery request")
+        provider = record.get("provider")
+        if not isinstance(provider, str):
+            raise ValueError("Invalid delivery provider")
+        return EmailProvider(provider)
+
     def started_at(self, notice: DeliveryNotice) -> datetime | None:
         row = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")
         if row is None:

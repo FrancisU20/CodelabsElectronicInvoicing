@@ -133,9 +133,14 @@ def _advance_feed_head(
 
 
 def enqueue_turn(
-    document: DocumentProgress, at: datetime, *, operation: str = INVOICE_OPERATION
+    document: DocumentProgress,
+    at: datetime,
+    *,
+    operation: str = INVOICE_OPERATION,
+    intent_id: str | None = None,
 ) -> StatePut:
-    intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
+    if intent_id is None:
+        intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
     header = batch_header_key if operation == IMPORT_OPERATION else document_header_key
     record = StateItem(
         StateKey(header(document.identifier).partition_key, f"INTENT#{intent_id}"),

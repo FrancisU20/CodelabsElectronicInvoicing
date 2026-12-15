@@ -1,8 +1,6 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
-from gzip import compress
-from hashlib import sha256
 from unittest.mock import DEFAULT, Mock
 
 import httpx
@@ -20,7 +18,6 @@ from invoicing.application.delivery.delivery_journal import DeliveryJournal, del
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_source import DeliverySource
-from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
@@ -36,8 +33,6 @@ from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
-from invoicing.application.outbox.outbox_publisher import OutboxPublisher
-from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.domain.invoice.delivery_recipient import delivery_recipient
@@ -69,15 +64,17 @@ from tests.acceptance.test_delivery_safety import (
     ISSUER,
     RECIPIENT,
     START,
-    _cipher,
-    _control,
     _event,
 )
 from tests.acceptance.test_invoice_admission import BODY, SCOPE, _client, _journal_root
+from tests.fakes.delivery_setup import fiscal_artifacts as _fiscal_artifacts
+from tests.fakes.delivery_setup import source as _source
+from tests.fakes.delivery_setup import worker as _worker
+from tests.fakes.mail_controls import cipher as _cipher
+from tests.fakes.mail_controls import control as _control
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
-from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 
@@ -543,58 +540,11 @@ def test_event_must_match_its_attempt_provider_and_recipient(
     assert stored is not None and stored.attributes["status"] == DeliveryStatus.SENT
 
 
-def _worker(rig: GuardRig, source: DeliverySource) -> DeliveryWorker:
-    outbox = OutboxPublisher(
-        rig.state,
-        MemoryQueue(),
-        rig.clock,
-        OutboxTiming(timedelta(seconds=5), timedelta(minutes=1)),
-        observer=rig.observer,
-    )
-    return DeliveryWorker(outbox, source, rig.journal, rig.processor(), rig.clock)
-
-
 def _intent(progress: DocumentProgress, operation: DeliveryOperation) -> OutboxIntent:
     row = enqueue_turn(progress, START, operation=operation).state_item
     intent = OutboxIntent.read(row, progress.target.environment)
     assert intent is not None
     return intent
-
-
-def _source(rig: GuardRig, *, recipient: str | None = RECIPIENT) -> DeliverySource:
-    admission, renderer = Mock(), Mock()
-    admission.payload.return_value = {"deliveryEmail": recipient}
-    renderer.render.return_value = b"fixture-pdf"
-    return DeliverySource(rig.state, rig.objects, admission, RideArchive(rig.objects, renderer))
-
-
-def _fiscal_artifacts(rig: GuardRig, *, digest: str | None = None) -> ObjectRef:
-    signed = rig.objects.put_if_absent("signed/fixture.xml.gz", compress(b"fixture-signed"))
-    authorized = rig.objects.put_if_absent(
-        "authorized/fixture.xml.gz", compress(b"fixture-authorized")
-    )
-    rig.fiscal_header(
-        fiscalStatus=FiscalStatus.AUTHORIZED,
-        authorizedKey=authorized.key,
-        authorizedVersionId=authorized.version_id,
-        authorizationNumber="fixture",
-        authorizedSha256=digest or sha256(b"fixture-authorized").hexdigest(),
-    )
-    rig.state.transact(
-        (
-            StatePut(
-                StateItem(
-                    StateKey(HEADER.partition_key, "REV#1"),
-                    {
-                        "signedKey": signed.key,
-                        "signedVersionId": signed.version_id,
-                        "signedSha256": sha256(b"fixture-signed").hexdigest(),
-                    },
-                )
-            ),
-        )
-    )
-    return authorized
 
 
 @pytest.mark.arch("§10.5")

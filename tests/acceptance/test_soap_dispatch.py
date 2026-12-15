@@ -34,8 +34,9 @@ from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import attempt_evidence, attempt_id, reception_sequence
 
 
