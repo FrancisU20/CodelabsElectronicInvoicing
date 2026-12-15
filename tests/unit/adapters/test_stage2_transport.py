@@ -241,3 +241,19 @@ def test_object_store_routes_evidence_by_prefix(prefix: str, expected: str | Non
     else:
         objects.put_if_absent(f"{prefix}fixture", b"fixture")
         assert client.put_object.call_args.kwargs["Bucket"] == expected
+
+
+@pytest.mark.arch("§6 §7.1")
+def test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page() -> None:
+    client = Mock()
+    last = {"PK": {"S": "BATCH#fixture"}, "SK": {"S": "ITEM#00001"}}
+    client.query.return_value = {"Items": [], "LastEvaluatedKey": last}
+    store = DynamoStateStore(client, "fixture")
+    rows = StateRange("BATCH#fixture", "ITEM#", "ITEM#~", equal=("rowState", "AUTHORIZED"))
+    page = store.query_strong(rows, limit=1)
+    query = client.query.call_args.kwargs
+    assert page.items == () and page.next_sort_key == "ITEM#00001"
+    assert query["ConsistentRead"] is True
+    assert query["FilterExpression"] == "#field = :match"
+    assert query["ExpressionAttributeNames"] == {"#field": "rowState"}
+    assert query["ExpressionAttributeValues"][":match"] == {"S": "AUTHORIZED"}

@@ -53,6 +53,7 @@ from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
@@ -125,33 +126,56 @@ class AdmissionService:
             raise AdmissionError(IN_PROGRESS) from None
 
     def read(self, scope: AdmissionScope, document_id: str) -> AdmissionOutcome:
-        header = self._state.header(document_id)
+        header = self.confirmed_header(scope, document_id)
+        status = header.attributes["fiscalStatus"]
+        if status == FiscalStatus.ADMISSION_PENDING:
+            return self._accepted(document_id)
+        return AdmissionOutcome(document_id, FiscalStatus(str(status)))
+
+    def confirmed_header(
+        self, scope: AdmissionScope, identifier: str, *, batch: bool = False
+    ) -> StateItem:
+        header = self._state.header(identifier, batch=batch)
         if header is None or header.attributes.get("issuerId") != scope.issuer_id:
             raise AdmissionError(NOT_FOUND)
-        if header.attributes.get("fiscalEnvironment") != scope.environment:
+        fields = header.attributes
+        if fields.get("fiscalEnvironment") != scope.environment:
             raise AdmissionError(NOT_FOUND)
-        match header.attributes:
-            case {
-                "admissionKey": str(owner),
-                "externalId": str(external),
-                "fiscalStatus": str(status),
-            }:
-                if status == FiscalStatus.ABANDONED:
-                    raise AdmissionError(NOT_CONFIRMED)
-                if status != FiscalStatus.ADMISSION_PENDING:
-                    return AdmissionOutcome(document_id, FiscalStatus(status))
-                decision = self._journal.decision(scope.target, owner)
-                if decision is None or decision.outcome != DecisionOutcome.COMMITTED:
-                    raise AdmissionError(NOT_CONFIRMED)
-                if decision.document_id != document_id or decision.digest is None:
-                    raise AdmissionError(UNAVAILABLE)
-                identity = BusinessReservation(
-                    owner, document_id, decision.digest, ReservationState.RESERVED
-                )
-                self._activator.apply(scope.target, external, identity, decision)
-                return self._accepted(document_id)
-            case _:
-                raise AdmissionError(UNAVAILABLE)
+        if (batch or "batchId" in fields) and fields.get("clientId") != scope.client_id:
+            raise AdmissionError(NOT_FOUND)
+        external = fields.get("batchExternalId" if batch else "externalId")
+        owner = fields.get("admissionKey")
+        status = fields.get("fiscalStatus")
+        if (
+            not isinstance(external, str)
+            or not isinstance(owner, str)
+            or not isinstance(status, str)
+        ):
+            raise AdmissionError(UNAVAILABLE)
+        if status == FiscalStatus.ABANDONED:
+            raise AdmissionError(NOT_CONFIRMED)
+        if status != FiscalStatus.ADMISSION_PENDING:
+            return header
+        self._recover_activation(scope, identifier, owner, external)
+        if not batch:
+            return header
+        recovered = self._state.header(identifier, batch=True)
+        if recovered is None or recovered.attributes.get("fiscalStatus") != FiscalStatus.ACCEPTED:
+            raise AdmissionError(UNAVAILABLE)
+        return recovered
+
+    def _recover_activation(
+        self, scope: AdmissionScope, identifier: str, owner: str, external: str
+    ) -> None:
+        decision = self._journal.decision(scope.target, owner)
+        if decision is None or decision.outcome != DecisionOutcome.COMMITTED:
+            raise AdmissionError(NOT_CONFIRMED)
+        if decision.document_id != identifier or decision.digest is None:
+            raise AdmissionError(UNAVAILABLE)
+        identity = BusinessReservation(
+            owner, identifier, decision.digest, ReservationState.RESERVED
+        )
+        self._activator.apply(scope.target, external, identity, decision)
 
     def reserve(
         self,

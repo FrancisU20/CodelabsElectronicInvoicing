@@ -11,6 +11,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
 from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
+from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.feed.change_feed import ChangeFeed
@@ -20,6 +21,7 @@ from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
 from invoicing.application.series.series_claims import SeriesClaims
 from invoicing.composition.runtime import S3_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.handlers.batch_handler import BatchHandler
 from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
@@ -47,6 +49,7 @@ def _api() -> tuple[Runtime, M2mHandler]:
         observer=runtime.observer,
         validate_size=InvoiceSizeGuard(runtime.store, SriInvoiceXml()).validate,
     )
+    cursor_key = runtime.secret("FEED_CURSOR_KEY")
     return runtime, M2mHandler(
         ClientAccess(runtime.store, runtime.clock),
         runtime.environment,
@@ -54,9 +57,8 @@ def _api() -> tuple[Runtime, M2mHandler]:
         document_actions=DocumentActionHandler(
             ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults)
         ),
-        feed=FeedHandler(
-            ChangeFeed(runtime.store, runtime.clock, runtime.secret("FEED_CURSOR_KEY"))
-        ),
+        batches=BatchHandler(BatchQueries(service, runtime.store, cursor_key)),
+        feed=FeedHandler(ChangeFeed(runtime.store, runtime.clock, cursor_key)),
         gaps=GapResolutionHandler(
             ResolveSeriesGap(runtime.store, SeriesClaims(objects), runtime.clock, runtime.observer)
         ),

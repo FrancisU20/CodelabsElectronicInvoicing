@@ -230,3 +230,12 @@
 | §4.1, §7.2, §7.3 | Corrección con la misma clave, revisión propia y conservación del carril | `test_returned_bulk_row_uses_its_correction_anchor_and_keeps_the_lane` |
 | §7.1, §7.2, §8 | Republicación del intento de lote con retraso sin pasar al carril interactivo | `test_delayed_bulk_row_is_republished_to_bulk_without_using_interactive` |
 | §4.1, §7.5 | Lectura del rango de bytes de la versión fijada | `test_pinned_manifest_span_reads_only_the_selected_utf8_row` |
+
+### T4.10 · Estado y filas
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1 | Ocultar el lote antes de COMMITTED y recuperar una activación pendiente sin repetir IMPORT | `test_batch_get_waits_for_commit_and_recovers_activation_once` |
+| §6, §7.1 | Agregar contadores en lectura fuerte y marcar el cierre | `test_batch_get_sums_closed_shards` |
+| §6, §9 P-07 | Aislar cliente, emisor y ambiente al consultar lotes y documentos con identificadores opacos | `test_batch_get_hides_foreign_context`, `test_document_get_handles_opaque_batch_and_individual_ids` |
+| §6, §7.1, §9 | Cursor HMAC ligado al contexto y avance sobre páginas vacías tras filtrar en DynamoDB | `test_batch_items_cursor_preserves_filtered_position_and_context`, `test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page` |
