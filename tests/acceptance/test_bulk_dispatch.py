@@ -1,14 +1,19 @@
 import json
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
 
-from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_records import batch_header_key, document_header_key
+from invoicing.application.admission.close_rejected_case import CloseRejectedCase
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
+from invoicing.application.batches.batch_counters import CLOSED, ROW_STATE, counts
 from invoicing.application.batches.batch_importer import BatchImporter
+from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.batches.batch_materializer import BatchMaterializer
+from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.batches.batch_source import BatchSource
 from invoicing.application.dispatch.dispatch_settings import RECEIVE_OPERATION
 from invoicing.application.dispatch.soap_limiter import BULK_CALLS
@@ -21,6 +26,7 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.domain.batch_row import row_document_id
+from invoicing.domain.dispatch.correction_class import CorrectionClass
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -42,6 +48,7 @@ from tests.acceptance.test_invoice_correction import (
     _process_revision,
     _revision_xml,
 )
+from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig, _generate_identity
 from tests.acceptance.test_soap_dispatch import _receiver
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
@@ -211,3 +218,38 @@ def test_delayed_bulk_row_is_republished_to_bulk_without_using_interactive() -> 
     assert bulk.delays() == (0, 2)
     assert bulk.messages()[0] == bulk.messages()[1]
     assert not rig.series.queue.messages()
+
+
+@pytest.mark.arch("§4.1 §7.1 §7.5")
+def test_closed_returned_row_counts_as_terminal_and_closes_the_batch() -> None:
+    batch, intent = _held_batch(False)
+    rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
+    rig.series.initializer.execute(replace(SERIES, establishment="002"), CUT)
+    _import(batch, intent, rig)
+    identifier = intent.message.resource_id
+    authorized = row_document_id(identifier, 2)
+    returned = row_document_id(identifier, 1)
+    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    tuple(map(lambda stage: _advance(rig, authorized), range(3)))
+    _authorize_received(rig, authorized, 1)
+    rig.series.clock.advance(timedelta(seconds=1))
+    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    tuple(map(lambda stage: _advance(rig, returned), range(3)))
+    before = counts(batch.store, identifier)
+    assert before["AUTHORIZED"] == before["RETURNED"] == 1 and not before.get(CLOSED)
+    close = CloseRejectedCase(batch.store, rig.series.clock)
+    assert close.execute(
+        SCOPE.target, returned, CorrectionClass.CORRECTABLE, "case-35", operator="synthetic"
+    )
+    header = batch_header_key(identifier)
+    row = StateKey(header.partition_key, "ITEM#00001")
+    assert rig.series.attributes(row)[ROW_STATE] == CLOSED
+    after = counts(batch.store, identifier)
+    assert after["RETURNED"] == 0 and after[CLOSED] == 1
+    batch.clock.advance(timedelta(minutes=5))
+    assert BatchLifecycle(batch.store, batch.objects, batch.clock).reconcile(
+        header, SCOPE.environment
+    )
+    assert "closedAt" in rig.series.attributes(header)
+    queries = BatchQueries(batch.service(), batch.store, b"q" * 32)
+    assert queries.read(SCOPE, identifier, None)["countsAreFinal"] is True

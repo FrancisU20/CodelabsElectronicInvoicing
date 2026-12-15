@@ -14,3 +14,7 @@ def row_document_id(batch_id: str, position: int) -> str:
     if type(position) is not int or position < 1:
         raise ValueError("Batch row position must be a positive integer")
     return str(uuid5(BATCH_ROW_NAMESPACE, f"{batch_id}:{position}"))
+
+
+def is_batch_row(identifier: str) -> bool:
+    return ROW_IDENTIFIER.fullmatch(identifier) is not None

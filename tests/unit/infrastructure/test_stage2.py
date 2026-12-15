@@ -43,7 +43,14 @@ def test_synthesized_dispatch_timeout_is_strictly_below_send_lease(stage2: Templ
 
 @pytest.mark.arch("§8")
 @pytest.mark.parametrize(
-    "lane", ["issue-interactive", "issue-bulk", "authorization-poller", "delivery-worker"]
+    "lane",
+    [
+        "issue-interactive",
+        "issue-bulk",
+        "authorization-poller",
+        "delivery-worker",
+        "batch-importer",
+    ],
 )
 def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template, lane: str) -> None:
     name = f"invoicing-dev-{lane}"

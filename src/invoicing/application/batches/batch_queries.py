@@ -2,7 +2,7 @@ from invoicing.application.admission.admission_error import UNAVAILABLE, Admissi
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
-from invoicing.application.batches.batch_counters import ROW_STATE, counts, terminal_count
+from invoicing.application.batches.batch_counters import ROW_STATE, counts, counts_are_final
 from invoicing.application.batches.batch_page_request import BatchPageRequest
 from invoicing.application.security.signed_cursor import SignedCursor
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -34,13 +34,13 @@ class BatchQueries:
             totals = counts(self._store, batch_id)
         except ValueError:
             raise AdmissionError(UNAVAILABLE) from None
-        terminal = terminal_count(totals)
         return {
             "id": batch_id,
             "rowCount": total,
             "importedThrough": imported,
             "counts": {state: count for state, count in totals.items()},
-            "countsAreFinal": "closedAt" in header.attributes and imported == total == terminal,
+            "countsAreFinal": "closedAt" in header.attributes
+            and counts_are_final(totals, imported, total),
         }
 
     def _items(

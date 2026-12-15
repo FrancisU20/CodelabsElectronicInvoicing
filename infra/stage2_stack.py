@@ -18,8 +18,9 @@ from constructs import Construct
 
 from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
-from infra.stage2_alarms import create_alarms
+from infra.stage2_alarms import create_alarms, monitor_staging
 from infra.stage2_functions import (
+    BATCH_IMPORTER,
     create_codelabs_mapper,
     create_functions,
     create_ride_generator,
@@ -64,6 +65,9 @@ class Stage2Stack(Stack):
         alarm_topic = create_operations_topic(
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
+        staging = target.foundation.buckets[StorageKind.STAGING]
+        functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
+        monitor_staging(self, staging.bucket_name, alarm_topic)
         queues = wire_queues(
             self, target.name, functions, alarm_topic=alarm_topic, enabled=target.active
         )
@@ -192,7 +196,7 @@ class Stage2Stack(Stack):
             )
         )
 
-        _wire_fiscal_redrive(functions, queues)
+        _wire_redrive(functions, queues)
 
     def _wire_reconciler(
         self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
@@ -274,15 +278,14 @@ def _soap_binding(function: lambda_.Function, component: str, target: Stage2Targ
         )
 
 
-def _wire_fiscal_redrive(
-    functions: dict[str, lambda_.Function], queues: dict[str, sqs.Queue]
-) -> None:
+def _wire_redrive(functions: dict[str, lambda_.Function], queues: dict[str, sqs.Queue]) -> None:
+    functions[BATCH_IMPORTER].add_environment("IMPORT_QUEUE", queues[BATCH_IMPORTER].queue_url)
     functions["issue-bulk"].add_environment("BULK_QUEUE", queues["issue-bulk"].queue_url)
     tuple(
         functions[worker].add_to_role_policy(
             iam.PolicyStatement(actions=["sqs:SendMessage"], resources=[queues[worker].queue_arn])
         )
-        for worker in ("issue-interactive", "issue-bulk", "authorization-poller")
+        for worker in ("issue-interactive", "issue-bulk", "authorization-poller", BATCH_IMPORTER)
     )
 
 
@@ -292,6 +295,9 @@ def _queue_configuration(
     *,
     publish: bool,
 ) -> None:
+    if publish:
+        _queue_target(function, queues[BATCH_IMPORTER], "IMPORT_QUEUE", publish=True)
+        _queue_target(function, queues["issue-bulk"], "BULK_QUEUE", publish=True)
     tuple(
         map(
             lambda pair: _queue_target(function, queues[pair[0]], pair[1], publish=publish),

@@ -2,7 +2,7 @@ from collections import Counter
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.document_progress import DocumentProgress
-from invoicing.domain.batch_row import ROW_IDENTIFIER
+from invoicing.domain.batch_row import is_batch_row
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
@@ -60,7 +60,7 @@ def counter(key: StateKey, status: str, delta: int = 1) -> StatePatch:
 def transition(
     store: StateStore, document: DocumentProgress, status: str, error: str | None = None
 ) -> tuple[StatePatch, ...]:
-    if not ROW_IDENTIFIER.fullmatch(document.identifier):
+    if not is_batch_row(document.identifier):
         return ()
     header = store.get_strong(document_header_key(document.identifier))
     if header is None:
@@ -111,3 +111,7 @@ def combine(*groups: tuple[StatePatch, ...]) -> tuple[StatePatch, ...]:
 
 def terminal_count(totals: dict[str, int]) -> int:
     return sum(totals.get(status, 0) for status in TERMINAL_STATES)
+
+
+def counts_are_final(totals: dict[str, int], imported: int, total: int) -> bool:
+    return imported == total == terminal_count(totals) == sum(totals.values())

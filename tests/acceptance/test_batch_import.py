@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from invoicing.application.admission.admission_decision import AdmissionDecision
+from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import batch_header_key
+from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, BEFORE_CHECKPOINT
 from invoicing.application.batches.batch_source import BatchSource
@@ -62,11 +65,14 @@ def test_import_resumes_only_the_activated_version(manifest: bool) -> None:
     checkpoint = source.open(intent, SCOPE.target)
     assert checkpoint is not None
     assert checkpoint.position == 0 and checkpoint.count == 2
-    assert [row["externalId"] for row in source.rows(checkpoint)] == ["sale-test", "second"]
+    assert [row.payload["externalId"] for row in source.entries(checkpoint)] == [
+        "sale-test",
+        "second",
+    ]
     rig.store.transact((checkpoint.advance(1),))
     resumed = source.open(intent, SCOPE.target)
     assert resumed is not None and resumed.position == 1
-    assert [row["externalId"] for row in source.rows(resumed)] == ["second"]
+    assert [row.payload["externalId"] for row in source.entries(resumed)] == ["second"]
     with pytest.raises(PreconditionFailed):
         rig.store.transact((checkpoint.advance(2),))
     assert source.open(intent, replace(SCOPE.target, issuer_id="other")) is None
@@ -171,3 +177,41 @@ def test_resume_rejects_a_row_owned_by_another_document() -> None:
     with pytest.raises(ValueError, match="another document"):
         rig.worker.process(rig.intent(), SCOPE.target, lambda: 180_000, rig.effects)
     assert rig.position() == 0 and rig.positions == [1, 2]
+
+
+def _assert_inactive(rig: ImportRig) -> None:
+    with pytest.raises(ValueError, match="Inactive"):
+        rig.worker.process(rig.intent(), rig.scope.target, lambda: 180_000, rig.effects)
+    assert not rig.positions and rig.position() == 0
+    assert rig.store.get_strong(StateKey(f"BATCH#{rig.batch_id}", "ITEM#00001")) is None
+    assert rig.intent().state == IntentStatus.PUBLISHED
+
+
+@pytest.mark.arch("§1.1 §7.1")
+def test_production_import_rejects_a_stale_activation_generation() -> None:
+    scope = replace(SCOPE, environment=FiscalEnvironment.PRODUCTION)
+    rig = ImportRig(scope=scope)
+    assert rig.publisher.publish_pending(rig.intent().key, scope.environment)
+    profile = StateKey(f"ISSUER#{scope.issuer_id}", f"PROFILE#{scope.environment}")
+    generation = scope.activation_generation
+    header = rig.store.get_strong(batch_header_key(rig.batch_id))
+    assert header and header.attributes["activationGeneration"] == generation
+    rig.store.transact(
+        (StatePatch(profile, StateChanges(assign={"activationGeneration": generation + 1})),)
+    )
+    _assert_inactive(rig)
+
+
+@pytest.mark.arch("§4.1 §7.1")
+@pytest.mark.parametrize("mismatch", ["uncommitted", "revision"])
+def test_import_rejects_uncommitted_or_mismatched_header(mismatch: str) -> None:
+    rig = ImportRig()
+    assert rig.publisher.publish_pending(rig.intent().key, SCOPE.environment)
+    if mismatch == "uncommitted":
+        decision = AdmissionDecision(DecisionOutcome.ABANDONED, rig.batch_id)
+        with patch.object(AdmissionJournal, "decision", return_value=decision):
+            _assert_inactive(rig)
+        return
+    key = batch_header_key(rig.batch_id)
+    rig.store.transact((StatePatch(key, StateChanges(assign={"revision": 2})),))
+    _assert_inactive(rig)

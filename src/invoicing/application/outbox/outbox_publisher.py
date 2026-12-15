@@ -16,7 +16,7 @@ from invoicing.application.outbox.outbox_intent import (
     OutboxIntent,
 )
 from invoicing.application.outbox.outbox_timing import OutboxTiming
-from invoicing.domain.batch_row import ROW_IDENTIFIER
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
@@ -226,7 +226,10 @@ class OutboxPublisher:
             return (delivery, 0) if delivery is not None else None
         authorization = intent.operation == AUTHORIZATION_OPERATION
         queue = self._authorization_queue if authorization else self._queue
-        if not authorization and ROW_IDENTIFIER.fullmatch(intent.message.resource_id):
+        if (
+            not authorization
+            and lane_for(intent.message.resource_id, DispatchLane.INTERACTIVE) == DispatchLane.BULK
+        ):
             queue = self._bulk_queue
         if queue is None or (authorization and intent.due_at is None):
             return None

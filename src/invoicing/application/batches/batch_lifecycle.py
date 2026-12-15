@@ -4,7 +4,7 @@ from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import BATCH_PREFIX
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.manifest_admission import extend_closed_manifest
-from invoicing.application.batches.batch_counters import counts, terminal_count
+from invoicing.application.batches.batch_counters import counts, counts_are_final
 from invoicing.application.due_index import (
     DUE_ATTRIBUTES,
     DUE_PARTITION,
@@ -78,9 +78,10 @@ class BatchLifecycle:
         batch = header.key.partition_key.removeprefix(BATCH_PREFIX)
         total = fields["rowCount"]
         closing = False
-        if fields["importedThrough"] == total:
+        imported = fields["importedThrough"]
+        if type(imported) is int and type(total) is int and imported == total:
             totals = counts(self._store, batch)
-            closing = terminal_count(totals) == total
+            closing = counts_are_final(totals, imported, total)
         updates: dict[str, StateValue] = {DUE_TIME: epoch_ms(now + CHECK_INTERVAL)}
         renewal = fields[RENEW_AT]
         if closing or (type(renewal) is int and epoch_ms(now) >= renewal):

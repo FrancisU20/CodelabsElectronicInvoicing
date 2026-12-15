@@ -9,7 +9,15 @@ from constructs import Construct
 
 from infra.m2m_events import monitor_m2m
 from infra.stage2_settings import MANAGED_DEV_CLIENT, Stage2Settings
-from invoicing.handlers.m2m_route import DELIVERY_CAPACITY, FEED, READ, SERIES, WRITE
+from invoicing.handlers.m2m_route import (
+    BATCH_UPLOADS,
+    BATCHES,
+    DELIVERY_CAPACITY,
+    FEED,
+    READ,
+    SERIES,
+    WRITE,
+)
 
 API_ROUTES = {
     "POST /v1/issuers/{issuerId}/invoices": WRITE,
@@ -27,6 +35,10 @@ API_ROUTES = {
     "POST /v1/documents/{documentId}/deliveries": WRITE,
     "POST /v1/documents/{documentId}/cancellation-requests": WRITE,
     "POST /v1/documents/{documentId}/corrections": WRITE,
+    f"POST /v1/issuers/{{issuerId}}/{BATCH_UPLOADS}": WRITE,
+    f"POST /v1/issuers/{{issuerId}}/{BATCHES}": WRITE,
+    f"GET /v1/{BATCHES}/{{batchId}}": READ,
+    f"GET /v1/{BATCHES}/{{batchId}}/items": READ,
 }
 BREVO_ROUTE = "POST /webhooks/brevo"
 RESOURCE_SERVER = "invoicing"

@@ -7,14 +7,13 @@ from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.batch_content import batch_entries
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
-    _destination,
+    manifest_destination,
 )
 from invoicing.application.batches.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.outbox.outbox_intent import OutboxIntent
-from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.state.state_item import StateItem
@@ -79,9 +78,6 @@ class BatchSource:
         stored = StateItem(row.key, {**attributes, "documentId": row.document_id})
         self._store.transact((StatePut(stored, (ABSENT,)), *operations))
 
-    def rows(self, checkpoint: BatchCheckpoint) -> Iterator[dict[str, JsonValue]]:
-        return (row.payload for row in self.entries(checkpoint))
-
     def entries(self, checkpoint: BatchCheckpoint) -> Iterator[ImportRow]:
         payload = self._journal.payload(
             checkpoint.target, checkpoint.admission_key, checkpoint.batch_id
@@ -89,7 +85,7 @@ class BatchSource:
         rows = payload.get("rows")
         if isinstance(rows, list) and len(rows) != checkpoint.count:
             raise ValueError("Invalid inline batch")
-        destination = _destination(checkpoint.target, checkpoint.batch_id)
+        destination = manifest_destination(checkpoint.target, checkpoint.batch_id)
         source = batch_entries(self._objects, payload, destination)
         remaining = islice(source, checkpoint.position, None)
         return (

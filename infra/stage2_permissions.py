@@ -6,6 +6,7 @@ from aws_cdk import aws_s3 as s3
 from infra.certificate_access_target import CertificateAccessTarget
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
+from infra.stage2_functions import BATCH_IMPORTER
 from infra.state_access import QUERY, TRANSACTION_WRITES, worker_access
 from infra.storage_kind import StorageKind
 from invoicing.application.templates.template_scope import TemplateScope
@@ -118,6 +119,7 @@ def _evidence(
 ) -> None:
     fiscal = foundation.buckets[StorageKind.FISCAL]
     journal = foundation.buckets[StorageKind.JOURNAL]
+    _batch_storage(function, foundation, name)
     read_fiscal = {
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
@@ -174,6 +176,10 @@ def _evidence(
         *([fiscal.bucket_arn] if read_fiscal or write_fiscal else []),
         *([journal.bucket_arn] if read_journal or write_journal else []),
     ]
+    if name == BATCH_IMPORTER:
+        resources.append(journal.bucket_arn)
+    if name == "api":
+        resources.append(foundation.buckets[StorageKind.STAGING].bucket_arn)
     if resources:
         stack = Stack.of(function)
         function.add_to_role_policy(
@@ -191,6 +197,29 @@ def _evidence(
                 },
             )
         )
+
+
+def _batch_storage(function: lambda_.Function, foundation: FoundationStack, name: str) -> None:
+    journal = foundation.buckets[StorageKind.JOURNAL]
+    manifests = journal.arn_for_objects("manifests/*")
+    if name in {BATCH_IMPORTER, "issue-bulk", "delivery-worker", "api"}:
+        _allow(function, ("s3:GetObjectVersion",), [manifests])
+    if name == BATCH_IMPORTER:
+        _allow(
+            function,
+            ("s3:GetObject", "s3:GetObjectVersionTagging"),
+            [journal.arn_for_objects("admissions/*")],
+        )
+    if name in {"api", "reconciler"}:
+        _allow(function, ("s3:GetObjectRetention", "s3:PutObjectRetention"), [manifests])
+    if name == "api":
+        staging = foundation.buckets[StorageKind.STAGING]
+        _allow(
+            function,
+            ("s3:PutObject", "s3:GetObjectVersion"),
+            [staging.arn_for_objects("staging/*")],
+        )
+        _allow(function, ("s3:PutObject",), [manifests])
 
 
 def _list_for_missing_objects(

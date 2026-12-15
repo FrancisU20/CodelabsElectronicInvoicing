@@ -12,6 +12,7 @@ from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDE
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
+STAGING_WARNING_BYTES = 1024**3
 STATE_ALARMS = (
     "AdmissionPendingOverdue",
     "CommittedAdmissionOverdue",
@@ -50,6 +51,19 @@ def create_alarms(
     )
     action = actions.SnsAction(alarm_topic)
     tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))
+
+
+def monitor_staging(scope: Construct, bucket: str, topic: sns.ITopic) -> None:
+    usage = cw.Metric(
+        namespace="AWS/S3",
+        metric_name="BucketSizeBytes",
+        dimensions_map={"BucketName": bucket, "StorageType": "StandardStorage"},
+        statistic="Average",
+        period=Duration.days(1),
+    )
+    _alarm(scope, "StagingSize", usage, STAGING_WARNING_BYTES).add_alarm_action(
+        actions.SnsAction(topic)
+    )
 
 
 def _function_alarms(
