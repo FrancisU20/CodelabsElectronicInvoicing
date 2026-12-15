@@ -346,9 +346,9 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     alarms = [
         entry["Properties"] for entry in stage2.find_resources("AWS::CloudWatch::Alarm").values()
     ]
-    assert expected <= {alarm["MetricName"] for alarm in alarms}
+    assert expected <= {alarm.get("MetricName") for alarm in alarms}
     assert {
-        alarm["Threshold"] for alarm in alarms if alarm["MetricName"] == "BrevoCreditPercent"
+        alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
     reconciler = _function_ref(stage2, "reconciler")
     reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
@@ -1021,3 +1021,34 @@ def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template)
         == deployed
     )
     assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})
+
+
+@pytest.mark.arch("§8")
+def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template) -> None:
+    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
+    (alarm,) = (
+        entry["Properties"] for key, entry in alarms.items() if key.startswith("BulkPressure")
+    )
+    assert alarm["EvaluationPeriods"] == 3
+    metrics = dumps(alarm["Metrics"])
+    assert all(
+        field in metrics
+        for field in (
+            "BulkFiscalProgress",
+            "ApproximateAgeOfOldestMessage",
+            "ApproximateNumberOfMessagesVisible",
+            "FILL(progress, 0)",
+            "depth > 20000",
+            "age >= 360",
+            "(sent > 3 * deleted) AND (depth > 1000)",
+        )
+    )
+    sources = {
+        metric["Id"]: metric["MetricStat"] for metric in alarm["Metrics"] if "MetricStat" in metric
+    }
+    assert all(
+        sources[key]["Period"] == 300
+        and sources[key]["Stat"] == "Sum"
+        and sources[key]["Metric"]["MetricName"] == name
+        for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
+    )
