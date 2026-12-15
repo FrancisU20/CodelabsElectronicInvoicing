@@ -11,11 +11,13 @@ from invoicing.application.admission.admission_records import (
     business_key,
     document_header_key,
 )
+from invoicing.domain.access_key import AccessKey
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_sign_invoice import PAYLOAD
+from tests.integration.batch_load import LoadRun
 from tests.integration.dev_batch import DevBatch
 
 
@@ -52,16 +54,32 @@ def reference(dev: DevBatch, external: str, *, batch: bool = False) -> str:
     return identifier
 
 
-def receipt(dev: DevBatch, identifier: str) -> tuple[datetime, datetime, str]:
+def receipt(
+    dev: DevBatch, identifier: str, expected: tuple[LoadRun, int] | None = None
+) -> tuple[datetime, datetime, str]:
     key = document_header_key(identifier)
     header = dev.store.get_strong(key)
     if not header or header.attributes["fiscalStatus"] != FiscalStatus.AUTHORIZED:
         raise ValueError("Expected an authorized synthetic document")
-    (attempt,) = dev.store.query_strong(
-        StateRange(key.partition_key, "ATTEMPT#", "ATTEMPT#~"), limit=2
-    ).items
-    attempt_id = attempt.key.sort_key.removeprefix("ATTEMPT#")
+    attempts = dev.store.query_strong(
+        StateRange(key.partition_key, "ATTEMPT#", "ATTEMPT#~"), limit=100
+    )
+    if attempts.next_sort_key is not None:
+        raise ValueError("Incomplete attempt history")
     access = str(header.attributes["accessKey"])
+    if expected:
+        validate_series(dev, access, *expected)
+    pairs = [
+        _pair(dev, identifier, access, entry.key.sort_key.removeprefix("ATTEMPT#"))
+        for entry in attempts.items
+    ]
+    (received,) = tuple(pair for pair in pairs if pair is not None)
+    return received
+
+
+def _pair(
+    dev: DevBatch, identifier: str, access: str, attempt_id: str
+) -> tuple[datetime, datetime, str] | None:
     prefix = f"attempts/{dev.scope.environment}/{dev.scope.issuer_id}/{access}/{attempt_id}"
     sent = dev.objects.get(f"{prefix}.request.json")
     observed = dev.objects.get(f"{prefix}.result.json")
@@ -73,9 +91,10 @@ def receipt(dev: DevBatch, identifier: str) -> tuple[datetime, datetime, str]:
         or request["accessKey"] != access
         or request["attemptId"] != attempt_id
         or outcome["attemptId"] != attempt_id
-        or outcome["outcome"] != ReceptionStatus.RECEIVED
     ):
         raise ValueError("Mismatched evidence")
+    if ReceptionStatus(outcome["outcome"]) != ReceptionStatus.RECEIVED:
+        return None
     return (
         datetime.fromisoformat(request["createdAt"]),
         datetime.fromisoformat(outcome["recordedAt"]),
@@ -88,3 +107,26 @@ def throughput(start: datetime, finish: datetime, documents: int) -> float:
     if duration <= 0:
         raise ValueError("Invalid measurement window")
     return documents / duration
+
+
+def validate_series(dev: DevBatch, access: str, config: LoadRun, position: int) -> None:
+    observed = AccessKey.decode(access)
+    offset, index = divmod(position - 1, len(config.series))
+    if (
+        observed.issue_date.strftime("%d/%m/%Y"),
+        observed.fiscal_environment,
+        observed.issuer_tax_id,
+        observed.document_type,
+        observed.establishment,
+        observed.emission_point,
+        observed.sequential,
+    ) != (
+        config.date,
+        dev.scope.environment.sri_code,
+        dev.scope.issuer_ruc,
+        "01",
+        config.series[index],
+        "001",
+        f"{config.first + offset:09d}",
+    ):
+        raise ValueError("Unexpected fiscal series")

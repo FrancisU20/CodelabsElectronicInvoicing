@@ -10,6 +10,7 @@ from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.delivery.delivery_journal import DeliveryJournal
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_source import DeliverySource
 from invoicing.application.delivery.email_event import EmailEvent
 from invoicing.application.delivery.email_ingress import EmailIngress
@@ -23,10 +24,20 @@ from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
+from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_batch_activation import _imports, _post
 from tests.acceptance.test_batch_rows import materialize
 from tests.acceptance.test_bulk_dispatch import FIRST, LAST, _advance, _import
-from tests.acceptance.test_delivery_safety import RECIPIENT, _cipher, _control
+from tests.acceptance.test_delivery_guards import (
+    HEADER,
+    PROGRESS,
+    GuardRig,
+    _fiscal_artifacts,
+    _intent,
+    _source,
+    _worker,
+)
+from tests.acceptance.test_delivery_safety import ENVIRONMENT, RECIPIENT, _cipher, _control
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_invoice_correction import _authorize_received
 from tests.acceptance.test_series_turn import CUT, SERIES
@@ -144,6 +155,8 @@ def test_batch_origin_writes_match_catalog_budget(
     assert sum(key.endswith(".template.json") for key in keys) == len(ROWS) * (catalogs >= 1)
     assert sum(key.endswith("email-template.json") for key in keys) == len(ROWS) * (catalogs == 2)
     assert objects.copy_manifest.call_count == int(manifest)
+    assert objects.set_tags.call_count == 1
+    assert objects.set_tags.call_args.args[0].key.endswith("/anchor.json")
     assert objects.extend_retention.call_count == 2 * int(manifest)
     assert len(keys) + objects.copy_manifest.call_count == per_row * len(ROWS) + 2 + 2 * int(
         manifest
@@ -164,3 +177,33 @@ def test_open_batch_review_writes_only_the_due_header_every_five_minutes() -> No
         writes.assert_called_once()
         (update,) = writes.call_args.args[0]
         assert update.key == key and set(update.changes.assign) == {"dueAt"}
+
+
+@pytest.mark.parametrize("authorized_first", [True, False])
+def test_batch_delivery_budget_tracks_actual_notice_variants(authorized_first: bool) -> None:
+    rig = GuardRig()
+    _fiscal_artifacts(rig)
+    header = rig.state.get_strong(HEADER)
+    assert header
+    if not authorized_first:
+        rig.fiscal_header()
+    worker = _worker(rig, _source(rig))
+
+    def deliver(operation: DeliveryOperation) -> None:
+        effect = worker._prepare(_intent(PROGRESS, operation), ENVIRONMENT, operation)
+        if effect.operations:
+            rig.state.transact(effect.operations)
+
+    deliver(DeliveryOperation.INITIAL)
+    if not authorized_first:
+        rig.state.transact((StatePut(header),))
+    deliver(DeliveryOperation.AUTHORIZED)
+    expected = 1 if authorized_first else 2
+    assert rig.sender.send.call_count == expected
+    entries = rig.objects.list_prefix("deliveries/", limit=30).objects
+    assert sum(entry.key.endswith("/request.json") for entry in entries) == expected
+    assert len(rig.objects.list_prefix("delivered/", limit=20).objects) == expected
+    assert sum(entry.key.endswith(".attempt.json") for entry in entries) == expected
+    assert sum(entry.key.endswith(".result.json") for entry in entries) == expected
+    assert not any(entry.key.endswith("email-template.json") for entry in entries)
+    assert not rig.objects.list_prefix("email-events/", limit=10).objects
