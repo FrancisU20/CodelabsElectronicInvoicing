@@ -1,6 +1,8 @@
 from dataclasses import replace
 from datetime import timedelta
+from functools import partial
 from json import dumps, loads
+from unittest.mock import patch
 
 import pytest
 
@@ -8,7 +10,11 @@ from invoicing.application.admission.admission_records import batch_header_key, 
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_BYTES, MANIFEST_MAX_ROWS
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.batch_counters import counts
-from invoicing.application.batches.batch_importer import CHECKPOINT_MARGIN_MS, BatchImporter
+from invoicing.application.batches.batch_importer import (
+    AFTER_CHECKPOINT,
+    CHECKPOINT_MARGIN_MS,
+    BatchImporter,
+)
 from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.batches.batch_source import BatchSource
 from invoicing.application.dispatch.dispatch_settings import RECEIVE_OPERATION
@@ -22,6 +28,7 @@ from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.fakes.batch_operations import import_intents, post_batch
+from tests.fakes.contended_rows import advance_feed, contended_rows
 from tests.fakes.import_rig import ImportRig
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
@@ -205,3 +212,31 @@ def test_import_halt_ignores_another_batch_with_matching_rows() -> None:
         == OutboxEffectOutcome.APPLIED
     )
     _check_position(rig, batch, 2)
+
+
+def test_load_halt_cuts_only_after_the_contended_row_commits() -> None:
+    rig = ManifestRig(manifest(LoadRun(RUN, ("001", "002", "003", "004"), 1042, "10/12/2026"), 200))
+    body = dumps({**loads(rig.body), "batchExternalId": RUN})
+    batch = loads(post_batch(rig.service(), body=body).body)["id"]
+    (stored,) = import_intents(rig, batch)
+    intent = OutboxIntent.read(stored, SCOPE.environment)
+    publisher = _publisher(rig)
+    assert intent and publisher.publish_pending(intent.key, SCOPE.environment)
+    fault = ImportHalt(rig.store, rig.objects, RUN, 100)
+    worker = BatchImporter(fault, publisher, rig.clock, fault)
+    effects = contended_rows(rig, 100, 3, partial(advance_feed, rig))
+
+    def process() -> OutboxEffectOutcome:
+        return worker.process(
+            intent, SCOPE.target, lambda: fault.remaining(lambda: 180_000), effects
+        )
+
+    with patch("invoicing.composition.import_halt.LOGGER.info") as logged:
+        assert process() == OutboxEffectOutcome.RETRY
+        _check_position(rig, batch, 99)
+        assert all(entry.args[0] != "checkpoint_cut" for entry in logged.call_args_list)
+        with pytest.raises(InjectedFault) as failure:
+            process()
+        assert failure.value.args == (AFTER_CHECKPOINT,)
+        _check_position(rig, batch, 100)
+        assert logged.call_args.args[0] == "checkpoint_cut"
