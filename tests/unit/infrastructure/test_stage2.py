@@ -1005,3 +1005,19 @@ def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template)
         == deployed
     )
     assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})
+
+
+@pytest.mark.arch("§7.1 §10.4")
+def test_reconcile_record_failure_notifies_operations_after_one_error(stage2: Template) -> None:
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcileRecordFailure",
+            "Period": 300,
+            "Statistic": "Sum",
+            "EvaluationPeriods": 1,
+            "Threshold": 1,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )

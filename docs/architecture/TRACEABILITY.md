@@ -322,6 +322,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §7.1, §8, §10.4 | Corrección T4.21 | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due`, `test_reconciliation_page_serves_interactive_records_before_bulk_ones`, `test_invalid_checkpoint_restarts_the_pass_without_operator_repair`, `test_reconcile_record_failure_notifies_operations_after_one_error` |
 | §7.1, §8, §10.4 | Reconciliación con avance persistente | `test_reconciliation_resumes_after_a_budget_without_chasing_new_due_records`, `test_failed_page_is_replayed_without_repeating_its_predecessor`, `test_late_owner_cannot_overwrite_a_newer_reconciliation_checkpoint`, `test_reconciliation_checkpoint_access_is_exclusive_and_environment_scoped` |
 
 ### T4.18 · Amplificación masiva

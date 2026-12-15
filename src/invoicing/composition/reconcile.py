@@ -51,6 +51,7 @@ def _runtime() -> tuple[Runtime, DueReconciler]:
         admissions,
         outbox(runtime),
         runtime.clock,
+        observer=runtime.observer,
         suppressions=barriers.reconcile,
         document_actions=ActionAdmission(
             runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
@@ -67,7 +68,9 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
         tuple(map(lambda shard: _enqueue_shard(runtime, shard), range(DUE_SHARDS)))
         return {}
     page = ReconcileCursor.from_event(event)
-    window = ReconciliationWindow(runtime.store, runtime.clock, runtime.environment, page.shard)
+    window = ReconciliationWindow(
+        runtime.store, runtime.clock, runtime.environment, page.shard, runtime.observer
+    )
     if page.monitor:
         window.run(lambda keys: _watch_admissions(runtime, keys), lookahead=ADMISSION_TIMEOUT)
     else:
