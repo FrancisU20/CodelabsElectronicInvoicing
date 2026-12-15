@@ -14,7 +14,6 @@ from invoicing.application.batches.import_row import ImportRow
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
 from invoicing.application.outbox.outbox_intent import OutboxIntent
-from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.state.state_item import StateItem
@@ -78,9 +77,6 @@ class BatchSource:
         attributes, operations = effects(row)
         stored = StateItem(row.key, {**attributes, "documentId": row.document_id})
         self._store.transact((StatePut(stored, (ABSENT,)), *operations))
-
-    def rows(self, checkpoint: BatchCheckpoint) -> Iterator[dict[str, JsonValue]]:
-        return (row.payload for row in self.entries(checkpoint))
 
     def entries(self, checkpoint: BatchCheckpoint) -> Iterator[ImportRow]:
         payload = self._journal.payload(

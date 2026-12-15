@@ -65,11 +65,14 @@ def test_import_resumes_only_the_activated_version(manifest: bool) -> None:
     checkpoint = source.open(intent, SCOPE.target)
     assert checkpoint is not None
     assert checkpoint.position == 0 and checkpoint.count == 2
-    assert [row["externalId"] for row in source.rows(checkpoint)] == ["sale-test", "second"]
+    assert [row.payload["externalId"] for row in source.entries(checkpoint)] == [
+        "sale-test",
+        "second",
+    ]
     rig.store.transact((checkpoint.advance(1),))
     resumed = source.open(intent, SCOPE.target)
     assert resumed is not None and resumed.position == 1
-    assert [row["externalId"] for row in source.rows(resumed)] == ["second"]
+    assert [row.payload["externalId"] for row in source.entries(resumed)] == ["second"]
     with pytest.raises(PreconditionFailed):
         rig.store.transact((checkpoint.advance(2),))
     assert source.open(intent, replace(SCOPE.target, issuer_id="other")) is None
