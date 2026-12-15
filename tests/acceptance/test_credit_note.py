@@ -50,21 +50,19 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation
-from tests.acceptance.test_authorization_poller import (
-    _authorizer,
-    _entry,
-    _poller,
-    _ready,
-    _signed_xml,
-    _soap,
-    _start,
-)
+from tests.acceptance.test_authorization_poller import _start
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE, _client
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
+from tests.fakes.authorized_document import authorizer as _authorizer
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import poller as _poller
+from tests.fakes.authorized_document import ready as _ready
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.authorized_document import soap as _soap
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue

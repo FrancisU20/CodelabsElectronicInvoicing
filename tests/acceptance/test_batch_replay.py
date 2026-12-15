@@ -9,12 +9,13 @@ from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_key import StateKey
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.batch_rig import TRANSPORT
 from tests.fakes.bulk_dispatch import FIRST, LAST, held_batch, import_batch
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_upload_url_signer import MemoryUploadUrlSigner
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.integration.acceptance_stores import AcceptanceStores
 
 

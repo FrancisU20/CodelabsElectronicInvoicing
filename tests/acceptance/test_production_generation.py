@@ -22,11 +22,12 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
-from tests.acceptance.test_authorization_poller import _authorize_queue, _poller
+from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import CERTIFICATE, ISSUER, PAYLOAD, PROFILE, SigningTestRig
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.authorized_document import poller as _poller
 from tests.fakes.soap_receiver import reception_sequence
 
 PRODUCTION = FiscalEnvironment.PRODUCTION

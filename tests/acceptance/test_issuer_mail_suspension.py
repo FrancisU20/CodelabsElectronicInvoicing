@@ -22,9 +22,10 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_delivery_guards import NOTICE, SES_BREAKER, WAITING, GuardRig
-from tests.acceptance.test_delivery_safety import ENVIRONMENT, ISSUER, RECIPIENT, START, _control
+from tests.acceptance.test_delivery_safety import ENVIRONMENT, ISSUER, RECIPIENT, START
 from tests.acceptance.test_invoice_admission import BODY, SCOPE, _client
 from tests.acceptance.test_mail_reputation import SUSPENSION, _reputation
+from tests.fakes.mail_controls import control as _control
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 
 pytestmark = pytest.mark.arch("§10.1")

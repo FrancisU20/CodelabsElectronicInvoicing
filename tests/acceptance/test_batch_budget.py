@@ -17,35 +17,33 @@ from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.ride_archive import RideArchive
 from invoicing.application.delivery.suppression_store import SuppressionStore
+from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.templates.template_catalog import TemplateCatalog
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.states.delivery_status import DeliveryStatus
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_batch_rows import materialize
-from tests.acceptance.test_delivery_guards import (
-    HEADER,
-    PROGRESS,
-    GuardRig,
-    _fiscal_artifacts,
-    _intent,
-    _source,
-    _worker,
-)
-from tests.acceptance.test_delivery_safety import ENVIRONMENT, RECIPIENT, _cipher, _control
+from tests.acceptance.test_delivery_guards import HEADER, PROGRESS, GuardRig
+from tests.acceptance.test_delivery_safety import ENVIRONMENT, RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import _authorize_received
 from tests.acceptance.test_series_turn import CUT, SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
+from tests.fakes.authorized_document import authorize_received
 from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.bulk_dispatch import FIRST, LAST, advance_bulk, import_batch
+from tests.fakes.delivery_setup import fiscal_artifacts, source, worker
 from tests.fakes.import_rig import ImportRig
+from tests.fakes.mail_controls import cipher, control
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
+from tests.fakes.signing_identity import generate_identity
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 
@@ -76,9 +74,9 @@ def _record_notice(batch: ManifestRig, journal: DeliveryJournal, notice: Deliver
     journal.result(notice, DeliveryStatus.SENT, notice.attempt_id)
     ingress = EmailIngress(
         SCOPE.environment,
-        _control(),
+        control(),
         batch.objects,
-        SuppressionStore(batch.store, _cipher()),
+        SuppressionStore(batch.store, cipher()),
         MemoryFaultInjector(),
         clock=batch.clock,
     )
@@ -105,7 +103,7 @@ def _delivery(batch: ManifestRig, document: str, catalogs: int) -> None:
     progress = DocumentProgress(SCOPE.target, document, 1)
     notice = source.load(progress, "initial-rev1", document.replace("-", "")[:26], authorized=True)
     assert notice and notice.recipient == RECIPIENT
-    journal = DeliveryJournal(batch.objects, _cipher())
+    journal = DeliveryJournal(batch.objects, cipher())
     journal.request(notice)
     if catalogs == 2:
         journal.pin_email(notice, lambda: None, Mock())
@@ -119,7 +117,7 @@ def _delivery(batch: ManifestRig, document: str, catalogs: int) -> None:
 
 
 def _complete(batch: ManifestRig, intent: OutboxIntent, catalogs: int) -> None:
-    rig = SigningTestRig(_generate_identity(), AcceptanceStores(batch.store, batch.objects))
+    rig = SigningTestRig(generate_identity(), AcceptanceStores(batch.store, batch.objects))
     rig.series.initializer.execute(replace(SERIES, establishment="002"), CUT)
     import_batch(batch, intent, rig)
 
@@ -127,7 +125,7 @@ def _complete(batch: ManifestRig, intent: OutboxIntent, catalogs: int) -> None:
         document = row_document_id(intent.message.resource_id, position)
         reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
         tuple(map(lambda stage: advance_bulk(rig, document), range(3)))
-        _authorize_received(rig, document, 1)
+        authorize_received(rig, document, 1)
         _delivery(batch, document, catalogs)
         rig.series.clock.advance(timedelta(seconds=1))
 
@@ -186,17 +184,23 @@ def test_open_batch_review_writes_only_the_due_header_every_five_minutes() -> No
 @pytest.mark.parametrize("authorized_first", [True, False])
 def test_batch_delivery_budget_tracks_actual_notice_variants(authorized_first: bool) -> None:
     rig = GuardRig()
-    _fiscal_artifacts(rig)
+    fiscal_artifacts(rig)
     header = rig.state.get_strong(HEADER)
     assert header
     if not authorized_first:
         rig.fiscal_header()
-    worker = _worker(rig, _source(rig))
+    delivery_worker = worker(rig, source(rig))
 
     def deliver(operation: DeliveryOperation) -> None:
-        effect = worker._prepare(_intent(PROGRESS, operation), ENVIRONMENT, operation)
-        if effect.operations:
-            rig.state.transact(effect.operations)
+        pending = enqueue_turn(PROGRESS, rig.clock.now(), operation=operation).state_item
+        published = replace(
+            pending, attributes={**pending.attributes, "state": IntentStatus.PUBLISHED}
+        )
+        rig.state.transact((StatePut(published),))
+        assert (
+            delivery_worker.process(pending.key, ENVIRONMENT, PROGRESS.revision, operation)
+            is OutboxEffectOutcome.APPLIED
+        )
 
     deliver(DeliveryOperation.INITIAL)
     if not authorized_first:

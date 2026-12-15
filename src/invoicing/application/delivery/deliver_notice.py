@@ -22,7 +22,7 @@ from invoicing.application.document_effects import ABSENT, append_feed
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType
 from invoicing.application.outbox.outbox_effect import OutboxEffect
-from invoicing.domain.states.delivery_status import DeliveryStatus
+from invoicing.domain.states.delivery_status import ORDINARY_TRANSITIONS, DeliveryStatus
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
@@ -77,7 +77,7 @@ class DeliverNotice:
             return self._resolve(notice, status)
         if notice.recipient is None:
             self._journal.result(notice, DeliveryStatus.PHYSICAL_DELIVERY, None)
-            return self._effect(notice, DeliveryStatus.PHYSICAL_DELIVERY)
+            return self.ledger_effect(notice, DeliveryStatus.PHYSICAL_DELIVERY)
         started = self._journal.started_at(notice)
         if started is not None:
             if self._journal.blocked(notice):
@@ -98,7 +98,7 @@ class DeliverNotice:
             if provider == DeliveryStatus.DEFERRED_QUOTA:
                 return self._defer(notice)
             self._journal.result(notice, provider, None)
-            return self._effect(notice, provider)
+            return self.ledger_effect(notice, provider)
         if self._backlog.has_earlier(notice):
             return self._defer(notice)
         return self._submit(notice, provider, recipient)
@@ -183,7 +183,7 @@ class DeliverNotice:
             or wait is None
             or notice.retry_attempt_id is not None
         ):
-            return self._effect(notice, status)
+            return self.ledger_effect(notice, status)
         started = self._journal.started_at(notice)
         if started is None:
             raise ValueError("Uncertain delivery has no attempt")
@@ -206,7 +206,7 @@ class DeliverNotice:
         prior = self._store.get_strong(delivery_key(notice))
         retry_at = epoch_ms(deadline) if isinstance(deadline, datetime) else deadline
         if prior is None or prior.attributes.get("status") == DeliveryStatus.DEFERRED_QUOTA:
-            return replace(self._effect(notice, status), retry_at=retry_at)
+            return replace(self.ledger_effect(notice, status), retry_at=retry_at)
         if prior.attributes.get("status") != status:
             if status == DeliveryStatus.UNCERTAIN:
                 return OutboxEffect()
@@ -267,7 +267,7 @@ class DeliverNotice:
             self._clock.now(),
             event_type=FeedEventType.DELIVERY_DEFERRED,
         )
-        effect = self._effect(
+        effect = self.ledger_effect(
             notice,
             DeliveryStatus.DEFERRED_QUOTA,
             deferred_at=epoch_ms(self._clock.now()),
@@ -287,7 +287,7 @@ class DeliverNotice:
         )
         return OutboxEffect((patch,), deadline)
 
-    def _effect(
+    def ledger_effect(
         self,
         notice: DeliveryNotice,
         status: DeliveryStatus,
@@ -300,7 +300,12 @@ class DeliverNotice:
         previous = DeliveryStatus.PENDING
         if current is not None:
             stored = current.attributes.get("status")
-            if stored == status:
+            if stored == status or (
+                status in (DeliveryStatus.SENT, DeliveryStatus.UNCERTAIN)
+                and "eventId" in current.attributes
+                and stored
+                in ORDINARY_TRANSITIONS[status] | ORDINARY_TRANSITIONS[DeliveryStatus.SENT]
+            ):
                 return OutboxEffect()
             if stored != DeliveryStatus.DEFERRED_QUOTA:
                 raise ValueError("Delivery result conflicts with its recorded status")

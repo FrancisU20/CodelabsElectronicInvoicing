@@ -1,7 +1,6 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
-from gzip import decompress
 from unittest.mock import Mock, patch
 
 import pytest
@@ -37,16 +36,7 @@ from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
-from tests.acceptance.test_authorization_poller import (
-    _authorize_queue,
-    _authorizer,
-    _entry,
-    _poller,
-    _ready,
-    _signed_xml,
-    _soap,
-    _start,
-)
+from tests.acceptance.test_authorization_poller import _authorize_queue, _start
 from tests.acceptance.test_credit_note import (
     CREDIT_BUYER,
     SOURCE,
@@ -64,6 +54,14 @@ from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
 from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import authorizer as _authorizer
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import poller as _poller
+from tests.fakes.authorized_document import ready as _ready
+from tests.fakes.authorized_document import revision_xml as _revision_xml
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.authorized_document import soap as _soap
 from tests.fakes.soap_receiver import reception_sequence
 
 CORRECTION_ID = "correction-01"
@@ -456,20 +454,6 @@ def _dispatch_ordinary(rig: SigningTestRig, sequential: int) -> None:
     _authorize_received(rig, identifier, 1)
 
 
-def _authorize_received(rig: SigningTestRig, document: str, revision: int) -> None:
-    key = rig.access_key(document)
-    intent = next(
-        key
-        for key in rig.series.intents(document)
-        if rig.series.attributes(key)["operation"] == "AUTHORIZATION"
-        and rig.series.attributes(key)["revision"] == revision
-    )
-    signed = _signed_xml(rig, document) if revision == 1 else _revision_xml(rig, key)
-    _ready(rig, intent)
-    poller = _poller(rig, _authorizer(_soap(key, _entry(signed))))
-    assert poller.process(intent, SCOPE.environment, revision) is OutboxEffectOutcome.APPLIED
-
-
 def _old_intent(rig: SigningTestRig, key: StateKey) -> OutboxIntent:
     row = rig.series.state.get_strong(key)
     assert row is not None
@@ -526,10 +510,3 @@ def _process_revision(rig: SigningTestRig, document: str) -> None:
         assert rig.series.worker.process(key, SCOPE.environment, 2) is OutboxEffectOutcome.APPLIED
 
     tuple(map(process, range(3)))
-
-
-def _revision_xml(rig: SigningTestRig, access_key: str) -> bytes:
-    key = f"signed/{SCOPE.environment}/{SCOPE.issuer_id}/{access_key}/rev-2.xml.gz"
-    stored = rig.series.objects.get(key)
-    assert stored is not None
-    return decompress(stored.content)

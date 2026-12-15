@@ -27,17 +27,15 @@ from invoicing.ports.services.transport_failure import TransportFailure
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _correct,
-    _revision_intent,
-)
+from tests.acceptance.test_invoice_correction import _correct, _revision_intent
 from tests.acceptance.test_series_turn import CUT, SERIES
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
+from tests.fakes.authorized_document import authorize_received as _authorize_received
 from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.bulk_dispatch import FIRST, LAST, advance_bulk, assert_bulk_window, import_batch
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import attempt_evidence, attempt_id, reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 

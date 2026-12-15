@@ -29,7 +29,7 @@ from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
-from tests.acceptance.test_authorization_poller import _authorize_queue, _signed_xml
+from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_credit_note import (
     _delivery_source,
     _delivery_worker,
@@ -39,19 +39,18 @@ from tests.acceptance.test_credit_note import (
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _process_revision,
-    _revision_xml,
-    _submit_correction,
-)
-from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig, _generate_identity
+from tests.acceptance.test_invoice_correction import _process_revision, _submit_correction
+from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig
 from tests.acceptance.test_withholding_schema import (
     PAYLOAD,
     RETENTION,
     SUPPORT,
     _signed_withholding,
 )
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import revision_xml as _revision_xml
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 from tools.preview_delivery_templates import email_template

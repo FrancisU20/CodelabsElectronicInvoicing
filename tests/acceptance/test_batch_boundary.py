@@ -24,11 +24,12 @@ from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_batch_activation import DEADLINE
 from tests.acceptance.test_invoice_admission import FEED_HEAD, SCOPE
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.fakes.batch_operations import import_intents, post_batch, reconcile_batch
 from tests.fakes.bulk_dispatch import LAST, advance_bulk, import_batch
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 

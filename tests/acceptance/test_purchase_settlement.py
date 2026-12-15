@@ -33,20 +33,18 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance import test_withholding_delivery as workers
-from tests.acceptance.test_authorization_poller import _authorize_queue, _signed_xml
+from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_credit_note import _delivery_source, _delivery_worker, _intent_for
 from tests.acceptance.test_debit_note import NOTE
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _process_revision,
-    _submit_correction,
-)
+from tests.acceptance.test_invoice_correction import _process_revision, _submit_correction
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
 from tests.acceptance.test_withholding_schema import _post, _sign_admitted
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import signed_xml as _signed_xml
 from tests.fakes.soap_receiver import reception_sequence
 
 rig = workers.rig

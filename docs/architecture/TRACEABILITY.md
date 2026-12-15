@@ -295,6 +295,7 @@
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
+| §7.1, §7.4, §10.5, §17 P-03 | T5.9. Recuperación desde el diario de reentrega autorizada, expiración, DLQ, conciliación por intento y límite de un sucesor | `test_restore_authorized_redelivery_reconciles_lost_reply_by_attempt_tag`, `test_restored_redelivery_allows_only_one_marked_successor_without_evidence` |
 | §3, §7.1, §7.2, §8, §13, §17 P-15 | Reinicio controlado, conteos por estado, trazabilidad, límites y medición de carga | `test_load_generator_spreads_unique_sequences_over_multiple_series`, `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_load_measurement_enforces_every_second_and_reports_budget_delta`, `test_dev_load_with_concurrent_cashier_and_halfway_restart` (preparada, pendiente de ejecución autorizada en dev) |
 | §4.1, §9, §17 P-02 | Permisos transaccionales y preflight antes de escribir | `test_batch_role_simulation_requires_leading_keys_and_enclosing_operation`, `test_dev_batch_preflight_rejects_unbound_client_or_foreign_poller` (local), `test_dev_batch_roles_can_write_the_import_intent` (preparada, pendiente de ejecución autorizada en dev) |
 | §7.3, §17 P-14 | R1 y recepción única. T4.15 demuestra orden, T4.17 mide rendimiento sostenido por serie con `seriesPerSecond` | `test_receipt_accepts_r1_and_requires_one_received_pair` |
