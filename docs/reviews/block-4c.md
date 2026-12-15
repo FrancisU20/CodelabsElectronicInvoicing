@@ -388,3 +388,182 @@ No implementes restauración, P1 ni D4 antes del dictamen del plan. Mantén las 
   | #113 | Tras su prueba en `dev` |
   | #115 | Tras P-15 revisado |
   | #83 | Con el cierre operativo de la etapa 4 |
+
+## Segunda revisión de 4c · PR A #121, PR B #122 y rutas #123
+
+**Dictamen: Cambios requeridos solo para P-15 (H15 y H16).**
+- **PR B #122 (`b242477`):** aprobado para fusión.
+- **Corrección de rutas #123 (`18f052b`):** aprobada.
+- **Despliegue de la etapa 4 en `dev` y pruebas previas a P-15:** autorizados con las condiciones de abajo.
+
+**Commits revisados:**
+
+| Revisión | Commit | Estado |
+|---|---|---|
+| PR A | `5f40fe6` (merge de `be92c76`) | Fusionado |
+| PR B | `7bcdb28`, actualización local `b242477` | Abierto |
+| Corrección de rutas | `18f052b` (merge de `05b1e59`) | Fusionado |
+| Head de `dev` | `116bd31` | Incluye el plan y T5.1 |
+
+### Verificación ejecutada
+
+| Comprobación | `116bd31` | `b242477` |
+|---|---|---|
+| `ruff check` | Sin hallazgos | Sin hallazgos |
+| `ruff format --check` | 744 archivos | 745 archivos |
+| `mypy --strict src infra simulators tests` | 614 archivos | 615 archivos |
+| `pytest -m "not integration"` | 1.088 aprobadas, 37 excluidas | 1.095 aprobadas, 37 excluidas |
+
+**Más comprobaciones:**
+- **`b242477` frente a `7bcdb28`:** comparé ambos diffs. Solo cambian las rutas de importación a `application/batch_checkpoint.py` y `application/import_row.py`, y los auxiliares compartidos de T5.1. Sin cambios de comportamiento.
+- **`fab guard --target origin/dev` sobre `b242477`:** un `fail` (eliminación de `tests/integration/load_restart.py`) y dos `warn` (`test_dev_batch_load.py` con 7−/2+ y falta de ficha). La excepción se resuelve abajo.
+- **`cdk synth --no-lookups`** con `infra/targets.example.json` y sin credenciales:
+  - **sin contexto, en ambos árboles:** `INVOICING_IMPORT_HALT_AT_ROW` aparece solo en el código empaquetado, en ninguna plantilla;
+  - **con `-c invoicing:loadRestartRun=abcdef0123456789`:** aparece solo en la plantilla de Stage 2 de `DevStage`;
+  - **paquete:** contiene solo `invoicing` y dependencias, sin `tests/` del repositorio;
+  - **rutas:** Stage 2 de dev sintetiza 20 rutas con `RouteKey` únicas.
+- **Integración:** no ejecuté ninguna prueba de integración ni accedí a AWS.
+
+### Estado de H1–H14
+
+| Hallazgo | Estado | Evidencia |
+|---|---|---|
+| H1 | Resuelto | `simulate_batch_role` simula los tres roles con `LeadingKeys` `BATCH#<run>`. Con `EnclosingOperation` espera `allowed`; sin ella, `implicitDeny`. La fase `prepare` invoca al activador dentro de `COMMITTED_ALERT`. Para el reconciliador, la atribución se declara indeterminada (T4.13 y TRACEABILITY:298). Mutación A1 detectada. |
+| H2 | Resuelto en PR B | Ver la sección de PR B. Mutaciones B1–B6 detectadas. |
+| H3 | Resuelto salvo H15 y H16 | `load_telemetry.py` obtiene cada métrica de Logs, CloudTrail, S3 (versiones y evidencia), muestreo del limitador e historial de alarmas, filtrados por ventana. A2 detectada. |
+| H4 | Resuelto | `[0, 5000]` aceptado (`test_batch_load.py:139`). |
+| H5 | Resuelto | `receipt` exige un único par `RECEIVED` y admite R1. A8 detectada. |
+| H6 | Resuelto | El rendimiento por serie se acredita en P-15 (`seriesPerSecond`). P-14 en dev acredita orden y evidencia. |
+| H7 | Resuelto | TRACEABILITY:285, 291, 297 y 298 marcan `test_dev_*` como preparadas y pendientes. |
+| H8 | Resuelto | `set_tags` = 1 sobre `anchor.json`. A10 (c18) detectada. |
+| H9 | Resuelto | `describe_alarm_history` falla si una alarma DLQ entra en `ALARM`. A14 detectada. |
+| H10 | Resuelto | `preflight` exige emisor sintético, certificación, `profile` y `permits` con lectura fresca, el mismo simulador en los dos carriles y el poller, y control de correo. Sin escrituras ni invocaciones ante un desvío. A7 detectada. |
+| H11 | **Parcial** | Coherencia `bulk ≤ issuer ≤ environment`, cobertura por segundo y límites 600/601 y 40/41 cubiertos (A3, A4). Una fuente sin cobertura todavía acredita: ver H15. |
+| H12 | Resuelto | Hay tráfico masivo correlacionado en la ventana de caja, la serie se valida con `AccessKey.decode` y se concilian las recepciones. A9, A12 y A13 detectadas. |
+| H13 | Resuelto | `test_batch_delivery_budget_tracks_actual_notice_variants` compara las dos variantes reales del worker. A11 (V11) detectada. |
+| H14 | Resuelto | Lectura lenta (A5, V10) y reentrega de 1043 (A6b, V12) detectadas. |
+
+### Hallazgos nuevos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| H15 | Mayor para P-15 | `tests/integration/load_metrics.py:43–46`; `load_telemetry.py:91–97` | `_cold_budget` omite la comprobación cuando la lista está vacía. `_trail` devuelve `[]` ante `AccessDenied` o sin eventos atribuibles. Reproducción: `LoadMetrics(..., sts_seconds=[], ssm_seconds=[], ...)` pasa `measure(200, …)` con `stsPeak = ssmPeak = -1`. T4.17 exige «verificar en frío los presupuestos del firmante de 600/s a STS y 40/s a SSM». Una fuente ausente no puede acreditar. | En `measure`, `assert self.sts_seconds and self.ssm_seconds, "Signer sources unavailable"` antes de `_cold_budget`. Elimina la rama `if seconds:` de `_cold_budget` y valida siempre longitud y límites. Mantén el `print` de `_trail` para diagnóstico. | Ampliar `test_load_telemetry_builds_metrics_from_window_sources`: tras `iter_denied()`, `pytest.raises(AssertionError, match="Signer sources")` sobre `source.build(path).measure(2, timings)`. Ampliar `test_load_measurement_enforces_every_second_and_reports_budget_delta` con `replace(metrics, sts_seconds=[])` y `replace(metrics, ssm_seconds=[])`, ambos fallan. Mutación: restaurar `if seconds:` debe romper ambas. |
+| H16 | Mayor para P-15 | `tests/integration/load_telemetry.py:71–101` | CloudTrail entrega eventos con retraso. AWS indica unos 5 minutos de media, sin garantía. Si `verify` corre al terminar la ventana, se cuentan menos llamadas y un pico real > 600/s puede verse como ≤ 600. El error favorece la aceptación. | Añadir a `LoadTelemetry` el campo `now: Callable[[], datetime]`, por defecto `lambda: datetime.now(UTC)`, y la constante `CLOUDTRAIL_SETTLE = timedelta(minutes=15)`. Al inicio de `build`: si `now() < EndTime + CLOUDTRAIL_SETTLE`, `raise ValueError("CloudTrail window not settled")`. | `test_load_telemetry_waits_for_cloudtrail_settlement`: con `now` = fin + 14 min falla; con fin + 15 min construye. Mutación: quitar la comprobación debe romperla. |
+| H17 | Menor | `tests/integration/load_sampling.py:52` | `_read(dev, environment, f"SHARD#0#{second}")` fija el shard 0. Hoy es correcto porque CERTIFICATION usa 1 shard (§8), pero al subir `shards` se contarían menos llamadas sin que nada falle. | `_snapshot` recibe `limits: DispatchSettings = CERTIFICATION_LIMITS` y suma `_read` sobre `range(limits.shards)`. | `test_limiter_sample_sums_every_environment_shard`: almacén en memoria con filas `SHARD#0#s` y `SHARD#1#s` y `limits` con `shards=2` → `sample[3]` y `sample[5]` suman ambas. Mutación: volver a `SHARD#0` debe romperla. |
+
+**Observación sin acción.** Quitar la guarda `counter.in_flight` en `series_turns.py:211–212` sobrevive a toda la suite (A6, A6d). Es equivalente, porque la transacción de `_open_gap` exige `counter.idle_condition()`. La mutación V12 como fue definida (consumir en vez de reintentar) sí se detecta (A6b, A6c).
+
+### PR B #122 · H2 con D1-A
+
+**Aprobado para fusión, en su versión rebasada `b242477`.**
+- **Puerta:** `restart_run` exige `DEPLOYMENT_ENVIRONMENT=dev`, `FiscalEnvironment.CERTIFICATION` y el valor exacto `<16 hex>:5000`. Un valor malformado falla y no se ignora.
+- **CDK:** añade la variable solo cuando `deployment == "dev"` y existe el contexto, que se valida con la misma expresión.
+- **Aislamiento:** `ImportHalt.open` selecciona la corrida solo con `count == 10.000` y `batchExternalId == run`. La selección se reinicia en cada intención. La fila de corte exige un `externalId` igual a `<run>-<posición−1>` y `span`. Un lote ajeno con las mismas filas no se detiene.
+- **Corte:** el fallo se inyecta en `AFTER_CHECKPOINT`, cuando el checkpoint de la fila 5.000 ya es durable. `remaining()` devuelve exactamente el margen, así que el importador no toma más filas.
+- **Registros:** `manifest_read` (offset y `resumedAt`) y `checkpoint_cut` incluyen solo `runHash` y valores numéricos. `_logs` los lee por `runHash`.
+- **Sin parches:** el handler sigue siendo el normal y `tests/integration/load_restart.py` desaparece.
+- **Precisiones de D2:** se conservan. P-15 solo acredita con las fuentes de la tabla de D2, con H15 y H16 corregidos.
+- **Mutaciones B1–B6 detectadas, cada una en copia aislada con control previo:** sin puerta dev, sin puerta fiscal, cualquier lote, CDK en cualquier stage, corte antes del checkpoint y sin margen.
+
+#### Excepción de `fab guard` para `tests/integration/load_restart.py`
+
+La regla `tests_integrity` marca como `fail` cualquier archivo eliminado bajo `tests/`. El archivo de `116bd31` no contiene funciones de prueba:
+- su AST solo tiene `HalfwayStop`, `_read_offsets` y `handler`;
+- en `b242477` ya no lo importa ningún módulo;
+- su comportamiento lo cubren `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_import_halt_requires_a_selected_dev_certification_run`, `test_import_halt_ignores_another_batch_with_matching_rows` y `test_load_restart_switch_exists_only_in_dev_with_context`.
+
+Su eliminación la ordena H2. **Excepción concedida, limitada a esa ruta y a esa regla.**
+- **Sin cambios en el control:** no se modifica `fab`, no se añade una lista de permitidos al repositorio y no se reescribe la eliminación.
+- **Registro:** la descripción de #122 enlaza esta sección y pega la salida de `fab guard` en esta forma exacta:
+
+  | Severidad | Regla | Ruta |
+  |---|---|---|
+  | `fail` | `tests` | `tests/integration/load_restart.py` |
+  | `warn` | `tests` | `tests/integration/test_dev_batch_load.py`, explicado por el cambio de la comprobación del handler |
+  | `warn` | `scope` | Sin ficha |
+
+- **Más registro:** la ficha local de la rama registra la línea `Approved test-helper removal: tests/integration/load_restart.py — docs/reviews/block-4c.md`.
+- **Cualquier otro `fail` bloquea la fusión.**
+- **Seguimiento opcional en CodelabsAgentVerse:** que la regla distinga módulos `test_*.py` de auxiliares sin definiciones de prueba. Esto queda fuera de este repositorio.
+
+### Corrección de rutas #123
+
+**Aprobada.**
+- **Identidades:** `ROUTE_BINDINGS` fija las once identidades `PilotRoute0–10` con el mismo `RouteKey` y el mismo scope que el catálogo de `0901892`, el último con exactamente once rutas. Es coherente con el diagnóstico de `stage-4-dev-evidence.md`: las acciones documentales estaban en `PilotRoute8–10`.
+- **Rutas nuevas:** las ocho entran como `PilotRoute11–18`.
+- **Síntesis:** 20 rutas únicas en Stage 2 de dev, incluida la de Brevo.
+- **Mutaciones:** C1 (cambiar la identidad de `PilotRoute10`) es detectada por `test_stage_two_upgrade_preserves_existing_route_identities`.
+- **Límite:** no puedo comprobar la plantilla desplegada sin AWS. Esa comprobación es la condición 2 de abajo.
+
+### Respuesta sobre la atribución en P-02(b)
+
+Las cuatro variantes de `test_dev_recovers_committed_batch_without_client_retry` acreditan la recuperación sin reintento del cliente. La capacidad de escritura de cada rol la acredita `test_dev_batch_roles_can_write_the_import_intent`. No se exige atribuir de forma determinista la escritura del reconciliador: el monitor puede adelantarse y ambos caminos son correctos según §7.1. Con las dos pruebas verdes, #111 se cierra.
+
+### Condiciones para reintentar el despliegue de la etapa 4
+
+1. **SHA de despliegue = merge de #122 en `dev`.**
+   - Fusiona #122 antes de cualquier PR de código de producto de T5.2 en adelante. Ese SHA contiene #121, #123, el plan, T5.1 (aprobado en [stage-5-plan.md](stage-5-plan.md)) y PR B.
+   - Comprueba con `git log --oneline <merge>^1..<merge>` que no entra nada más.
+   - Los PR que solo tocan pruebas o documentos, como H15–H17, pueden entrar antes o después: no se empaquetan.
+   - Despliega desde un worktree limpio en ese SHA.
+2. **Antes de desplegar Stage 2, ejecuta `cdk diff` en dev sin contexto.** Debe mostrar:
+   - ningún cambio en `PilotRoute0–10`;
+   - `PilotRoute11–18` solo como altas;
+   - ningún reemplazo de tablas, buckets, colas ni funciones;
+   - ninguna variable `INVOICING_IMPORT_HALT_AT_ROW`.
+
+   Si aparece algo distinto, no despliegues y registra el diff sanitizado.
+3. **Orden:** Foundation, sin cambios esperados. Simulators, sin cambios. Stage 2.
+4. **Pruebas en dev, en este orden y con el segundo emisor sintético:**
+   1. `test_dev_pilot.py` y `test_dev_sqs_recovery.py`.
+   2. El preflight H10, que se ejecuta dentro de `DevBatch.open`.
+   3. `test_dev_batch_roles_can_write_the_import_intent`.
+   4. `test_dev_recovers_committed_batch_without_client_retry` en sus cuatro variantes.
+   5. `test_dev_measures_mixed_series_with_attempt_evidence`.
+
+   Si una prueba falla, diagnostica antes de tocar código (entorno o código). Una corrección de producto necesita revisión antes de redesplegar.
+5. **Evidencia:** sanitizada en `docs/reports/stage-4-dev-evidence.md`, en #111 y en #113. Cierra #111 tras los pasos 3 y 4, y #113 tras el paso 5.
+
+### Condiciones de P-15 (T4.17)
+
+**P-15 queda autorizada sin una tercera revisión cuando se cumplan todas estas condiciones:**
+1. **H15, H16 y H17 fusionados** en un PR solo de pruebas, con las pruebas nombradas. El informe debe mostrar, por cada mutación indicada, el control verde y la mutación detectada.
+2. **Pruebas previas verdes:** etapa 4 desplegada en el SHA de la condición 1 de despliegue, con los pasos 1 a 5 aprobados.
+3. **Ventana exclusiva en dev:**
+   - sin otras pruebas ni clientes;
+   - CloudTrail `LookupEvents` legible para el rol que ejecuta la verificación, comprobado antes del envío (si falta, se aborta);
+   - simuladores con latencia SOAP reducida;
+   - cuatro series de 2.500 filas y una serie de caja independiente;
+   - `run` de 16 hexadecimales en minúscula.
+4. **Despliegue con contexto:** solo Stage 2 de dev, desde el mismo SHA con `-c invoicing:loadRestartRun=<run>`. `cdk diff` debe mostrar como único cambio la variable del importador.
+   - Arranque en frío: el redespliegue crea versiones nuevas, así que la caché del firmante empieza vacía. Compruébalo con `Init Duration` en Logs.
+5. **Fases:** `submit`, `sample` y `cashier` concurrentes; `verify` al menos 15 minutos después del fin de la ventana (H16).
+   - El intervalo de caja distribuye las 20 muestras en toda la importación.
+   - Se acredita el corte con `checkpointCut = 5000`, la reanudación y el `IMPORT` `DONE`.
+6. **Retirada del contexto:** al terminar, pase o falle, redespliega Stage 2 sin contexto desde el mismo SHA y verifica la ausencia de la variable. Si la importación no progresa, conserva la evidencia, retira el contexto y detente sin purgar ni alterar checkpoints.
+7. **Evidencia:** solo agregados y huellas, sin claves de acceso, ARN, IDs de cuenta ni datos personales.
+8. **Cierre:** #115 se cierra con la evidencia, después de que yo revise los resultados de P-15. #83 se cierra con el cierre operativo de la etapa 4.
+
+### Mutaciones de esta revisión
+
+Cada mutación usa una extracción independiente con `git archive`, `PYTHONPATH=<copia>/src:<copia>` y `PYTHONDONTWRITEBYTECODE=1`, sin `__pycache__`. Cada una tiene control previo en verde.
+
+| ID | Commit | Mutación | Resultado |
+|---|---|---|---|
+| A1 | `116bd31` | Simulación positiva sin `EnclosingOperation` | Detectada |
+| A2 | `116bd31` | `_inside` siempre verdadero | Detectada |
+| A3 | `116bd31` | STS hasta 601/s | Detectada |
+| A4 | `116bd31` | Sin coherencia entre contadores | Detectada |
+| A5 | `116bd31` | Sin la segunda guarda (V10) | Detectada |
+| A6 / A6d | `116bd31` | Quitar la guarda `in_flight` | Sobrevive. Equivalente por `idle_condition` |
+| A6b / A6c | `116bd31` | Consumir 1043 sin reintento (V12) | Detectada |
+| A7 | `116bd31` | Preflight sin `permits` | Detectada |
+| A8 | `116bd31` | Aceptar dos pares `RECEIVED` | Detectada |
+| A9 | `116bd31` | Sin tráfico masivo concurrente | Detectada |
+| A10 | `116bd31` | Sin etiqueta del anchor (c18) | Detectada |
+| A11 | `116bd31` | Aviso autorizado duplicado (V11) | Detectada |
+| A12 | `116bd31` | Serie sin validar | Detectada |
+| A13 | `116bd31` | Recepciones extra aceptadas | Detectada |
+| A14 | `116bd31` | Historial DLQ ignorado | Detectada |
+| B1–B6 | `b242477` | Puertas y corte de `ImportHalt` y CDK | Las seis detectadas |
+| C1 | `18f052b` | Identidad de `PilotRoute10` | Detectada |
