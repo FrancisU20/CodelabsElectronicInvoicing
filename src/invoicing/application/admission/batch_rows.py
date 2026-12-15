@@ -56,12 +56,7 @@ class BatchRows:
     def _row(self, entry: PayloadValue, *, inline: bool) -> bytes:
         if self.count >= MANIFEST_MAX_ROWS:
             raise ValueError("Too many batch rows")
-        if not isinstance(entry, dict) or entry.get("documentType") != self._family:
-            raise ValueError("Invalid batch row family")
-        canonical = canonicalize_document(entry, self._family, defer_policy=True)
-        normalized, external = validate_document_shape(
-            normalize_payload(canonical), self._family, defer_policy=True
-        )
+        normalized, external = normalize_batch_row(entry, self._family)
         if external in self._external_ids:
             raise ValueError("Repeated external ID")
         number = InvoiceNumber.read(self._scope, normalized, self._family)
@@ -70,3 +65,12 @@ class BatchRows:
             self.inline.append(normalized.copy())
         normalized["fechaEmision"] = number.issue_date.isoformat()
         return canonical_json_bytes(normalized)
+
+
+def normalize_batch_row(
+    entry: PayloadValue, family: DocumentFamily
+) -> tuple[dict[str, JsonValue], str]:
+    if not isinstance(entry, dict) or entry.get("documentType") != family:
+        raise ValueError("Invalid batch row family")
+    canonical = canonicalize_document(entry, family, defer_policy=True)
+    return validate_document_shape(normalize_payload(canonical), family, defer_policy=True)

@@ -22,6 +22,7 @@ def outbox(runtime: Runtime) -> OutboxPublisher:
         if runtime.settings.get("DISPATCH_LANE") == DispatchLane.BULK
         else "INTERACTIVE_QUEUE"
     )
+    import_url = runtime.settings.get("IMPORT_QUEUE")
     return OutboxPublisher(
         runtime.store,
         FairQueue(client, runtime.settings[dispatch_queue]),
@@ -29,6 +30,7 @@ def outbox(runtime: Runtime) -> OutboxPublisher:
         OutboxTiming(timedelta(seconds=CLAIM_SECONDS), timedelta(seconds=PUBLICATION_SECONDS)),
         observer=runtime.observer,
         authorization_queue=FairQueue(client, runtime.settings["AUTHORIZATION_QUEUE"]),
+        import_queue=FairQueue(client, import_url) if import_url else None,
         delivery_queue=FairQueue(client, runtime.settings["DELIVERY_QUEUE"]),
     )
 

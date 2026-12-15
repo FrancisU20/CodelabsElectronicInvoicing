@@ -3,13 +3,14 @@ from dataclasses import replace
 from datetime import timedelta
 from math import ceil
 
+from invoicing.application.admission.admission_records import BATCH_PREFIX, DOCUMENT_PREFIX
 from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.document_effects import IMPORT_OPERATION
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import (
-    DOCUMENT_PREFIX,
     INTENT_PREFIX,
     PUBLISHING,
     OutboxIntent,
@@ -44,9 +45,11 @@ class OutboxPublisher:
         observer: TransitionObserver,
         authorization_queue: Queue | None = None,
         delivery_queue: Queue | None = None,
+        import_queue: Queue | None = None,
     ) -> None:
         self._store = store
         self._queue = queue
+        self._import_queue = import_queue
         self._authorization_queue = authorization_queue
         self._delivery_queue = delivery_queue
         self._clock = clock
@@ -154,9 +157,9 @@ class OutboxPublisher:
         )
 
     def _read(self, key: StateKey, environment: FiscalEnvironment) -> OutboxIntent | None:
-        if not key.partition_key.startswith(DOCUMENT_PREFIX) or not key.sort_key.startswith(
-            INTENT_PREFIX
-        ):
+        if not key.partition_key.startswith(
+            (DOCUMENT_PREFIX, BATCH_PREFIX)
+        ) or not key.sort_key.startswith(INTENT_PREFIX):
             return None
         stored = self._store.get_strong(key)
         return OutboxIntent.read(stored, environment) if stored is not None else None
@@ -213,6 +216,8 @@ class OutboxPublisher:
         return self._finalize_publication(locked, published, delay)
 
     def _publication(self, intent: OutboxIntent) -> tuple[Queue, int] | None:
+        if intent.operation == IMPORT_OPERATION:
+            return (self._import_queue, 0) if self._import_queue is not None else None
         if intent.operation in DeliveryOperation:
             delivery = self._delivery_queue
             return (delivery, 0) if delivery is not None else None

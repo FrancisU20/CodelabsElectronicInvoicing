@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
-from invoicing.application.document_effects import INVOICE_OPERATION
+from invoicing.application.admission.admission_records import BATCH_PREFIX, DOCUMENT_PREFIX
+from invoicing.application.document_effects import IMPORT_OPERATION, INVOICE_OPERATION
 from invoicing.application.due_index import DUE_TIME
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.messaging.intent_message import IntentMessage
@@ -11,7 +12,6 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_value import StateScalar
 
 INTENT_PREFIX = "INTENT#"
-DOCUMENT_PREFIX = "DOC#"
 PUBLISHING = "publishing"
 
 
@@ -42,9 +42,9 @@ class OutboxIntent:
                 and type(revision) is int
                 and state in IntentStatus
             ):
-                expected = StateKey(
-                    f"{DOCUMENT_PREFIX}{resource_id}", f"{INTENT_PREFIX}{intent_id}"
-                )
+                operation = stored.attributes.get("operation", INVOICE_OPERATION)
+                prefix = BATCH_PREFIX if operation == IMPORT_OPERATION else DOCUMENT_PREFIX
+                expected = StateKey(f"{prefix}{resource_id}", f"{INTENT_PREFIX}{intent_id}")
                 if stored.key != expected:
                     return None
                 version = stored.attributes.get("version")
@@ -53,7 +53,6 @@ class OutboxIntent:
                 if "version" in stored.attributes and type(version) is not int:
                     return None
                 request_id = stored.attributes.get("deliveryRequestId")
-                operation = stored.attributes.get("operation", INVOICE_OPERATION)
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
                 return cls(
