@@ -90,3 +90,53 @@ El checkpoint siguió en 10.000 y la consulta de las 17:24 UTC devolvió 286 fil
 El reconciliador registró 1.515 Throttles, dos AsyncEventsDropped y cero Errors en 17 periodos de un minuto. En la lectura de las 17:23 UTC se observaron tres mensajes en su DLQ y uno en la DLQ de issue-bulk. Ambas alarmas estaban activas a las 17:24 UTC. No se inspeccionaron sobres de las colas ni se atribuyó causalidad individual a los mensajes. Las consultas de logs de los cinco consumidores hasta las 17:23 UTC no mostraron intent_consumer_failure con error_type. No se ejecutó ningún move task.
 
 La recuperación del importador está acreditada. El drenaje operativo permanece abierto. Faltan el estado terminal de todas las filas, closedAt, countsAreFinal, el cotejo al cierre de las series y el feed, las doce colas vacías y las alarmas de DLQ en OK. El lote sigue bajo procesamiento automático. No se activó el corte de prueba ni se envió otra carga. Esta evidencia pertenece a la recuperación y no constituye una repetición de P-15.
+
+## Drenaje del lote anterior
+
+### Intento detenido en Foundation · 16 de diciembre de 2026 UTC
+
+**Recuperación incompleta.** La ventana se autorizó el 15 de diciembre de 2026, hora de Ecuador. STS confirmó el perfil `codelabs-invoicing-dev` en `us-east-1`. Se utilizó un worktree limpio en HEAD separado en `4f88466`. Las cuatro plantillas desplegadas coincidían en todos sus recursos con la síntesis de `1e21bdd`. El candidato se sintetizó sin contexto de corte y sin búsquedas. El `aws:asset:path` previsto para `issue-bulk` fue `../asset.c55f6d3a693e0dbbe69d12dace276cba5c254616201db034412f2ccccae223e4`. No llegó a desplegarse en Stage 2.
+
+### Fotografía previa · 03:40 UTC
+
+Huellas SHA-256 truncadas a 12 caracteres. Lote `f9efe4a9a443`, huella de admissionKey `9027dd6147dd`. Cabecera con 10.000 de 10.000 filas importadas, sin closedAt y con countsAreFinal falso. HeadObject confirmó anchor.json (versión con huella `ad34af2878d2`) y decision.json (`901d548b6903`), sin fecha de retención en la respuesta. ListObjectVersions contó cero versiones con más de 96 días en admissions/. No se leyeron contenidos.
+
+| Estado | Filas | Documentos |
+| --- | ---: | ---: |
+| AUTHORIZED | 288 | 288 |
+| ORDER_HOLD | 9.706 | 9.706 |
+| ACCEPTED | 3 | 3 |
+| SIGNED | 2 | 2 |
+| NUMBER_CLAIMED | 1 | 1 |
+
+Lecturas fuertes, sin discrepancias entre fila y documento. 9.716 intenciones INVOICE en PUBLISHED. Feed con lastSeq 21.719. Las cuatro series tenían 2.500 documentos cada una, sin congelación ni openGap ni gapDocumentId. En orden de primera aparición, las parejas nextToDispatch y turnVersion fueron (70, 139), (74, 146), (74, 147) y (74, 147). Había intento en vuelo en la primera, tercera y cuarta serie.
+
+| Consumidor SQS | Huella del UUID | Estado |
+| --- | --- | --- |
+| issue-bulk | 193a9e7bec65 | Disabled, concurrencia máxima 2 |
+| issue-interactive | bc163a4431a7 | Enabled |
+| authorization-poller | ce68d00afa23 | Enabled |
+| delivery-worker | 48b7381f00ca | Enabled |
+| batch-importer | 47c2da46e2c7 | Enabled |
+
+ReconcileDue deshabilitada. Control de correo OPEN. De las 50 alarmas métricas observadas, 48 en OK y dos en ALARM, las de ambas DLQ con mensajes.
+
+| Cola | Visibles | En vuelo | Retrasados | Última edad disponible en segundos |
+| --- | ---: | ---: | ---: | ---: |
+| issue-bulk | 42.626 | 0 | 0 | 37.428 |
+| issue-bulk-dlq | 1 | 0 | 0 | 38.327 |
+| reconciler-dlq | 30 | 0 | 0 | 37.137 |
+| issue-interactive, authorization-poller, batch-importer y delivery-worker, cada una | 0 | 0 | 0 | 0 |
+| DLQ de esas cuatro colas y outbox-dlq, cada una | 0 | 0 | 0 | Sin muestra en 10 minutos |
+
+La intención de issue-bulk-dlq con huella `35f6ff5ac0fa` corresponde al lote. En reconciler-dlq, huella conjunta de los identificadores sanitizados ordenados `8469374c2a04`, 24 eventos tenían cursor nulo y seis conservaban posiciones DOC/INTENT del paginador anterior. Cinco correspondían a WATCH (particiones 0, 1, 7 y dos en 8) y uno a WORK (10). Se validó el formato con ReconcileCursor. La lectura de sobres alteró temporalmente la visibilidad. No se recondujo, borró ni purgó ningún mensaje. Antes de conciliar esos eventos sigue siendo necesario acreditar una pasada completa de las 32 posiciones sin cursor.
+
+### Comparación y detención
+
+El diff de plantilla mostró en Foundation la política administrada sin vincular RestoreInventoryAccess, ciclo de 400 días de restores/ y denegación de bypass en admissions/ del Journal. Sin cambios de cifrado ni de configuración de Object Lock. Stage 2 incluía el barrido diario con sus recursos y alarma de throttling, SourcePayloadUnavailable, BulkPressure, ReconcileRecordFailure, los permisos previstos de api y reconciler, los 18 paquetes existentes con el inventario privado y la versión y alias del adaptador. Sin AdmissionSweepFailure ni AdmissionSweepErrors. Simuladores y OIDC sin diferencias. Evidence quedó fuera del despliegue.
+
+A las 03:44:28 UTC, RestoreInventoryAccess falló con HTTP 403 AccessDenied en iam:CreatePolicy. CloudFormation canceló la actualización de JournalPolicy e inició la reversión. La simulación de permisos de solo lectura sobre el recurso fallido indicó implicitDeny para creación, consulta, versiones, etiquetado y eliminación. El alcance de identidades de infra/bootstrap_policy.py no incluye esa política administrada. Se requiere revisar el permiso mínimo del rol de ejecución y su reversión antes de un nuevo intento. No se modificaron permisos manualmente ni se reintentó.
+
+A las 03:47:16 UTC Foundation terminó en UPDATE_ROLLBACK_COMPLETE. Tras la reversión, los recursos de las cuatro plantillas coincidieron de nuevo con la síntesis de 1e21bdd. Los UUID y estados de los mappings se conservaron, ReconcileDue siguió deshabilitada y las alarmas mantuvieron sus estados. Las versiones del anchor y de la decisión seguían siendo las mismas. Tras vencer la visibilidad de las lecturas, las colas afectadas mantenían 42.626, 1 y 30 mensajes visibles respectivamente, sin mensajes en vuelo ni retrasados.
+
+No se desplegó Stage 2 ni se reanudó el consumo masivo. Quedan pendientes el drenaje y la conciliación por clave, serie, feed e intención, el cierre y la verificación de retención hasta closedAt más 90 días, las DLQ, las alarmas, el consumo y la primera ejecución del barrido en las 24 horas siguientes a su despliegue. No se inició el segundo despliegue, la escalera ni P-15. Esta evidencia documenta el bloqueo y no acredita capacidad ni retención efectiva.
