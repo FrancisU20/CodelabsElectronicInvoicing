@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from invoicing.application.due_index import DUE_SHARDS, epoch_ms
 from invoicing.application.reconcile_failure import report_failure
@@ -32,7 +32,11 @@ class ReconciliationWindow:
     observer: TransitionObserver | None = None
 
     def run(
-        self, visit: Callable[[tuple[StateKey, ...]], None], *, lookahead: timedelta = timedelta()
+        self,
+        visit: Callable[[tuple[StateKey, ...]], None],
+        *,
+        lookahead: timedelta = timedelta(),
+        deadline: datetime | None = None,
     ) -> int:
         if not 0 <= self.shard < DUE_SHARDS:
             raise ValueError("Invalid shard")
@@ -46,7 +50,7 @@ class ReconciliationWindow:
             start = _start(stored, window, instant)
         except ValueError as error:
             report_failure("reconcile_checkpoint_invalid", key, error, self.observer)
-            return self._restart(stored, visit, lookahead)
+            return self._restart(stored, visit, lookahead, deadline)
         if start is None:
             return 0
         version, cursor = start
@@ -64,13 +68,14 @@ class ReconciliationWindow:
         expected = _owner(stored, version)
         if not self._save(StatePatch(key, lease, (expected,))):
             return 0
-        return self._consume(visit, key, (version + 1, horizon, PAGE_BUDGET), page)
+        return self._consume(visit, key, (version + 1, horizon, PAGE_BUDGET, deadline), page)
 
     def _restart(
         self,
         stored: StateItem | None,
         visit: Callable[[tuple[StateKey, ...]], None],
         lookahead: timedelta,
+        deadline: datetime | None,
     ) -> int:
         if stored is None:
             return 0
@@ -88,27 +93,30 @@ class ReconciliationWindow:
         if not self._save(StatePatch(stored.key, reset, (expected,))):
             return 0
         page = self.store.query_due(f"DUE#{self.environment}#{self.shard:02d}", horizon, None)
-        return self._consume(visit, stored.key, (version + 1, horizon, PAGE_BUDGET), page)
+        return self._consume(visit, stored.key, (version + 1, horizon, PAGE_BUDGET, deadline), page)
 
     def _consume(
         self,
         visit: Callable[[tuple[StateKey, ...]], None],
         key: StateKey,
-        position: tuple[int, int, int],
+        position: tuple[int, int, int, datetime | None],
         page: DuePage,
     ) -> int:
-        version, horizon, remaining = position
+        version, horizon, remaining, deadline = position
         visit(page.keys)
         cursor = page.cursor
-        changes = _checkpoint(cursor, version + 1, remaining == 1)
+        stop = remaining == 1 or (deadline is not None and self.clock.now() >= deadline)
+        changes = _checkpoint(cursor, version + 1, stop)
         expected = StateCondition(equal={"version": version})
         if not self._save(StatePatch(key, changes, (expected,))):
             return 0
-        if not cursor or remaining == 1:
+        if not cursor or stop:
             return 1
         shard = f"DUE#{self.environment}#{self.shard:02d}"
         following = self.store.query_due(shard, horizon, cursor)
-        return 1 + self._consume(visit, key, (version + 1, horizon, remaining - 1), following)
+        return 1 + self._consume(
+            visit, key, (version + 1, horizon, remaining - 1, deadline), following
+        )
 
     def _save(self, patch: StatePatch) -> bool:
         try:

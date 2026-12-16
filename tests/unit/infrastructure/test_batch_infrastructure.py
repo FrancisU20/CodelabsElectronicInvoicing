@@ -1,5 +1,6 @@
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import pytest
 from aws_cdk import App, Stack, Stage
@@ -7,6 +8,7 @@ from aws_cdk.assertions import Match, Template
 
 from infra.app import create_app
 from infra.settings import Targets
+from invoicing.composition import reconcile
 from tests.unit.infrastructure.test_stage2 import _actions, _role_policies, _template
 
 IMPORTER = "batch-importer"
@@ -260,3 +262,24 @@ def test_load_restart_switch_exists_only_in_dev_with_context(
 
     assert switches(infrastructure) == {}
     assert switches(enabled) == {WORKER: f"{run}:5000"}
+
+
+@pytest.mark.arch("§8 §11")
+def test_reconciler_fanout_fits_reserved_concurrency(deployment: Template) -> None:
+    name = {"Properties": {"FunctionName": "invoicing-dev-reconciler"}}
+    (worker,) = deployment.find_resources("AWS::Lambda::Function", name).values()
+    properties = worker["Properties"]
+    configured = properties["Environment"]["Variables"]["RECONCILE_FANOUT"]
+    fanout = int(configured)
+    assert 1 <= fanout <= 32
+    assert properties["ReservedConcurrentExecutions"] >= fanout + 2
+    runtime = Mock(settings={"RECONCILE_FANOUT": configured, "AWS_LAMBDA_FUNCTION_NAME": "fixture"})
+    with (
+        patch.object(reconcile, "_runtime", return_value=(runtime, Mock())),
+        patch.object(reconcile, "_sample_control"),
+    ):
+        reconcile.handler({"scheduled": True}, None)
+    calls = runtime.session.client.return_value.invoke.call_args_list
+    assert [loads(invocation.kwargs["Payload"]) for invocation in calls] == [
+        {"group": group} for group in range(fanout)
+    ]

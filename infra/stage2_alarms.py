@@ -12,6 +12,7 @@ from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAI
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.application.reconcile_failure import FAILURE_METRIC, SWEEP_FAILURE
+from invoicing.application.reconciliation_round import POSITION_DEFERRED
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
@@ -44,6 +45,7 @@ def create_alarms(
 ) -> None:
     alarms = (
         _feed_conflicts(scope, deployment),
+        _alarm(scope, POSITION_DEFERRED, _metric(deployment, POSITION_DEFERRED), 1, periods=3),
         *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
         _alarm(
             scope,
@@ -110,7 +112,6 @@ def _function_alarms(
         *(
             _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
             for name, function in functions.items()
-            if name != "reconciler"
         ),
         _alarm(
             scope,
@@ -120,7 +121,8 @@ def _function_alarms(
                 statistic="Maximum",
                 period=Duration.minutes(1),
             ),
-            Duration.seconds(300).to_milliseconds(),
+            Duration.seconds(60).to_milliseconds(),
+            periods=2,
             comparison=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
         ),
         *(

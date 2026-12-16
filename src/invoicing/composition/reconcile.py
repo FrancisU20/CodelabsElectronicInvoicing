@@ -1,6 +1,7 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from functools import cache
 
+from aws_lambda_powertools import Logger
 from aws_lambda_powertools.metrics import MetricUnit
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
@@ -18,19 +19,23 @@ from invoicing.application.delivery.suppression_replay import SuppressionReplay
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.dispatch.rejection_monitor import RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
-from invoicing.application.due_index import DUE_SHARDS, DUE_TIME, epoch_ms
+from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
 from invoicing.application.reconcile_failure import isolate_record
+from invoicing.application.reconciliation_round import POSITION_DEFERRED, ReconciliationRound
 from invoicing.application.reconciliation_window import ReconciliationWindow
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
 from invoicing.composition.reconcile_cursor import ReconcileCursor
+from invoicing.composition.reconcile_group import FANOUT_SETTING, ReconcileGroup
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.services.control_unavailable import ControlUnavailable
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.state.state_key import StateKey
 
+LOGGER = Logger(service="invoicing")
+RECONCILE_GROUP_BUDGET = timedelta(seconds=40)
 PENDING_ALERT = timedelta(minutes=5)
 COMMITTED_ALERT = timedelta(minutes=2)
 
@@ -64,36 +69,74 @@ def _runtime() -> tuple[Runtime, DueReconciler]:
 
 def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, reconciler = _runtime()
+    if isinstance(event, dict) and "shard" in event:
+        page = ReconcileCursor.from_event(event)
+        _position(runtime, reconciler, page, None)
+        return {}
+    worker = ReconciliationRound(
+        int(runtime.settings[FANOUT_SETTING]), runtime.clock, runtime.environment, runtime.observer
+    )
     if event == {"scheduled": True}:
         _sample_control(runtime)
-        tuple(map(lambda shard: _enqueue_shard(runtime, shard), range(DUE_SHARDS)))
+        _schedule(runtime, worker.fanout)
         return {}
-    page = ReconcileCursor.from_event(event)
+    _group(runtime, reconciler, worker, ReconcileGroup.from_event(event))
+    return {}
+
+
+def _group(
+    runtime: Runtime, reconciler: DueReconciler, worker: ReconciliationRound, event: ReconcileGroup
+) -> None:
+    deadline = runtime.clock.now() + RECONCILE_GROUP_BUDGET
+
+    def execute(shard: int, monitor: bool) -> int:
+        return _position(runtime, reconciler, ReconcileCursor(shard, monitor=monitor), deadline)
+
+    visited, deferred, failed, pages = worker.run(event.group, deadline, execute)
+    if deferred:
+        runtime.observer.publish(POSITION_DEFERRED, deferred, MetricUnit.Count)
+    LOGGER.info(
+        "reconcile_group",
+        extra={
+            "group": event.group,
+            "visited": visited,
+            "deferred": deferred,
+            "failed": failed,
+            "pages": pages,
+        },
+    )
+
+
+def _position(
+    runtime: Runtime, reconciler: DueReconciler, page: ReconcileCursor, deadline: datetime | None
+) -> int:
     window = ReconciliationWindow(
         runtime.store, runtime.clock, runtime.environment, page.shard, runtime.observer
     )
     if page.monitor:
-        window.run(lambda keys: _watch_admissions(runtime, keys), lookahead=ADMISSION_TIMEOUT)
-    else:
-        window.run(lambda keys: _work(reconciler, runtime, keys))
-    return {}
+        return window.run(
+            lambda keys: _watch_admissions(runtime, keys),
+            lookahead=ADMISSION_TIMEOUT,
+            deadline=deadline,
+        )
+
+    def visit(keys: tuple[StateKey, ...]) -> None:
+        reconciler.reconcile_page(runtime.environment, keys)
+
+    return window.run(visit, deadline=deadline)
 
 
-def _work(reconciler: DueReconciler, runtime: Runtime, keys: tuple[StateKey, ...]) -> None:
-    reconciler.reconcile_page(runtime.environment, keys)
+def _schedule(runtime: Runtime, fanout: int) -> None:
+    client = runtime.session.client("lambda")
 
+    def schedule(group: int) -> None:
+        client.invoke(
+            FunctionName=runtime.settings["AWS_LAMBDA_FUNCTION_NAME"],
+            InvocationType="Event",
+            Payload=canonical_json_bytes(ReconcileGroup(group).event()),
+        )
 
-def _enqueue_shard(runtime: Runtime, shard: int) -> None:
-    _schedule(runtime, ReconcileCursor(shard))
-    _schedule(runtime, ReconcileCursor(shard, monitor=True))
-
-
-def _schedule(runtime: Runtime, page: ReconcileCursor) -> None:
-    runtime.session.client("lambda").invoke(
-        FunctionName=runtime.settings["AWS_LAMBDA_FUNCTION_NAME"],
-        InvocationType="Event",
-        Payload=canonical_json_bytes(page.event()),
-    )
+    tuple(map(schedule, range(fanout)))
 
 
 def _sample_control(runtime: Runtime) -> None:

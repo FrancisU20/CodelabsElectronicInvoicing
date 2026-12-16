@@ -349,27 +349,6 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     assert {
         alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
-    reconciler = _function_ref(stage2, "reconciler")
-    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
-    assert not stage2.find_resources(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Properties": {
-                "MetricName": "Throttles",
-                "Dimensions": reconciler_dimensions,
-            }
-        },
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "AsyncEventAge",
-            "Dimensions": reconciler_dimensions,
-            "Statistic": "Maximum",
-            "Threshold": 300_000,
-            "ComparisonOperator": "GreaterThanThreshold",
-        },
-    )
     error_alarms = stage2.find_resources(
         "AWS::CloudWatch::Alarm",
         {
@@ -1143,3 +1122,41 @@ def test_feed_conflict_alarm_uses_conflicts_per_write(stage2: Template) -> None:
         for entry in metrics
         if (source := entry.get("MetricStat"))
     } == {"conflicts": ("FeedWriteConflict", 300, "Sum"), "writes": ("FeedWrite", 300, "Sum")}
+
+
+@pytest.mark.arch("§8 §11")
+def test_reconciler_throttles_and_event_age_are_alarmed(stage2: Template) -> None:
+    reconciler = _function_ref(stage2, "reconciler")
+    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
+    assert stage2.find_resources(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Properties": {
+                "MetricName": "Throttles",
+                "Dimensions": reconciler_dimensions,
+            }
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "AsyncEventAge",
+            "Dimensions": reconciler_dimensions,
+            "Statistic": "Maximum",
+            "Threshold": 60_000,
+            "Period": 60,
+            "EvaluationPeriods": 2,
+            "ComparisonOperator": "GreaterThanThreshold",
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcilePositionDeferred",
+            "Threshold": 1,
+            "Period": 60,
+            "EvaluationPeriods": 3,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )

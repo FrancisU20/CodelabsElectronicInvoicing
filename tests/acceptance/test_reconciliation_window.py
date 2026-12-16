@@ -203,3 +203,23 @@ def test_watch_page_isolates_a_failing_admission(caplog: pytest.LogCaptureFixtur
     assert re.fullmatch("[a-f0-9]{12}", vars(failure)["keyHash"])
     assert vars(failure)["error_type"] == "ValueError"
     assert "unreadable admission" not in caplog.text and "beta" not in caplog.text
+
+
+def test_window_stops_between_pages_at_the_deadline_and_releases_the_lease() -> None:
+    window, clock = _window(2 * DUE_PAGE_SIZE + 1)
+    visited: list[StateKey] = []
+    budget = timedelta(seconds=40)
+
+    def process(keys: tuple[StateKey, ...]) -> None:
+        visited.extend(keys)
+        clock.advance(budget)
+
+    assert window.run(process, deadline=clock.now() + budget) == 1
+    checkpoint = window.store.get_strong(StateKey(f"RECONCILE#{ENVIRONMENT}", "WORK#00"))
+    assert checkpoint is not None
+    assert checkpoint.attributes["leaseUntil"] == 0
+    assert "position" in checkpoint.attributes
+    assert len(visited) == DUE_PAGE_SIZE
+    clock.advance(MINUTE - budget)
+    assert window.run(visited.extend) == 2
+    assert len(visited) == len(set(visited)) == 2 * DUE_PAGE_SIZE + 1
