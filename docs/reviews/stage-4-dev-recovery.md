@@ -1244,3 +1244,73 @@ Ninguna. La corrección permite cumplir §8 tal como está escrita.
 3. **Paso 4:** «Autorizo las ventanas de recuperación de dev con el procedimiento de la quinta revisión de stage-4-dev-recovery.md».
 
 Las frases de `reconciler-dlq` y de IAM siguen como en la segunda revisión §12, después del cierre.
+
+# Validación de las lecturas L1 a L6
+
+**Dictamen:** **lecturas validadas.** PR #203 (`c17dbc4`) aprobado y se puede fusionar. **H-R11 queda confirmado.**
+
+El segundo despliegue **sigue sin autorizar**: falta corregir H-R12 ([dictamen de #202](issue-202.md)). El lote sigue abierto. Revisé el informe y su coherencia con el código, sin acceder a AWS.
+
+## Resultado por lectura
+
+| # | Dictamen | Motivo |
+|---|---|---|
+| L1 | **Confirma H-R11** | 27 descartes en `issue-bulk`, también en los minutos previstos, 04:51 y 14:40 |
+| L2 | Válida | `Terminate` en las tres funciones esperadas y `Allow` en las otras tres |
+| L3 | **Confirma el choque tras el SOAP** | Ver abajo |
+| L4 | Válida | 16 RETRY y 16 diferimientos por cadena, todos en recepción 1. Ninguno posterior a las 14:40:19 |
+| L5 | **Confirma que los mensajes eran heredados** | Los cuatro se enviaron antes de las 14:38:41 y conservan `Lineage` |
+| L6 | Válida | Las cuatro intenciones están DONE. Esos mensajes no tienen trabajo pendiente |
+
+## Los 27 descartes cuadran con cada mensaje
+
+Es una reconstrucción a partir de sumas por minuto y de las horas de envío de L5. La métrica no identifica mensajes.
+
+| Origen | Minutos | Descartes |
+|---|---|---:|
+| 35f6ff5ac0fa | 15/12, de 16:30 a 16:54 cada 6 minutos | 5 |
+| b786876aa838, ede7df5482cc y 269b4cae2e6a | 04:51, 04:57, 05:03, 05:09 y 14:39 | 15 |
+| Un cuarto mensaje heredado, sin identificar | 04:57, 05:03, 05:09, 14:39 y 14:45 | 5 |
+| Las cadenas de los turnos 154 y 127 | 14:40 | 2 |
+| **Total** | | **27** |
+
+**Qué demuestra:**
+- Los cinco descartes del día 15, separados seis minutos y seguidos de la DLQ, muestran que cada bloqueo espera los 360 s y consume una recepción. Era el dato que AWS no documenta.
+- Tres mensajes hicieron su quinta recepción a las 14:39 y llegaron a la DLQ unos seis minutos después. Son los tres ingresos que detuvieron la ventana.
+- H-R11 también explica el mensaje de la DLQ del incidente original, del 15/12.
+
+## L3 · Turno 96
+
+El informe es prudente al decir que la proximidad temporal no prueba la causa. El código permite cerrarlo por eliminación:
+- `sendLeaseUntil` (14:41:11.764) menos 90 s da las 14:39:41.764: el espacio se tomó dentro de esa misma invocación.
+- Cualquier diferimiento habría dejado un `dispatch_deferred`, y no hay ninguno.
+- Existe `result.json`. Un RETRY sin diferimiento, después de archivar el resultado, solo sale de una transacción de finalización rechazada.
+
+`LastModified` (14:39:43) es posterior en menos de un segundo al conflicto (14:39:42.661). Con precisión de segundos y relojes distintos, no contradice el orden, que el código garantiza.
+
+El segundo conflicto (14:39:34.845) más 360 s coincide con los APPLIED de las 14:45:34. Es compatible con otro choque que también pagó la espera completa.
+
+## Consecuencias para la próxima ventana
+
+Sustituye a la previsión de mensajes heredados de §7:
+- **Se espera un ingreso heredado en `issue-bulk-dlq`, de 4 a 5, en los primeros minutos.** El cuarto mensaje ya agotó sus cinco recepciones, y SQS lo moverá en la próxima lectura. No detiene la ventana si su `SentTimestamp` es anterior a la habilitación y su intención está DONE o PUBLISHED con `dueAt`.
+- **Un segundo ingreso heredado** se investiga antes de continuar. El límite D + N se reduce a **D + 1**.
+- Los otros cuatro mensajes de la cola corresponderían a los turnos 154, 127, 96 y 107, todos con margen.
+- `ReceiveMessage` sobre `issue-bulk` sigue prohibido.
+
+## Estado de los hallazgos
+
+| # | Estado |
+|---|---|
+| H-R11 | Causa confirmada y corrección aprobada. Se cierra en dev con una ventana sin muestras de `RecursiveInvocationsDropped` |
+| H-R12 | **Abierto.** Mi especificación no cubría la segunda recepción. Corrección en [issue-202.md](issue-202.md) |
+| H-R13 | Corregido con el límite D + 1 |
+
+## Requisitos pendientes del segundo despliegue
+
+1. Corrección de H-R12 en #204 y dictamen aprobado.
+2. #203 y #204 fusionados a dev, con Quality en verde.
+3. Diff de síntesis igual al de §7.
+4. La frase de Francisco para el paso 3 de la quinta revisión.
+
+El cierre de la recuperación, la política IAM, la escalera y P-15 siguen pendientes y sin autorizar.
