@@ -7,10 +7,12 @@ import pytest
 from lxml import etree
 
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.close_rejected_case import CloseRejectedCase
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
 from invoicing.application.admission.credit_tax_bases import INVOICE_VAT_BASE, RESERVED_VAT_BASE
 from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID
+from invoicing.application.admission.retention_window import FINAL_AT
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
@@ -510,3 +512,41 @@ def _process_revision(rig: SigningTestRig, document: str) -> None:
         assert rig.series.worker.process(key, SCOPE.environment, 2) is OutboxEffectOutcome.APPLIED
 
     tuple(map(process, range(3)))
+
+
+@pytest.mark.arch("§7.4 §7.5")
+@pytest.mark.parametrize("transition", ["authorized", "not_authorized", "conflict", "closed"])
+def test_terminal_transitions_record_final_at(rig: SigningTestRig, transition: str) -> None:
+    series = rig.series
+    match transition:
+        case "authorized":
+            document = _authorized_invoice(rig)
+        case "not_authorized":
+            document, _receiver = _nat_52(rig)
+        case "conflict":
+            series.initializer.execute(SERIES, CUT)
+            document = series.admit(1042, issue_date="09/12/2026")
+            assert series.start(document) == OutboxEffectOutcome.APPLIED
+        case "closed":
+            document = _returned(rig)
+            assert CloseRejectedCase(series.state, series.clock).execute(
+                SCOPE.target,
+                document,
+                CorrectionClass.NOT_CORRECTABLE,
+                "synthetic-case",
+                operator="synthetic-operator",
+            )
+        case _:
+            pytest.fail("Unknown transition")
+    assert (
+        series.attributes(document_header_key(document))[FINAL_AT] == series.clock.now().isoformat()
+    )
+
+
+@pytest.mark.arch("§7.4 §7.5")
+def test_correction_clears_final_at(rig: SigningTestRig) -> None:
+    document, _receiver = _nat_52(rig)
+    header = document_header_key(document)
+    assert FINAL_AT in rig.series.attributes(header)
+    assert _correct(rig, document, "retention").status_code == 202
+    assert FINAL_AT not in rig.series.attributes(header)

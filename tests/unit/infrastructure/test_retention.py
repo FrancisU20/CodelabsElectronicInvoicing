@@ -2,6 +2,8 @@ import pytest
 from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Match, Matcher, Template
 
+from invoicing.application.admission.retention_window import INITIAL_RETENTION
+
 FISCAL_EXPIRY_DAYS = 2557
 OIDC_HOST = "token.actions.githubusercontent.com"
 DEV_SUBJECT = "repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780:ref:refs/heads/dev"
@@ -118,3 +120,43 @@ def test_inventory_policy_is_scoped_to_restore_coordinator(dev_foundation: Templ
     assert writing["Action"] == "s3:PutObject" and "restores/*" in str(writing["Resource"])
     assert "admissions/" not in str(writing["Resource"])
     assert "kms:ViaService" in encryption["Condition"]["StringEquals"]
+
+
+@pytest.mark.arch("§7.5 §12")
+def test_admission_retention_cannot_be_bypassed(
+    dev_foundation: Template, prod_foundation: Template, evidence: Template
+) -> None:
+    def protected(template: Template) -> set[str]:
+        return {
+            name
+            for name, policy in template.find_resources("AWS::S3::BucketPolicy").items()
+            for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+            if statement["Effect"] == "Deny"
+            and "s3:BypassGovernanceRetention" in statement["Action"]
+            and "admissions/*" in str(statement["Resource"])
+            and "Journal" in name
+        }
+
+    assert len(protected(dev_foundation)) == len(protected(prod_foundation)) == 1
+    assert len(protected(evidence)) == 2
+
+
+@pytest.mark.arch("§7.5 §12")
+def test_replicated_admissions_outlive_object_lock_and_pitr(evidence: Template) -> None:
+    replicas = [
+        rule
+        for name, bucket in evidence.find_resources("AWS::S3::Bucket").items()
+        if "Journal" in name
+        for rule in bucket["Properties"]["LifecycleConfiguration"]["Rules"]
+        if rule.get("Prefix") == "admissions/" and rule["Status"] == "Enabled"
+    ]
+    assert len(replicas) == 2
+    pitr_days = 35
+    expected_days = 120
+    assert expected_days > max(INITIAL_RETENTION.days, pitr_days)
+    assert all(
+        rule["ExpirationInDays"]
+        == rule["NoncurrentVersionExpiration"]["NoncurrentDays"]
+        == expected_days
+        for rule in replicas
+    )

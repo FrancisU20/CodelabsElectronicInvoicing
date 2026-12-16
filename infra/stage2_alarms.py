@@ -7,10 +7,11 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
 from constructs import Construct
 
+from infra.stage2_functions import ADMISSION_SWEEPER
 from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
-from invoicing.application.reconcile_failure import FAILURE_METRIC
+from invoicing.application.reconcile_failure import FAILURE_METRIC, SWEEP_FAILURE
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
@@ -48,6 +49,18 @@ def create_alarms(
             scope,
             FAILURE_METRIC,
             _metric(deployment, FAILURE_METRIC).with_(period=Duration.minutes(5)),
+            1,
+        ),
+        _alarm(
+            scope,
+            SWEEP_FAILURE,
+            _metric(deployment, SWEEP_FAILURE).with_(period=Duration.days(1)),
+            1,
+        ),
+        _alarm(
+            scope,
+            "AdmissionSweepErrors",
+            functions[ADMISSION_SWEEPER].metric_errors(statistic="Sum", period=Duration.days(1)),
             1,
         ),
         *(_credits(scope, deployment, level) for level in (50, 20, 5)),

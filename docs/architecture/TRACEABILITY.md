@@ -396,3 +396,13 @@
 | --- | --- | --- |
 | §7.1 | Corrección T4.20 | `test_intent_with_out_of_range_recovery_hints_uses_the_base_timer`, `test_interactive_recovery_keeps_the_base_publication_window`, `test_long_bulk_deferral_is_not_a_missed_delivery` |
 | §7.1, §7.2, §8 | Recuperación gradual de envíos masivos | `test_bulk_recovery_backs_off_only_after_unconsumed_publications` |
+
+### Guardas de retención y restauración
+
+| Sección | Comportamiento | Pruebas |
+|---|---|---|
+| §7.4, §7.5, §12 | Aislamiento por grupo, métricas de operaciones efectivas y dos alarmas diarias | `test_admission_sweep_isolates_an_unexpected_object`, `test_admission_sweep_reports_deleted_and_extended_versions`, `test_admission_sweep_alarms_notify_operations` |
+| §7.4, §7.5 | Fecha terminal y retirada al corregir | `test_terminal_transitions_record_final_at`, `test_correction_clears_final_at` |
+| §7.5, §9, §12 | Protección contra bypass, borrado exclusivo y réplica a 120 días | `test_admission_retention_cannot_be_bypassed`, `test_only_the_sweeper_deletes_admission_versions`, `test_replicated_admissions_outlive_object_lock_and_pitr` |
+| §7.4, §7.5, §13 | Versiones sin decisión, abandono, sustitución y propietario inactivo | `test_admission_sweep_preserves_the_final_window_and_deletes_versions` |
+| §4.1, §6.2, §7.4.3 | El escritor obsoleto conserva el avance ajeno | `test_stale_enumerator_cannot_advance_the_restore_cursor` |

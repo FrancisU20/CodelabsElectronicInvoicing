@@ -20,7 +20,9 @@ from invoicing.application.admission.retention_window import (
     SCAN_AGE,
 )
 from invoicing.application.batch_counters import TERMINAL_STATES
+from invoicing.application.reconcile_failure import isolate_record
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.objects.object_version import ObjectVersion
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -34,10 +36,19 @@ OBSERVED = "retentionObservedAt"
 
 
 class AdmissionSweep:
-    def __init__(self, objects: ObjectStore, store: StateStore, now: datetime) -> None:
+    def __init__(
+        self,
+        objects: ObjectStore,
+        store: StateStore,
+        now: datetime,
+        observer: TransitionObserver | None = None,
+    ) -> None:
         self._objects = objects
         self._store = store
         self._now = now
+        self._observer = observer
+        self.deleted = 0
+        self.extended = 0
 
     def scan(
         self, environment: FiscalEnvironment, after: str, available: Callable[[], bool]
@@ -58,7 +69,9 @@ class AdmissionSweep:
                 resume = path + "/"
                 return False
             if all(version.created <= self._now - SCAN_AGE for version in versions):
-                self._review(path, environment, versions)
+                isolate_record(
+                    path, self._observer, lambda: self._review(path, environment, versions)
+                )
             return True
 
         deque(takewhile(process, ((path, tuple(entries)) for path, entries in groups)), maxlen=0)
@@ -78,16 +91,22 @@ class AdmissionSweep:
             final = self._final(AdmissionTarget(issuer, environment), owner, versions)
         until = final + FINAL_RETENTION if final else self._now + RENEWAL
         if until > self._now:
-            tuple(
-                map(lambda entry: self._objects.extend_retention(entry.reference, until), versions)
-            )
+            deque(map(lambda entry: self._extend(entry, until), versions), maxlen=0)
             return
         if any(
             (self._objects.protected_until(entry.reference) or until) > self._now
             for entry in versions
         ):
             return
-        tuple(map(lambda entry: self._objects.delete_version(entry.reference), versions))
+        deque(map(self._delete, versions), maxlen=0)
+
+    def _extend(self, entry: ObjectVersion, until: datetime) -> None:
+        if self._objects.extend_retention(entry.reference, until):
+            self.extended += 1
+
+    def _delete(self, entry: ObjectVersion) -> None:
+        self._objects.delete_version(entry.reference)
+        self.deleted += 1
 
     def _final(
         self, target: AdmissionTarget, owner: str, versions: tuple[ObjectVersion, ...]

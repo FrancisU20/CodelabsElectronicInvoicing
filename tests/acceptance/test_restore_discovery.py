@@ -129,3 +129,26 @@ def test_restore_inventory_rejects_a_count_change_during_freeze() -> None:
     assert not objects.get(RUN.prefix + "inventory/completed.json")
     with pytest.raises(ValueError, match="Conflicting restore plan"):
         worker.discover(restore)
+
+
+def test_stale_enumerator_cannot_advance_the_restore_cursor() -> None:
+    objects = MemoryObjectStore()
+    restore = _frozen(objects)
+    _record(objects, "first")
+    _record(objects, "second")
+    _record(objects, "third")
+    stale = AdmissionDiscovery(objects, RUN)
+    assert stale.discover(restore) == 3
+    restore.execute(RestoreStep.TABLE, lambda: 1)
+    restore.execute(RestoreStep.VALIDATE, lambda: 1, approval_digest=APPROVAL)
+    key = PREFIX + "cursor.json"
+    objects.put_if_absent(key, b"1")
+
+    def advance(target: AdmissionTarget, line: PlanLine) -> None:
+        assert target == TARGET and line.admission_key == "second"
+        assert AdmissionDiscovery(objects, RUN).apply(restore, lambda _target, _line: None) == 3
+
+    with pytest.raises(PreconditionFailed):
+        stale.apply(restore, advance)
+    current = objects.get(key)
+    assert current and current.content == b"3"
