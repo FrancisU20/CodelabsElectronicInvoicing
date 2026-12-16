@@ -304,3 +304,10 @@ def test_feed_writes_are_counted_only_after_commit() -> None:
     assert metrics == ["FeedWriteConflict"]
     store.transact((head, StatePatch(StateKey("FEED#fixture", "SEQ#fixture"), changes)))
     assert metrics == ["FeedWriteConflict", "FeedWrite"]
+    metrics.clear()
+    document = StatePatch(StateKey("DOC#fixture", "HEADER"), changes)
+    store.transact((document, head))
+    assert metrics == ["FeedWrite"]
+    metrics.clear()
+    store.transact((document, StatePatch(StateKey("DOC#other", "HEADER"), changes)))
+    assert metrics == []
