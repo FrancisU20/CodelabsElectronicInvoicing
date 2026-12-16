@@ -22,7 +22,7 @@ ORDINARY = MappingProxyType(
     {
         SeriesTurnState.IDLE: frozenset({SeriesTurnState.GAP_OPEN, SeriesTurnState.HELD}),
         SeriesTurnState.GAP_OPEN: frozenset({SeriesTurnState.HELD}),
-        SeriesTurnState.HELD: frozenset({SeriesTurnState.IDLE}),
+        SeriesTurnState.HELD: frozenset({SeriesTurnState.IDLE, SeriesTurnState.GAP_OPEN}),
     }
 )
 CONDITIONAL = MappingProxyType(

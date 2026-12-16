@@ -33,6 +33,8 @@ LEASE = "leaseUntil"
 CALLS = "calls"
 BULK_CALLS = "bulkCalls"
 OPEN_UNTIL = "openUntil"
+INTERACTIVE_SATURATION = "SoapLimiterSaturated"
+BULK_SATURATION = "BulkSoapLimiterSaturated"
 
 
 class SoapLimiter:
@@ -58,7 +60,11 @@ class SoapLimiter:
         lease = self._select_slots(permit, now)
         rate = self._rate(permit, now // MILLIS_PER_SECOND)
         if lease is None or rate is None:
-            self._observer.increment("SoapLimiterSaturated")
+            self._observer.increment(
+                INTERACTIVE_SATURATION
+                if permit.lane == DispatchLane.INTERACTIVE
+                else BULK_SATURATION
+            )
             return None
         operations = (
             _take_slot(
@@ -155,10 +161,12 @@ class SoapLimiter:
     def _select_slots(self, permit: DispatchPermit, now: int) -> SlotLease | None:
         settings = self._limits(permit)
         available = settings.environment_slots
+        issuer_capacity = settings.issuer_slots
         if permit.lane == DispatchLane.BULK:
             available -= settings.reserved_slots
+            issuer_capacity = max(1, issuer_capacity - settings.reserved_slots)
         environment_slot = self._available(permit.environment_partition, available, now)
-        issuer_slot = self._available(permit.issuer_partition, settings.issuer_slots, now)
+        issuer_slot = self._available(permit.issuer_partition, issuer_capacity, now)
         if environment_slot is None or issuer_slot is None:
             return None
         return SlotLease(

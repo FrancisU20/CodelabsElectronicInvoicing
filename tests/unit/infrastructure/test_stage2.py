@@ -8,7 +8,7 @@ from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
 from infra.app import create_app
-from infra.m2m_events import ISSUED, monitor_m2m, token_event_pattern
+from infra.m2m_events import ISSUED, monitor_m2m
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
 from infra.settings import Targets
@@ -43,7 +43,14 @@ def test_synthesized_dispatch_timeout_is_strictly_below_send_lease(stage2: Templ
 
 @pytest.mark.arch("§8")
 @pytest.mark.parametrize(
-    "lane", ["issue-interactive", "issue-bulk", "authorization-poller", "delivery-worker"]
+    "lane",
+    [
+        "issue-interactive",
+        "issue-bulk",
+        "authorization-poller",
+        "delivery-worker",
+        "batch-importer",
+    ],
 )
 def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template, lane: str) -> None:
     name = f"invoicing-dev-{lane}"
@@ -62,6 +69,16 @@ def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template,
     assert transport.get("FifoQueue", False) is False
     assert transport["VisibilityTimeout"] >= 6 * function["Timeout"]
     assert transport["RedrivePolicy"]["maxReceiveCount"] >= 5
+    role, _attribute = function["Role"]["Fn::GetAtt"]
+    (policy,) = stage2.find_resources(
+        "AWS::IAM::Policy", {"Properties": {"Roles": [{"Ref": role}]}}
+    ).values()
+    send = [
+        statement["Resource"]
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if "sqs:SendMessage" in statement["Action"]
+    ]
+    assert send == ([] if lane == "delivery-worker" else [{"Fn::GetAtt": [queue, "Arn"]}])
 
 
 @pytest.mark.arch("§9")
@@ -104,6 +121,14 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
         if resource["Properties"]["AuthorizationType"] == "JWT"
     }
     assert matrix == API_ROUTES
+    assert matrix["POST /v1/issuers/{issuerId}/waybills"] == "invoicing/documents.write"
+    assert matrix["POST /v1/issuers/{issuerId}/credit-notes"] == "invoicing/documents.write"
+    assert matrix["POST /v1/issuers/{issuerId}/debit-notes"] == "invoicing/documents.write"
+    assert matrix["POST /v1/issuers/{issuerId}/purchase-settlements"] == "invoicing/documents.write"
+    assert (
+        matrix["POST /v1/issuers/{issuerId}/withholding-certificates"]
+        == "invoicing/documents.write"
+    )
     stage2.has_resource_properties(
         "AWS::Cognito::UserPoolClient",
         {
@@ -139,8 +164,8 @@ def test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue(
     )
 
 
-@pytest.mark.arch("§11")
-def test_existing_management_trail_has_per_client_alarms_without_another_trail() -> None:
+@pytest.fixture(scope="module")
+def m2m_template() -> Template:
     stack = Stack(App(), "Existing")
     monitor_m2m(
         stack,
@@ -150,12 +175,29 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail()
         threshold=12,
         alarm_topic=sns.Topic(stack, "FixtureTopic"),
     )
-    template = Template.from_stack(stack)
+    return Template.from_stack(stack)
+
+
+@pytest.mark.arch("§11")
+def test_existing_management_trail_has_per_client_alarms_without_another_trail(
+    m2m_template: Template,
+) -> None:
+    template = m2m_template
     template.resource_count_is("AWS::CloudTrail::Trail", 0)
     template.has_resource_properties("AWS::Logs::LogGroup", {"RetentionInDays": 7})
     template.has_resource_properties(
         "AWS::Events::Rule", {"State": "ENABLED_WITH_ALL_CLOUDTRAIL_MANAGEMENT_EVENTS"}
     )
+    targets = {
+        name: resource["Properties"]["Targets"][0]
+        for name, resource in template.find_resources("AWS::Events::Rule").items()
+    }
+    assert targets["M2mEvents"]["Arn"] == targets["M2mBasicEvents"]["Arn"]
+    form = targets["M2mEvents"]["InputTransformer"]
+    basic = targets["M2mBasicEvents"]["InputTransformer"]
+    assert form["InputTemplate"] == basic["InputTemplate"]
+    assert form["InputPathsMap"]["client"].endswith(".requestParameters.client_id[0]")
+    assert basic["InputPathsMap"]["client"].endswith(".additionalEventData.clientId")
     template.resource_count_is("AWS::CloudWatch::Alarm", 2)
     alarms = [
         entry["Properties"] for entry in template.find_resources("AWS::CloudWatch::Alarm").values()
@@ -172,22 +214,79 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail()
 
 @pytest.mark.arch("§11")
 @pytest.mark.parametrize(
-    ("pool", "client", "grant", "status", "expected"),
+    ("pool", "form_client", "basic_client", "grant", "status", "expected"),
     [
-        ("fixture-pool", "fixture-a", "client_credentials", 200, True),
-        ("other-pool", "fixture-a", "client_credentials", 200, False),
-        ("fixture-pool", "other-client", "client_credentials", 200, False),
-        ("fixture-pool", "fixture-a", "refresh_token", 200, False),
-        ("fixture-pool", "fixture-a", "client_credentials", 400, False),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "client_credentials", 200, {"M2mEvents"}, id="form"
+        ),
+        pytest.param(
+            "fixture-pool",
+            None,
+            "fixture-a",
+            "client_credentials",
+            200,
+            {"M2mBasicEvents"},
+            id="basic",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "fixture-a",
+            "fixture-a",
+            "client_credentials",
+            200,
+            {"M2mEvents"},
+            id="both",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "other-client",
+            None,
+            "client_credentials",
+            200,
+            set(),
+            id="form-outside",
+        ),
+        pytest.param(
+            "fixture-pool",
+            None,
+            "other-client",
+            "client_credentials",
+            200,
+            set(),
+            id="basic-outside",
+        ),
+        pytest.param(
+            "fixture-pool",
+            "other-client",
+            "fixture-a",
+            "client_credentials",
+            200,
+            set(),
+            id="form-outside-with-basic",
+        ),
+        pytest.param(
+            "other-pool", "fixture-a", None, "client_credentials", 200, set(), id="wrong-pool"
+        ),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "refresh_token", 200, set(), id="wrong-grant"
+        ),
+        pytest.param(
+            "fixture-pool", "fixture-a", None, "client_credentials", 400, set(), id="error-status"
+        ),
     ],
 )
 def test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials(
+    m2m_template: Template,
     pool: str,
-    client: str,
+    form_client: str | None,
+    basic_client: str | None,
     grant: str,
     status: int,
-    expected: bool,
+    expected: set[str],
 ) -> None:
+    request: dict[str, JsonValue] = {"grant_type": [grant]}
+    if form_client is not None:
+        request["client_id"] = [form_client]
     fixture: JsonValue = {
         "source": "aws.cognito-idp",
         "detail-type": "AWS Service Event via CloudTrail",
@@ -196,18 +295,25 @@ def test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials(
             "eventName": "Token_POST",
             "additionalEventData": {
                 "userPoolId": pool,
-                "requestParameters": {"grant_type": [grant], "client_id": [client]},
+                "requestParameters": request,
                 "responseParameters": {"status": status},
+                **({"clientId": basic_client} if basic_client is not None else {}),
             },
         },
     }
-    assert _matches(token_event_pattern("fixture-pool", ("fixture-a",)), fixture) is expected
+    matched = {
+        name
+        for name, resource in m2m_template.find_resources("AWS::Events::Rule").items()
+        if _matches(resource["Properties"]["EventPattern"], fixture)
+    }
+    assert matched == expected
 
 
 def _matches(pattern: object, event: JsonValue) -> bool:
     if isinstance(pattern, dict) and isinstance(event, dict):
         return all(
-            name in event and _matches(value, event[name]) for name, value in pattern.items()
+            _matches(value, event[name]) if name in event else value == [{"exists": False}]
+            for name, value in pattern.items()
         )
     if isinstance(pattern, list):
         candidates = event if isinstance(event, list) else [event]
@@ -218,6 +324,7 @@ def _matches(pattern: object, event: JsonValue) -> bool:
 @pytest.mark.arch("§11")
 def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template) -> None:
     expected = {
+        "SourcePayloadUnavailable",
         "AdmissionPendingOverdue",
         "CommittedAdmissionOverdue",
         "ExpiredIntent",
@@ -231,7 +338,6 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
         "UNCERTAIN",
         "DEFERRED_QUOTA",
         "EmailControlClosed",
-        "FeedWriteConflict",
         "Reputation.BounceRate",
         "Reputation.ComplaintRate",
         "ApproximateNumberOfMessagesVisible",
@@ -239,31 +345,10 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     alarms = [
         entry["Properties"] for entry in stage2.find_resources("AWS::CloudWatch::Alarm").values()
     ]
-    assert expected <= {alarm["MetricName"] for alarm in alarms}
+    assert expected <= {alarm.get("MetricName") for alarm in alarms}
     assert {
-        alarm["Threshold"] for alarm in alarms if alarm["MetricName"] == "BrevoCreditPercent"
+        alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
-    reconciler = _function_ref(stage2, "reconciler")
-    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
-    assert not stage2.find_resources(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Properties": {
-                "MetricName": "Throttles",
-                "Dimensions": reconciler_dimensions,
-            }
-        },
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "AsyncEventAge",
-            "Dimensions": reconciler_dimensions,
-            "Statistic": "Maximum",
-            "Threshold": 300_000,
-            "ComparisonOperator": "GreaterThanThreshold",
-        },
-    )
     error_alarms = stage2.find_resources(
         "AWS::CloudWatch::Alarm",
         {
@@ -873,3 +958,232 @@ def _matches_partition_access(
         .test(statement)
         .has_failed()
     )
+
+
+@pytest.mark.arch("§7.1 §10.4")
+def test_reconcile_record_failure_notifies_operations_after_one_error(stage2: Template) -> None:
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcileRecordFailure",
+            "Period": 300,
+            "Statistic": "Sum",
+            "EvaluationPeriods": 1,
+            "Threshold": 1,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )
+
+
+@pytest.mark.arch("§3 §9 §17 P-02")
+def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template) -> None:
+    routes = stage2.find_resources("AWS::ApiGatewayV2::Route")
+    deployed = (
+        "POST /v1/issuers/{issuerId}/invoices",
+        "GET /v1/documents/{documentId}",
+        "POST /v1/documents/{documentId}/download-urls",
+        "GET /v1/issuers/{issuerId}/delivery-capacity",
+        "GET /v1/issuers/{issuerId}/changes",
+        "GET /v1/issuers/{issuerId}/snapshot",
+        "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/documents/{documentId}/deliveries",
+        "POST /v1/documents/{documentId}/cancellation-requests",
+        "POST /v1/documents/{documentId}/corrections",
+    )
+    assert (
+        tuple(
+            routes[f"PilotRoute{index}"]["Properties"]["RouteKey"] for index in range(len(deployed))
+        )
+        == deployed
+    )
+    assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})
+
+
+@pytest.mark.arch("§8")
+def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template) -> None:
+    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
+    (alarm,) = (
+        entry["Properties"] for key, entry in alarms.items() if key.startswith("BulkPressure")
+    )
+    assert alarm["EvaluationPeriods"] == 3
+    metrics = dumps(alarm["Metrics"])
+    assert all(
+        field in metrics
+        for field in (
+            "BulkFiscalProgress",
+            "ApproximateAgeOfOldestMessage",
+            "ApproximateNumberOfMessagesVisible",
+            "FILL(progress, 0)",
+            "(depth > 20000) AND (FILL(deleted, 0) < 2 * FILL(sent, 0))",
+            "age >= 360",
+            "(FILL(sent, 0) > 3 * FILL(deleted, 0)) AND (depth > 1000)",
+        )
+    )
+    sources = {
+        metric["Id"]: metric["MetricStat"] for metric in alarm["Metrics"] if "MetricStat" in metric
+    }
+    assert all(
+        sources[key]["Period"] == 300
+        and sources[key]["Stat"] == "Sum"
+        and sources[key]["Metric"]["MetricName"] == name
+        for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
+    )
+
+
+@pytest.mark.arch("§7.5 §9")
+def test_only_the_sweeper_deletes_admission_versions(stage2: Template) -> None:
+    role = stage2.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-admission-sweeper"}}
+    )
+    policies = [
+        resource["Properties"]
+        for kind in ("AWS::IAM::Policy", "AWS::IAM::ManagedPolicy")
+        for resource in stage2.find_resources(kind).values()
+    ]
+    inline = [
+        {**policy, "Roles": [{"Ref": name}]}
+        for name, definition in stage2.find_resources("AWS::IAM::Role").items()
+        for policy in definition["Properties"].get("Policies", [])
+    ]
+    grants = [
+        policy.get("Roles")
+        for policy in policies + inline
+        for statement in policy["PolicyDocument"]["Statement"]
+        if statement["Effect"] == "Allow"
+        and "s3:DeleteObjectVersion" in _actions(statement)
+        and "admissions/*" in dumps(statement["Resource"])
+    ]
+    assert grants == [[{"Ref": role}]]
+
+
+@pytest.mark.arch("§7.5 §12")
+def test_admission_sweep_alarms_notify_operations(stage2: Template) -> None:
+    alarms = stage2.get_resource_id(
+        "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-dev-alarms"}}
+    )
+    worker = stage2.get_resource_id(
+        "AWS::Lambda::Function", {"Properties": {"FunctionName": "invoicing-dev-admission-sweeper"}}
+    )
+    daily = {
+        "Period": 86400,
+        "EvaluationPeriods": 1,
+        "Statistic": "Sum",
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "AlarmActions": [{"Ref": alarms}],
+    }
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {**daily, "MetricName": "AdmissionSweepFailure", "Namespace": "Codelabs/Invoicing"},
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            **daily,
+            "MetricName": "Errors",
+            "Namespace": "AWS/Lambda",
+            "Dimensions": [{"Name": "FunctionName", "Value": {"Ref": worker}}],
+        },
+    )
+
+
+@pytest.mark.arch("§8")
+def test_bulk_backlog_alarm_tracks_depth_level(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("BulkBacklog")
+    )
+    assert alarm["MetricName"] == "ApproximateNumberOfMessagesVisible"
+    assert "issuebulk" in dumps(alarm["Dimensions"]).lower()
+    assert alarm["Threshold"] == 20000 and alarm["ComparisonOperator"] == "GreaterThanThreshold"
+    assert alarm["Period"] == 300 and alarm["Statistic"] == "Maximum"
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"]
+
+
+@pytest.mark.arch("§6.1 §11")
+def test_feed_conflict_alarm_uses_conflicts_per_write(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("FeedWriteConflict")
+    )
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"] and alarm["Threshold"] == 1
+    metrics = alarm["Metrics"]
+    assert [entry["Expression"] for entry in metrics if "Expression" in entry] == [
+        "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
+    ]
+    assert {
+        entry["Id"]: (source["Metric"]["MetricName"], source["Period"], source["Stat"])
+        for entry in metrics
+        if (source := entry.get("MetricStat"))
+    } == {"conflicts": ("FeedWriteConflict", 300, "Sum"), "writes": ("FeedWrite", 300, "Sum")}
+
+
+@pytest.mark.arch("§8 §11")
+def test_reconciler_throttles_and_event_age_are_alarmed(stage2: Template) -> None:
+    reconciler = _function_ref(stage2, "reconciler")
+    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
+    assert stage2.find_resources(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Properties": {
+                "MetricName": "Throttles",
+                "Dimensions": reconciler_dimensions,
+            }
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "AsyncEventAge",
+            "Dimensions": reconciler_dimensions,
+            "Statistic": "Maximum",
+            "Threshold": 60_000,
+            "Period": 60,
+            "EvaluationPeriods": 2,
+            "ComparisonOperator": "GreaterThanThreshold",
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcilePositionDeferred",
+            "Threshold": 1,
+            "Period": 60,
+            "EvaluationPeriods": 3,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("stage", "deployment"),
+    [("DevStage", "dev"), ("ProdStage", "certification"), ("ProdStage", "production")],
+)
+def test_only_self_redriving_functions_allow_recursive_loops(
+    infrastructure: App, stage: str, deployment: str
+) -> None:
+    functions = _template(infrastructure, stage, deployment).find_resources("AWS::Lambda::Function")
+    allowed = sorted(
+        function["Properties"]["FunctionName"]
+        for function in functions.values()
+        if function["Properties"].get("RecursiveLoop") == "Allow"
+    )
+    assert allowed == [
+        f"invoicing-{deployment}-{component}"
+        for component in (
+            "admission-sweeper",
+            "authorization-poller",
+            "batch-importer",
+            "issue-bulk",
+            "issue-interactive",
+            "reconciler",
+        )
+    ]

@@ -5,6 +5,8 @@ from sys import argv
 
 from infra.account_kind import AccountKind
 from infra.deployment_names import (
+    DEV_FOUNDATION,
+    PROD_FOUNDATIONS,
     bootstrap_bucket_name,
     bootstrap_version_arn,
     replication_role_name,
@@ -15,6 +17,18 @@ from infra.settings import ACCOUNT_ID, AWS_REGION
 from infra.storage_kind import StorageKind
 
 FISCAL_ENVIRONMENTS = ("certification", "production")
+RESTORE_POLICY_ACTIONS = [
+    "iam:CreatePolicy",
+    "iam:DeletePolicy",
+    "iam:GetPolicy",
+    "iam:GetPolicyVersion",
+    "iam:ListPolicyVersions",
+    "iam:CreatePolicyVersion",
+    "iam:DeletePolicyVersion",
+    "iam:TagPolicy",
+    "iam:UntagPolicy",
+    "iam:ListPolicyTags",
+]
 KEY_MANAGEMENT_ACTIONS = [
     "kms:DescribeKey",
     "kms:PutKeyPolicy",
@@ -57,9 +71,18 @@ def execution_policy(account: str, region: str, kind: AccountKind) -> dict[str, 
                     ],
                 ),
                 _statement(["iam:*"], _identity_resources(account, kind)),
+                _restore_inventory_policy(account, kind),
             ]
         )
     return {"Version": "2012-10-17", "Statement": statements}
+
+
+def _restore_inventory_policy(account: str, kind: AccountKind) -> dict[str, object]:
+    stacks = (DEV_FOUNDATION,) if kind is AccountKind.DEV else PROD_FOUNDATIONS
+    return _statement(
+        RESTORE_POLICY_ACTIONS,
+        [f"arn:aws:iam::{account}:policy/{stack}-RestoreInventoryAccess*" for stack in stacks],
+    )
 
 
 def _storage_statement(account: str, region: str, kind: AccountKind) -> dict[str, object]:

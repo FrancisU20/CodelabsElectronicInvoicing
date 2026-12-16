@@ -1,7 +1,7 @@
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
-from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 
 CENT = Decimal("0.01")
 CURRENCY_DIGITS = 14
@@ -25,7 +25,7 @@ def _bounded(value: Decimal, digits: int) -> Decimal:
     return value
 
 
-def optional_text(value: JsonValue, limit: int) -> str | None:
+def optional_text(value: JsonValue | PayloadValue, limit: int) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str) or not value or len(value) > limit or not value.isprintable():

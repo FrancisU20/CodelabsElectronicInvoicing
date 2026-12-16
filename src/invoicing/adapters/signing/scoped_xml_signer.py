@@ -9,17 +9,21 @@ from lxml import etree
 from signxml.exceptions import SignXMLException
 
 from invoicing.adapters.signing.active_certificate import ActiveCertificate
+from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
 from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
-from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.family_gate import environment_allows_family
+from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.certificate_material_store import CertificateMaterialStore
 from invoicing.ports.services.certificate_scope import CertificateScope
 from invoicing.ports.services.clock import Clock
@@ -38,11 +42,14 @@ class ScopedXmlSigner:
         certificates: CertificateMaterialStore,
         clock: Clock,
         invoice_xml: SriInvoiceXml,
+        *,
+        observer: TransitionObserver,
     ) -> None:
         self._state = state
         self._certificates = certificates
         self._clock = clock
         self._invoice_xml = invoice_xml
+        self._observer = observer
         self._identity_cache: dict[
             tuple[CertificateScope, str], tuple[datetime, RSAPrivateKey, x509.Certificate]
         ] = {}
@@ -72,16 +79,21 @@ class ScopedXmlSigner:
         return content
 
     def _check_document(self, request: SigningRequest) -> etree._Element:
-        header = self._state.get_strong(document_header_key(request.document_id))
+        target = AdmissionTarget(request.issuer_id, request.environment)
+        progress = DocumentProgress(target, request.document_id, request.revision)
+        header = progress.current_header(self._state)
         if header is None:
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         fields = header.attributes
-        if (
-            fields.get("issuerId") != request.issuer_id
-            or fields.get("fiscalEnvironment") != request.environment
-            or fields.get("revision") != request.revision
-            or fields.get("fiscalStatus") != FiscalStatus.NUMBER_CLAIMED
-        ):
+        status = fields.get("fiscalStatus")
+        can_sign_correction = (
+            status in {FiscalStatus.RETURNED, FiscalStatus.NOT_AUTHORIZED}
+            and fields.get("grantedSigningRevision") == request.revision
+        )
+        if status != FiscalStatus.NUMBER_CLAIMED and not can_sign_correction:
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        if not generation_can_process(self._state, target, header):
+            self._observer.increment(STALE_GENERATION_WORK)
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         access_key = fields.get("accessKey")
         if not isinstance(access_key, str):
@@ -145,13 +157,16 @@ def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Elem
     try:
         key = AccessKey.decode(access_key)
         root = parse_invoice(request.unsigned_xml)
+        profile = DocumentXmlProfile.identify(root)
     except (ValueError, etree.LxmlError):
         raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+    if not environment_allows_family(key.document_type, request.environment):
+        raise SigningError(SigningErrorCode.DOCUMENT_TYPE_NOT_ALLOWED)
     if (
         key.fiscal_environment != request.environment.sri_code
         or root.findtext("infoTributaria/ambiente") != key.fiscal_environment
         or root.findtext("infoTributaria/claveAcceso") != access_key
-        or not _matches_access_key(root, key)
+        or not _matches_access_key(root, key, profile)
         or root.get("id") != INVOICE_ID
         or root.find(f".//{DS}Signature") is not None
     ):
@@ -159,7 +174,7 @@ def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Elem
     return root
 
 
-def _matches_access_key(root: etree._Element, key: AccessKey) -> bool:
+def _matches_access_key(root: etree._Element, key: AccessKey, profile: DocumentXmlProfile) -> bool:
     expected = {
         "infoTributaria/ruc": key.issuer_tax_id,
         "infoTributaria/codDoc": key.document_type,
@@ -167,6 +182,7 @@ def _matches_access_key(root: etree._Element, key: AccessKey) -> bool:
         "infoTributaria/estab": key.establishment,
         "infoTributaria/ptoEmi": key.emission_point,
         "infoTributaria/secuencial": key.sequential,
-        "infoFactura/fechaEmision": key.issue_date.strftime("%d/%m/%Y"),
     }
-    return all(root.findtext(path) == value for path, value in expected.items())
+    return profile.issue_date(root) == key.issue_date.strftime("%d/%m/%Y") and all(
+        root.findtext(path) == value for path, value in expected.items()
+    )

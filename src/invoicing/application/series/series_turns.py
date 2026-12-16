@@ -2,6 +2,8 @@ from datetime import datetime, timedelta
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.credit_release import release_credit
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.document_effects import ABSENT, append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
@@ -9,12 +11,16 @@ from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
+from invoicing.application.series.bulk_turns import guarded_hold, wake_after_conflict
+from invoicing.application.series.grant_reason import GrantReason
+from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.application.series.series_claims import CLAIMED, VOIDED, SeriesClaims
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_updates import HOLD_FIELDS, hold_document, update_document
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.series_turn_state import SeriesTurnState
 from invoicing.domain.states.transition import Transition
@@ -41,6 +47,7 @@ MISSING_CLIENT_BINDING_METRIC = "MissingClientBinding"
 TURN_CANDIDATES = frozenset(
     {FiscalStatus.ACCEPTED, FiscalStatus.ORDER_HOLD, FiscalStatus.GAP_DECISION_REQUIRED}
 )
+CORRECTION_CANDIDATES = frozenset({FiscalStatus.RETURNED, FiscalStatus.NOT_AUTHORIZED})
 GAP_FIELDS = frozenset({"openGap", "gapDocumentId"})
 
 
@@ -71,7 +78,7 @@ class SeriesTurns:
         retry_at = epoch_ms(now + self._hold)
         if document is None:
             return OutboxEffect(retry_at=retry_at)
-        if document.status not in TURN_CANDIDATES:
+        if document.status not in TURN_CANDIDATES | CORRECTION_CANDIDATES:
             return OutboxEffect()
         if not self._can_start(document):
             return OutboxEffect(retry_at=epoch_ms(now + CLIENT_BLOCK_RETRY))
@@ -92,12 +99,74 @@ class SeriesTurns:
         if counter.frozen:
             return OutboxEffect(retry_at=retry_at)
         if document.sequential < counter.next_number:
-            return self._conflict(document, SeriesErrorCode.ALREADY_CLAIMED, now)
+            return self._prepare_granted(document, counter, now, retry_at)
+        if document.status in CORRECTION_CANDIDATES:
+            return OutboxEffect()
         if document.sequential > counter.next_number:
             return self._wait(document, counter, now)
         if counter.in_flight is not None:
             return self._current_number_busy(document, now)
         return self._take(document, counter, now)
+
+    def _prepare_granted(
+        self, document: SeriesDocument, counter: SeriesCounter, now: datetime, retry_at: int
+    ) -> OutboxEffect:
+        progress = document.progress
+        key = document.series.grant(document.sequential, progress.revision)
+        grant = self._store.get_strong(key)
+        if grant is None:
+            if document.status in CORRECTION_CANDIDATES:
+                return OutboxEffect()
+            return self._conflict(document, SeriesErrorCode.ALREADY_CLAIMED, now)
+        reason = grant.attributes.get("reason")
+        if not _valid_grant(document, grant.attributes, reason):
+            return OutboxEffect()
+        if counter.in_flight is not None:
+            return OutboxEffect(retry_at=retry_at)
+        claim = self._claims.read(document.series.claim(document.sequential))
+        if claim is None or (
+            claim.get("outcome") != CLAIMED or claim.get("documentId") != progress.identifier
+        ):
+            return OutboxEffect()
+        return self._take_grant(document, counter, key, GrantReason(str(reason)), now)
+
+    def _take_grant(
+        self,
+        document: SeriesDocument,
+        counter: SeriesCounter,
+        key: StateKey,
+        reason: GrantReason,
+        now: datetime,
+    ) -> OutboxEffect:
+        progress = document.progress
+        SeriesTurnState.apply(Transition(counter.status, SeriesTurnState.HELD), self._observer)
+        held = GrantState.apply(Transition(GrantState.PENDING, GrantState.HELD), self._observer)
+        grant = StatePatch(
+            key,
+            StateChanges(assign={"state": held}),
+            (
+                StateCondition(
+                    equal={
+                        "documentId": progress.identifier,
+                        "revision": progress.revision,
+                        "reason": reason,
+                        "state": GrantState.PENDING,
+                    }
+                ),
+            ),
+        )
+        header = update_document(
+            document,
+            StateChanges(assign={"grantedSigningRevision": progress.revision}),
+        )
+        return OutboxEffect(
+            (
+                self._take_counter(document, counter, now, reason=reason),
+                grant,
+                header,
+                enqueue_turn(progress, now),
+            )
+        )
 
     def _can_start(self, document: SeriesDocument) -> bool:
         client = document.client_id
@@ -132,15 +201,16 @@ class SeriesTurns:
     ) -> OutboxEffect:
         deadline = epoch_ms(now + self._hold)
         if document.status == FiscalStatus.ACCEPTED:
-            return OutboxEffect(
-                (
-                    hold_document(document, deadline, self._observer),
-                    *append_feed(self._store, document.progress, FiscalStatus.ORDER_HOLD, now),
-                ),
-                deadline,
-            )
+            hold = hold_document(document, deadline, self._observer)
+            guards = guarded_hold(self._store, document, counter, hold)
+            feed = append_feed(self._store, document.progress, FiscalStatus.ORDER_HOLD, now)
+            return OutboxEffect((*(guards or (hold,)), *feed), None if guards else deadline)
         if document.hold_until is not None and epoch_ms(now) < document.hold_until:
             return OutboxEffect(retry_at=document.hold_until)
+        if document.status == FiscalStatus.ORDER_HOLD:
+            renewal = hold_document(document, deadline, self._observer)
+            if delegated := guarded_hold(self._store, document, counter, renewal):
+                return OutboxEffect(delegated)
         if counter.in_flight is not None:
             return OutboxEffect(retry_at=deadline)
         predecessor = self._predecessor_checks(document.series.number(counter.next_number))
@@ -283,18 +353,29 @@ class SeriesTurns:
         )
 
     def _take_counter(
-        self, document: SeriesDocument, counter: SeriesCounter, now: datetime
+        self,
+        document: SeriesDocument,
+        counter: SeriesCounter,
+        now: datetime,
+        *,
+        reason: GrantReason | None = None,
     ) -> StatePatch:
+        granted: dict[str, StateValue] = (
+            {"inFlightKind": reason, "inFlightRevision": document.progress.revision}
+            if reason is not None
+            else {}
+        )
         return StatePatch(
             counter.key,
             StateChanges(
                 assign={
+                    **granted,
                     "inFlightSeq": document.sequential,
                     "inFlightAttemptId": encode_ulid(now, randbits(ULID_ENTROPY_BITS)),
                     "inFlightDocumentId": document.progress.identifier,
                     "turnVersion": counter.version + 1,
                 },
-                remove=GAP_FIELDS,
+                remove=GAP_FIELDS if reason is None else frozenset(),
             ),
             (counter.idle_condition(),),
         )
@@ -336,11 +417,41 @@ class SeriesTurns:
         )
         patch = update_document(
             document,
-            StateChanges(assign={"fiscalStatus": status, "errorCode": code}, remove=HOLD_FIELDS),
+            StateChanges(
+                assign={"fiscalStatus": status, "errorCode": code, **terminal_fields(status, now)},
+                remove=HOLD_FIELDS,
+            ),
         )
-        return OutboxEffect((patch, *append_feed(self._store, document.progress, status, now)))
+        credit_release = (
+            release_credit(self._store.get_strong(patch.key), document.progress.target)
+            if document.series.document_type
+            in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE)
+            else ()
+        )
+        return OutboxEffect(
+            (
+                patch,
+                *credit_release,
+                *wake_after_conflict(self._store, document, now),
+                *append_feed(self._store, document.progress, status, now, error_code=code),
+            )
+        )
 
 
 def _access_key(document: SeriesDocument) -> str:
     number = InvoiceNumber(document.series, document.sequential, document.issue_date)
     return number.access_key(f"{randbelow(NUMERIC_CODE_LIMIT):08d}")
+
+
+def _valid_grant(
+    document: SeriesDocument, fields: dict[str, StateValue], reason: StateValue
+) -> bool:
+    return (
+        isinstance(reason, str)
+        and reason in GrantReason
+        and reason == GrantReason.CORRECTION
+        and document.status in CORRECTION_CANDIDATES
+        and fields.get("state") == GrantState.PENDING
+        and fields.get("documentId") == document.progress.identifier
+        and fields.get("revision") == document.progress.revision
+    )

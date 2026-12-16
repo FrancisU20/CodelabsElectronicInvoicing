@@ -28,7 +28,6 @@ from invoicing.application.delivery.email_ingress import (
 )
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.guarded_email_sender import GuardedEmailSender
-from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.delivery.ride_archive import RideArchive
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
@@ -60,14 +59,16 @@ from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.write_conflict import WriteConflict
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_sign_invoice import SigningTestRig, _generate_identity
+from tests.acceptance.test_sign_invoice import SigningTestRig
+from tests.fakes.mail_controls import cipher as _cipher
+from tests.fakes.mail_controls import control as _control
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
-from tests.fakes.memory_recipient_encryption import MemoryRecipientEncryption
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.integration.acceptance_stores import AcceptanceStores
 
 START = datetime(2026, 12, 10, tzinfo=UTC)
@@ -76,22 +77,6 @@ ISSUER = "fixture-issuer"
 RECIPIENT = "synthetic@example.test"
 ATTEMPT = "01KC59R8000000000000000000"
 EVENT = "01KC59R8000000000000000001"
-
-
-def _cipher() -> RecipientCipher:
-    return RecipientCipher(MemoryRecipientEncryption(bytes(range(32))), bytes(reversed(range(32))))
-
-
-def _control(*, brevo: bool = False, generation: int = 2) -> Mock:
-    control = Mock()
-    control.read_email_control.return_value = EmailControl(
-        EmailControlMode.FORCE_BREVO if brevo else EmailControlMode.OPEN,
-        True,
-        True,
-        generation,
-        IngressMode.S3_THEN_TABLE,
-    )
-    return control
 
 
 def _event(environment: FiscalEnvironment = ENVIRONMENT) -> EmailEvent:

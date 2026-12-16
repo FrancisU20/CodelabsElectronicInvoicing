@@ -8,7 +8,8 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.series_turns import SeriesTurns
 from invoicing.application.signing.sign_invoice import SignInvoice
-from invoicing.domain.dispatch.dispatch_lane import DispatchLane
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_key import StateKey
@@ -35,13 +36,16 @@ class SeriesTurnWorker:
         *,
         lane: DispatchLane = DispatchLane.INTERACTIVE,
     ) -> OutboxEffectOutcome:
-        return self._outbox.apply_effect(
-            key,
-            environment,
-            revision,
-            lambda intent: self._prepare(intent, environment, lane),
-            operation=INVOICE_OPERATION,
-        )
+        try:
+            return self._outbox.apply_effect(
+                key,
+                environment,
+                revision,
+                lambda intent: self._prepare(intent, environment, lane),
+                operation=INVOICE_OPERATION,
+            )
+        except StaleFiscalGeneration:
+            return OutboxEffectOutcome.IGNORED
 
     def _prepare(
         self, intent: OutboxIntent, environment: FiscalEnvironment, lane: DispatchLane
@@ -53,11 +57,14 @@ class SeriesTurnWorker:
                 intent.revision,
             )
         )
-        if document is not None and document.status == FiscalStatus.NUMBER_CLAIMED:
+        if document is not None and (
+            document.status == FiscalStatus.NUMBER_CLAIMED or document.granted_signing
+        ):
             return self._signing.prepare(document)
         if document is not None and document.status in {
             FiscalStatus.SIGNED,
             FiscalStatus.SUBMITTING,
         }:
+            lane = lane_for(document.progress.identifier, lane)
             return self._dispatch.prepare(document, lane)
         return self._turns.prepare(document)

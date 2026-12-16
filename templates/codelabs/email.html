@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tu factura electrónica | Codelabs</title></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${document_title} | Codelabs</title></head>
 <body style="margin:0;background:#EEF0F8;color:#17182C;font-family:Arial,Helvetica,sans-serif;-webkit-text-size-adjust:100%;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;background:#EEF0F8;">
 <tr><td align="center" style="padding:24px 12px;">
@@ -13,16 +13,16 @@
 </tr></table>
 </td></tr>
 <tr><td style="padding:0 26px 28px;">
-<h1 style="font-size:27px;line-height:34px;margin:10px 0 16px;">Tu factura electrónica</h1>
+<h1 style="font-size:27px;line-height:34px;margin:10px 0 16px;">${document_title}</h1>
 <p style="margin:0 0 8px;font-size:16px;line-height:24px;">Hola, ${customer_name}:</p>
-<p style="margin:0 0 22px;color:#474A60;font-size:16px;line-height:24px;">Adjuntamos tu factura electrónica de Codelabs.</p>
+<p style="margin:0 0 22px;color:#474A60;font-size:16px;line-height:24px;">Te enviamos el comprobante emitido por Codelabs.</p>
 <table width="100%" cellpadding="0" cellspacing="0" style="width:100%;background:#F4F4FC;border:1px solid #E4E7F2;font-size:15px;">
-<tr><th scope="row" align="left" style="padding:13px 14px;color:#474A60;font-weight:normal;">Factura N.º</th><td align="right" style="padding:13px 14px;font-weight:bold;word-break:break-word;">${invoice_number}</td></tr>
+<tr><th scope="row" align="left" style="padding:13px 14px;color:#474A60;font-weight:normal;">Documento N.º</th><td align="right" style="padding:13px 14px;font-weight:bold;word-break:break-word;">${invoice_number}</td></tr>
 <tr><th scope="row" align="left" style="padding:9px 14px 13px;color:#474A60;font-weight:normal;">Fecha de emisión</th><td align="right" style="padding:9px 14px 13px;">${issue_date}</td></tr>
-<tr><th scope="row" align="left" style="border-top:1px solid #DFE1EC;padding:15px 14px;color:#17182C;">Total</th><td align="right" style="border-top:1px solid #DFE1EC;padding:15px 14px;color:#3F37C9;font-size:20px;font-weight:bold;">USD ${total}</td></tr>
+<tr><th scope="row" align="left" style="border-top:1px solid #DFE1EC;padding:15px 14px;color:#17182C;">${total_label}</th><td align="right" style="border-top:1px solid #DFE1EC;padding:15px 14px;color:#3F37C9;font-size:20px;font-weight:bold;">${amount_text}</td></tr>
 </table>
 <p style="margin:22px 0 5px;font-size:15px;line-height:22px;font-weight:bold;">Documentos adjuntos</p>
-<p style="margin:0;color:#474A60;font-size:14px;line-height:22px;">Factura electrónica (XML) y representación impresa (PDF/RIDE). Conserva ambos archivos para tu respaldo.</p>
+<p style="margin:0;color:#474A60;font-size:14px;line-height:22px;">Comprobante electrónico (XML) y representación impresa (PDF/RIDE). Conserva ambos archivos para tu respaldo.</p>
 </td></tr>
 <tr><td style="border-top:1px solid #DFE1EC;background:#F8F8FC;padding:16px 26px;color:#474A60;font-size:13px;line-height:20px;">
 Codelabs Ecuador<br><a href="https://codelabsecuador.com" style="color:#3F37C9;">codelabsecuador.com</a>

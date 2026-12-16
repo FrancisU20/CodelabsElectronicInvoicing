@@ -37,7 +37,7 @@ class AdmissionActivator:
         return self.activate_pending(pending, decision)
 
     def activate_pending(self, pending: PendingAdmission, decision: AdmissionDecision) -> bool:
-        reservation = self._state.reservation(pending.target, pending.external_id)
+        reservation = self._state.reservation_for(pending.reservation_key)
         if (
             reservation is None
             or reservation.owner != pending.admission_key
@@ -62,7 +62,14 @@ class AdmissionActivator:
             raise AdmissionError(UNAVAILABLE)
         try:
             self._journal.mark_confirmed(target, identity.owner)
-            activated = self._state.activate(target, external_id, identity, decision.decided_at)
+            payload = (
+                self._journal.payload(target, identity.owner, identity.document_id)
+                if identity.correction
+                else None
+            )
+            activated = self._state.activate(
+                target, external_id, identity, decision.decided_at, corrected_payload=payload
+            )
         except (PreconditionFailed, WriteConflict):
             return False
         if activated:

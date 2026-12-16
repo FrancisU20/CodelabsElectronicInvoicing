@@ -8,23 +8,36 @@ READ = "invoicing/documents.read"
 WRITE = "invoicing/documents.write"
 FEED = "invoicing/feed.read"
 SERIES = "invoicing/series.manage"
+BATCH_UPLOADS = "batch-uploads"
 DOWNLOAD = "download-urls"
+REDELIVERIES = "deliveries"
+CANCELLATIONS = "cancellation-requests"
 INVOICE = "invoices"
+CREDIT_NOTE = "credit-notes"
+DEBIT_NOTE = "debit-notes"
+PURCHASE_SETTLEMENT = "purchase-settlements"
+WAYBILL = "waybills"
+WITHHOLDING = "withholding-certificates"
+CORRECTIONS = "corrections"
+BATCHES = "batches"
+BATCH = "batch"
+BATCH_ITEMS = "items"
+BATCH_READS = {BATCH, BATCH_ITEMS}
 DOCUMENT = ""
 DELIVERY_CAPACITY = "delivery-capacity"
 ISSUER_PATH = re.compile(r"/v1/issuers/([^/]+)/(.+)")
 DOCUMENT_PATH = re.compile(r"/v1/documents/([^/]+)(?:/([^/]+))?")
-BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/items)?")
+BATCH_PATH = re.compile(r"/v1/batches/([^/]+)(?:/(items))?")
 SERIES_PATH = re.compile(r"series/[^/]+/gap-resolutions")
 ISSUER_ROUTES = {
     ("POST", INVOICE): WRITE,
-    ("POST", "purchase-settlements"): WRITE,
-    ("POST", "credit-notes"): WRITE,
-    ("POST", "debit-notes"): WRITE,
-    ("POST", "waybills"): WRITE,
-    ("POST", "withholding-certificates"): WRITE,
-    ("POST", "batches"): WRITE,
-    ("POST", "batch-uploads"): WRITE,
+    ("POST", PURCHASE_SETTLEMENT): WRITE,
+    ("POST", CREDIT_NOTE): WRITE,
+    ("POST", DEBIT_NOTE): WRITE,
+    ("POST", WAYBILL): WRITE,
+    ("POST", WITHHOLDING): WRITE,
+    ("POST", BATCHES): WRITE,
+    ("POST", BATCH_UPLOADS): WRITE,
     ("GET", "changes"): FEED,
     ("GET", DELIVERY_CAPACITY): READ,
     ("GET", "snapshot"): FEED,
@@ -32,9 +45,9 @@ ISSUER_ROUTES = {
 DOCUMENT_ROUTES = {
     ("GET", DOCUMENT): READ,
     ("POST", DOWNLOAD): READ,
-    ("POST", "corrections"): WRITE,
-    ("POST", "deliveries"): WRITE,
-    ("POST", "cancellation-requests"): WRITE,
+    ("POST", CORRECTIONS): WRITE,
+    ("POST", REDELIVERIES): WRITE,
+    ("POST", CANCELLATIONS): WRITE,
 }
 
 
@@ -60,7 +73,11 @@ class M2mRoute:
             scope = DOCUMENT_ROUTES.get((method, action))
             return cls(scope, action, _identifier(document[1])) if scope else None
         batch = BATCH_PATH.fullmatch(path)
-        return cls(READ, "batch", _identifier(batch[1])) if batch and method == "GET" else None
+        return (
+            cls(READ, batch[2] or BATCH, _identifier(batch[1]))
+            if batch and method == "GET"
+            else None
+        )
 
 
 def _identifier(segment: str) -> str:

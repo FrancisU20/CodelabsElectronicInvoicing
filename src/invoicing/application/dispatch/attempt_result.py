@@ -19,6 +19,7 @@ class AttemptResult:
     classification: ReturnClassification | None
     recorded_at: datetime
     transport_failure: TransportFailure | None = None
+    rejection_codes: tuple[str, ...] = ()
 
     @property
     def returned(self) -> bool:
@@ -55,6 +56,7 @@ class AttemptResult:
                     ReturnClassification(classification) if classification else None,
                     recorded,
                     _transport_failure(record.get("transportFailure")),
+                    _rejection_codes(record.get("messages")),
                 )
             case _:
                 raise ValueError("Invalid dispatch result")
@@ -97,3 +99,13 @@ def _transport_failure(value: JsonValue) -> TransportFailure | None:
     if not isinstance(value, str):
         raise ValueError("Invalid transport failure")
     return TransportFailure(value)
+
+
+def _rejection_codes(messages: JsonValue) -> tuple[str, ...]:
+    if not isinstance(messages, list):
+        return ()
+    return tuple(
+        code
+        for entry in messages
+        if isinstance(entry, dict) and isinstance(code := entry.get("identificador"), str)
+    )

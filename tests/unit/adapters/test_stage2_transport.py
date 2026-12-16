@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from io import BytesIO
 from json import loads
 from unittest.mock import Mock
@@ -10,7 +11,10 @@ from invoicing.adapters.dynamodb.state_expression import StateExpression
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.adapters.sqs.fair_queue import FairQueue
+from invoicing.adapters.sqs.sqs_client import SqsClient
+from invoicing.adapters.sqs.sqs_message_visibility import SqsMessageVisibility
 from invoicing.ports.messaging.intent_message import IntentMessage
+from invoicing.ports.objects.listing_view import ListingView
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.state_changes import StateChanges
@@ -34,6 +38,21 @@ def test_sqs_fair_queue_publishes_only_ids_and_preserves_delay() -> None:
         "intentId": "intent",
         "resourceId": "document",
     }
+
+
+@pytest.mark.arch("§8")
+def test_sqs_message_visibility_uses_the_event_source_queue_url() -> None:
+    client = Mock(spec=SqsClient)
+
+    SqsMessageVisibility(client).postpone(
+        "arn:aws:sqs:us-east-1:123456789012:fixture", "fixture-receipt", 2
+    )
+
+    client.change_message_visibility.assert_called_once_with(
+        QueueUrl="https://sqs.us-east-1.amazonaws.com/123456789012/fixture",
+        ReceiptHandle="fixture-receipt",
+        VisibilityTimeout=2,
+    )
 
 
 @pytest.mark.arch("§4.1 §7.1")
@@ -224,3 +243,71 @@ def test_object_store_routes_evidence_by_prefix(prefix: str, expected: str | Non
     else:
         objects.put_if_absent(f"{prefix}fixture", b"fixture")
         assert client.put_object.call_args.kwargs["Bucket"] == expected
+
+
+@pytest.mark.arch("§6 §7.1")
+def test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page() -> None:
+    client = Mock()
+    last = {"PK": {"S": "BATCH#fixture"}, "SK": {"S": "ITEM#00001"}}
+    client.query.return_value = {"Items": [], "LastEvaluatedKey": last}
+    store = DynamoStateStore(client, "fixture")
+    rows = StateRange("BATCH#fixture", "ITEM#", "ITEM#~", equal=("rowState", "AUTHORIZED"))
+    page = store.query_strong(rows, limit=1)
+    query = client.query.call_args.kwargs
+    assert page.items == () and page.next_sort_key == "ITEM#00001"
+    assert query["ConsistentRead"] is True
+    assert query["FilterExpression"] == "#field = :match"
+    assert query["ExpressionAttributeNames"] == {"#field": "rowState"}
+    assert query["ExpressionAttributeValues"][":match"] == {"S": "AUTHORIZED"}
+
+
+@pytest.mark.arch("§7.4.3")
+def test_restore_listing_skips_head_and_matches_the_cursor_etag() -> None:
+    client = Mock()
+    objects = S3ObjectStore(client, EvidenceBuckets("journal", "fiscal"))
+    client.list_objects_v2.return_value = {
+        "CommonPrefixes": [{"Prefix": "admissions/test/issuer/"}],
+        "NextContinuationToken": "next",
+    }
+    page = objects.list_prefix("admissions/test/", limit=1, view=ListingView.PREFIXES)
+    assert page.prefixes == ("admissions/test/issuer/",)
+    assert client.list_objects_v2.call_args.kwargs["Delimiter"] == "/"
+    instant = datetime(2026, 1, 1, tzinfo=UTC)
+    client.list_objects_v2.return_value = {
+        "Contents": [{"Key": "admissions/test/issuer/key/decision.json", "LastModified": instant}]
+    }
+    detail = objects.list_prefix(page.prefixes[0], limit=1, view=ListingView.MODIFIED)
+    assert detail.modified == {"admissions/test/issuer/key/decision.json": instant}
+    client.head_object.assert_not_called()
+    client.put_object.return_value = {"VersionId": "new"}
+    objects.put_if_match("restores/run/cursor.json", b"2", "old-tag")
+    assert client.put_object.call_args.kwargs["IfMatch"] == "old-tag"
+    assert "IfNoneMatch" not in client.put_object.call_args.kwargs
+
+
+@pytest.mark.arch("§6.1")
+def test_feed_writes_are_counted_only_after_commit() -> None:
+    client = Mock()
+    client.exceptions.TransactionCanceledException = ClientError
+    client.transact_write_items.side_effect = ClientError(
+        {"CancellationReasons": [{"Code": "ConditionalCheckFailed"}]}, "TransactWriteItems"
+    )
+    metrics: list[str] = []
+    store = DynamoStateStore(client, "fixture", metric=metrics.append)
+    changes = StateChanges(increment={"version": 1})
+    head = StatePatch(StateKey("FEED#fixture", "HEAD"), changes)
+    with pytest.raises(PreconditionFailed):
+        store.transact((head,))
+    assert metrics == ["FeedWriteConflict"]
+    client.transact_write_items.side_effect = None
+    store.transact((StatePatch(StateKey("DOC#fixture", "HEADER"), changes),))
+    assert metrics == ["FeedWriteConflict"]
+    store.transact((head, StatePatch(StateKey("FEED#fixture", "SEQ#fixture"), changes)))
+    assert metrics == ["FeedWriteConflict", "FeedWrite"]
+    metrics.clear()
+    document = StatePatch(StateKey("DOC#fixture", "HEADER"), changes)
+    store.transact((document, head))
+    assert metrics == ["FeedWrite"]
+    metrics.clear()
+    store.transact((document, StatePatch(StateKey("DOC#other", "HEADER"), changes)))
+    assert metrics == []

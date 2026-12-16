@@ -1,13 +1,17 @@
+from invoicing.application.admission.correction_identity import CORRECTION_OWNER
 from invoicing.application.dispatch.attempt_state import AttemptState
 from invoicing.application.dispatch.dispatch_attempt import DispatchAttempt
 from invoicing.application.dispatch.dispatch_context import DispatchContext
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.document_effects import ABSENT
+from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.series.series_counter import SeriesCounter
 from invoicing.application.series.series_document import SeriesDocument
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
@@ -19,8 +23,9 @@ from invoicing.ports.state.state_store import StateStore
 
 
 class DispatchState:
-    def __init__(self, store: StateStore) -> None:
+    def __init__(self, store: StateStore, observer: TransitionObserver) -> None:
         self._store = store
+        self._observer = observer
 
     def context(self, document: SeriesDocument, lane: DispatchLane) -> DispatchContext | None:
         item = self._store.get_strong(document.series.counter)
@@ -31,6 +36,10 @@ class DispatchState:
             counter.frozen
             or counter.document_id != document.progress.identifier
             or counter.attempt_id is None
+            or (
+                counter.granted_revision is not None
+                and counter.granted_revision != document.progress.revision
+            )
         ):
             return None
         permit = DispatchPermit(document.progress, counter.attempt_id, lane)
@@ -47,6 +56,9 @@ class DispatchState:
             and header.attributes.get("currentAttemptId") != permit.attempt_id
         ):
             return None
+        if not generation_can_process(self._store, document.progress.target, header):
+            self._observer.increment(STALE_GENERATION_WORK)
+            raise StaleFiscalGeneration
         revision = self._store.get_strong(
             StateKey(permit.header.partition_key, f"REV#{document.progress.revision}")
         )
@@ -116,7 +128,12 @@ def attempt_header(
     fields.update({"accessKey": attempt.access_key, "currentAttemptId": attempt.permit.attempt_id})
     return StatePatch(
         attempt.permit.header,
-        StateChanges(assign={"fiscalStatus": status, **changes}),
+        StateChanges(
+            assign={"fiscalStatus": status, **changes},
+            remove=frozenset({CORRECTION_OWNER})
+            if status is FiscalStatus.RETURNED
+            else frozenset(),
+        ),
         (StateCondition(equal=fields),),
     )
 

@@ -1,6 +1,5 @@
 import logging
 from datetime import datetime
-from math import floor
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.delivery.ride_artifact import ride_key, valid_ride_digest
@@ -8,6 +7,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.download_variant import DownloadVariant
+from invoicing.application.security.url_expiry import remaining_url_seconds
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.objects.download_url_signer import DownloadUrlSigner
@@ -20,7 +20,6 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
 
 LOGGER = logging.getLogger(__name__)
-DOWNLOAD_SECONDS = 300
 DOWNLOAD_UNAVAILABLE_METRIC = "DownloadUrlUnavailable"
 RIDE_DIGEST_MISMATCH_METRIC = "RideDownloadDigestMismatch"
 SIGNED_RIDE_STATES = frozenset(
@@ -53,10 +52,7 @@ class DownloadUrls:
     def issue(self, header: StateItem, variant: DownloadVariant, checked_at: datetime) -> str:
         try:
             reference = self._reference(header, variant)
-            elapsed = max(0.0, (self._clock.now() - checked_at).total_seconds())
-            expires = floor(DOWNLOAD_SECONDS - elapsed)
-            if expires <= 0:
-                raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
+            expires = remaining_url_seconds(checked_at, self._clock.now())
             return self._signer.sign(reference, expires)
         except AccessError:
             raise

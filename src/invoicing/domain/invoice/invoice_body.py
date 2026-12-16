@@ -6,11 +6,20 @@ from decimal import Decimal
 from functools import cached_property
 from itertools import groupby
 
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.invoice.invoice_amount import amount, currency, optional_text, required_text
 from invoicing.domain.invoice.invoice_line import InvoiceLine
 from invoicing.domain.invoice.invoice_payment import InvoicePayment
 
+PARTY_FIELDS = {
+    DocumentFamily.PURCHASE_SETTLEMENT: (
+        "tipoIdentificacionProveedor",
+        "razonSocialProveedor",
+        "identificacionProveedor",
+    )
+}
+BUYER_FIELDS = ("tipoIdentificacionComprador", "razonSocialComprador", "identificacionComprador")
 ZERO = Decimal("0.00")
 
 
@@ -25,28 +34,28 @@ class InvoiceBody:
     vehicle_plate: str | None
 
     @classmethod
-    def read(cls, payload: dict[str, JsonValue]) -> InvoiceBody:
-        match payload:
-            case {
-                "tipoIdentificacionComprador": str(kind),
-                "razonSocialComprador": str(name),
-                "identificacionComprador": str(identifier),
+    def read(
+        cls, payload: dict[str, JsonValue], family: DocumentFamily = DocumentFamily.INVOICE
+    ) -> InvoiceBody:
+        kind_field, name_field, identifier_field = PARTY_FIELDS.get(family, BUYER_FIELDS)
+        party = payload.get(kind_field), payload.get(name_field), payload.get(identifier_field)
+        match party, payload:
+            case (str(kind), str(name), str(identifier)), {
                 "detalles": list(lines),
-                "pagos": list(payments),
                 "total": str(total),
-            } if lines and payments and re.fullmatch(r"0[4-8]", kind):
+            } if lines and re.fullmatch(r"0[4-8]", kind):
                 invoice = cls(
                     kind,
                     required_text(name, 300),
                     required_text(identifier, 20),
                     tuple(map(InvoiceLine.read, lines)),
-                    tuple(map(InvoicePayment.read, payments)),
+                    _payments(payload, family),
                     amount(total),
                     optional_text(payload.get("placa"), 20),
                 )
-                if (
-                    invoice.declared_total != invoice.total
-                    or invoice.declared_total != invoice.paid
+                if invoice.declared_total != invoice.total or (
+                    family is not DocumentFamily.CREDIT_NOTE
+                    and invoice.declared_total != invoice.paid
                 ):
                     raise ValueError("Invoice total and payments do not match its lines")
                 _ = invoice.discount
@@ -89,3 +98,14 @@ class InvoiceBody:
     @property
     def paid(self) -> Decimal:
         return currency(sum((payment.total for payment in self.payments), ZERO))
+
+
+def _payments(payload: dict[str, JsonValue], family: DocumentFamily) -> tuple[InvoicePayment, ...]:
+    if family is DocumentFamily.CREDIT_NOTE:
+        if "pagos" in payload:
+            raise ValueError("A credit note does not contain payments")
+        return ()
+    payments = payload.get("pagos")
+    if not isinstance(payments, list) or not payments:
+        raise ValueError("Invalid invoice payments")
+    return tuple(map(InvoicePayment.read, payments))

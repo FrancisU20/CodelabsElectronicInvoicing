@@ -1,17 +1,27 @@
 import argparse
+import json
 import os
 import subprocess
 import sys
 from datetime import UTC, datetime
 from getpass import getpass
 from pathlib import Path
+from secrets import randbelow
 
 import httpx
 import xmlsec
 from lxml import etree
 from signxml.exceptions import SignXMLException
 
+from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.application.admission.admission_scope import AdmissionScope
+from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.domain.access_key import AccessKey
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
+from invoicing.domain.document_family import DocumentFamily
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.invoice_issuer import InvoiceIssuer
+from invoicing.ports.services.rimpe_profile import RimpeProfile
 from tools.xades_spike.certification_invoice import (
     DEFAULT_SERIES_PART,
     DEFAULT_VAT,
@@ -56,6 +66,43 @@ def _prepare(arguments: argparse.Namespace) -> None:
     if arguments.schema is not None:
         validate_schema(payload, arguments.schema)
     _write_private(output_path, payload)
+    print("XML_PREPARED")
+
+
+def _prepare_credit_note(arguments: argparse.Namespace) -> None:
+    original = _outside_checkout(arguments.original_xml).read_bytes()
+    source = AccessKey.decode(certification_key(original))
+    if source.document_type != DocumentFamily.INVOICE:
+        raise ValueError("The modified document must be a certification invoice")
+    buyer = parse_xml(original).find("infoFactura")
+    payload = json.loads(_outside_checkout(arguments.payload).read_text())
+    if buyer is None or not isinstance(payload, dict):
+        raise ValueError("Expected an invoice buyer and a credit note JSON object")
+    scoped = {
+        **payload,
+        "documentType": DocumentFamily.CREDIT_NOTE,
+        "tipoIdentificacionComprador": buyer.findtext("tipoIdentificacionComprador", ""),
+        "razonSocialComprador": buyer.findtext("razonSocialComprador", ""),
+        "identificacionComprador": buyer.findtext("identificacionComprador", ""),
+        "numDocModificado": f"{source.establishment}-{source.emission_point}-{source.sequential}",
+        "fechaEmisionDocSustento": source.issue_date.strftime("%d/%m/%Y"),
+    }
+    scope = AdmissionScope(
+        "certification", "operator", FiscalEnvironment.CERTIFICATION, 0, source.issuer_tax_id
+    )
+    key = InvoiceNumber.read(scope, scoped, DocumentFamily.CREDIT_NOTE).access_key(
+        f"{randbelow(100_000_000):08d}"
+    )
+    issuer = InvoiceIssuer(
+        source.issuer_tax_id,
+        arguments.business_name,
+        arguments.address,
+        arguments.provider_ruc,
+        arguments.accounting_required,
+        RimpeProfile(arguments.rimpe),
+    )
+    content = SriInvoiceXml().render(issuer, key, scoped)
+    _write_private(_outside_checkout(arguments.output), content)
     print("XML_PREPARED")
 
 
@@ -105,6 +152,15 @@ def _arguments() -> argparse.Namespace:
     preparation.add_argument("--accounting-required", action="store_true")
     preparation.add_argument("--vat", type=int, choices=VAT_CODES, default=DEFAULT_VAT)
     preparation.add_argument("--schema", type=Path)
+    credit = operations.add_parser("prepare-credit-note", help="Build a certification credit note")
+    credit.add_argument("--original-xml", type=Path, required=True)
+    credit.add_argument("--payload", type=Path, required=True)
+    credit.add_argument("--output", type=Path, required=True)
+    credit.add_argument("--business-name", required=True)
+    credit.add_argument("--address", required=True)
+    credit.add_argument("--provider-ruc", required=True)
+    credit.add_argument("--accounting-required", action="store_true")
+    credit.add_argument("--rimpe", choices=tuple(RimpeProfile), default=RimpeProfile.NONE)
     signing = operations.add_parser("sign", help="Sign and verify, optionally send once to celcer")
     signing.add_argument("invoice", type=Path)
     signing.add_argument("--schema", type=Path, required=True)
@@ -122,6 +178,9 @@ def main() -> None:
     try:
         if arguments.operation == "prepare":
             _prepare(arguments)
+            return
+        if arguments.operation == "prepare-credit-note":
+            _prepare_credit_note(arguments)
             return
         invoice = arguments.invoice.read_bytes()
         access_key = certification_key(invoice)

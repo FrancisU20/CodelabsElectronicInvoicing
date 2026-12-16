@@ -7,7 +7,9 @@ from invoicing.adapters.sqs.sqs_client import SqsClient
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.composition.runtime import Runtime
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_key import StateKey
 
 CLAIM_SECONDS = 30
@@ -16,13 +18,22 @@ PUBLICATION_SECONDS = 360
 
 def outbox(runtime: Runtime) -> OutboxPublisher:
     client = cast(SqsClient, runtime.session.client("sqs"))
+    dispatch_queue = (
+        "BULK_QUEUE"
+        if runtime.settings.get("DISPATCH_LANE") == DispatchLane.BULK
+        else "INTERACTIVE_QUEUE"
+    )
+    import_url = runtime.settings.get("IMPORT_QUEUE")
+    bulk_url = runtime.settings.get("BULK_QUEUE")
     return OutboxPublisher(
         runtime.store,
-        FairQueue(client, runtime.settings["INTERACTIVE_QUEUE"]),
+        FairQueue(client, runtime.settings[dispatch_queue]),
         runtime.clock,
         OutboxTiming(timedelta(seconds=CLAIM_SECONDS), timedelta(seconds=PUBLICATION_SECONDS)),
         observer=runtime.observer,
+        bulk_queue=FairQueue(client, bulk_url) if bulk_url else None,
         authorization_queue=FairQueue(client, runtime.settings["AUTHORIZATION_QUEUE"]),
+        import_queue=FairQueue(client, import_url) if import_url else None,
         delivery_queue=FairQueue(client, runtime.settings["DELIVERY_QUEUE"]),
     )
 
@@ -89,4 +100,8 @@ def _observe(runtime: Runtime, record: JsonValue) -> None:
                 and isinstance(entry, dict)
                 and isinstance(entry.get("S"), str)
             }
+            if "batchId" in new and states.intersection(
+                {FiscalStatus.SRI_RECEIVED, FiscalStatus.RETURNED}
+            ):
+                runtime.observer.increment("BulkFiscalProgress")
             tuple(map(runtime.observer.increment, states & _TRANSITION_METRICS))

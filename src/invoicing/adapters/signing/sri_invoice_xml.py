@@ -1,48 +1,56 @@
+import re
 from pathlib import Path
 
 from lxml import etree
 from lxml.builder import E
 
-from invoicing.adapters.signing.invoice_elements import invoice_info, invoice_line
+from invoicing.adapters.signing.document_xml_profile import XML_PROFILES, DocumentXmlProfile
 from invoicing.adapters.signing.sri_profile_signer import DS
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
-from invoicing.domain.invoice.invoice_body import InvoiceBody
 from invoicing.ports.services.invoice_issuer import InvoiceIssuer
 from invoicing.ports.services.rimpe_profile import RimpeProfile
 
 INVOICE_ID = "comprobante"
-INVOICE_VERSION = "2.1.0"
+PROVIDER_RUC_FIELD = "RUC Proveedor"
+PROVIDER_RUC = re.compile(r"[0-9]{13}")
 ENTREPRENEUR_LEGEND = "CONTRIBUYENTE RÉGIMEN RIMPE"
-INVOICE_SCHEMA = Path(__file__).parent / "schemas" / "factura_V2.1.0.xsd"
+SCHEMAS = Path(__file__).parent / "schemas"
 
 
 class SriInvoiceXml:
     def __init__(self) -> None:
         parser = etree.XMLParser(no_network=True, resolve_entities=False)
-        self._schema = etree.XMLSchema(etree.parse(str(INVOICE_SCHEMA), parser))
+        self._schemas = {
+            profile.root: etree.XMLSchema(etree.parse(str(SCHEMAS / profile.schema), parser))
+            for profile in XML_PROFILES.values()
+        }
 
     def render(
         self, issuer: InvoiceIssuer, access_key: str, payload: dict[str, JsonValue]
     ) -> bytes:
         if issuer.rimpe == RimpeProfile.POPULAR:
             raise SigningError(SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED)
+        if PROVIDER_RUC.fullmatch(issuer.provider_ruc) is None:
+            raise SigningError(SigningErrorCode.INVALID_INVOICE)
         try:
             key = AccessKey.decode(access_key)
-            invoice = InvoiceBody.read(payload)
-            if issuer.ruc != key.issuer_tax_id or key.document_type != "01":
+            family = DocumentFamily(key.document_type)
+            profile = XML_PROFILES[family]
+            if issuer.ruc != key.issuer_tax_id or payload.get("documentType", family) != family:
                 raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
-            root = E.factura(
+            root = E(
+                profile.root,
                 _tax_information(issuer, key, access_key),
-                invoice_info(invoice, key, issuer),
-                E.detalles(*map(invoice_line, invoice.lines)),
-                E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre="RUC Proveedor")),
+                *profile.body(issuer, key, payload),
+                E.infoAdicional(E.campoAdicional(issuer.provider_ruc, nombre=PROVIDER_RUC_FIELD)),
                 id=INVOICE_ID,
-                version=INVOICE_VERSION,
+                version=profile.version,
             )
             content = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
         except SigningError:
@@ -55,9 +63,8 @@ class SriInvoiceXml:
     def validate(self, content: bytes) -> None:
         try:
             root = parse_invoice(content)
-            if root.get("version") != INVOICE_VERSION:
-                raise ValueError("Unexpected invoice schema version")
-            self._schema.assertValid(root)
+            profile = DocumentXmlProfile.identify(root)
+            self._schemas[profile.root].assertValid(root)
         except (etree.LxmlError, ValueError):
             raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
 

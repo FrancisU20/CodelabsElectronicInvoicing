@@ -164,6 +164,26 @@ class SecurityRig:
         }
 
 
+@pytest.mark.arch("§6 §9 P-07")
+@pytest.mark.parametrize(
+    "route_suffix",
+    ["purchase-settlements", "credit-notes", "debit-notes", "withholding-certificates", "waybills"],
+)
+def test_credit_note_route_uses_the_existing_m2m_write_scope(
+    acceptance_stores: AcceptanceStores,
+    route_suffix: str,
+) -> None:
+    rig = SecurityRig(acceptance_stores)
+    route = f"/v1/issuers/{SCOPE.issuer_id}/{route_suffix}"
+    event = rig.event("POST", route, scope=READ_SCOPE)
+    assert rig.handler.handle(event).status_code == 403
+
+    authorized = rig.event("POST", route)
+    authorized["headers"] = {"Idempotency-Key": "credit-note-fixture"}
+    assert rig.handler.handle(authorized).status_code == 200
+    rig.invoice.handle.assert_called_once()
+
+
 @pytest.mark.arch("§9 P-10")
 def test_blocking_denies_new_download_despite_warm_api_cache(
     caplog: pytest.LogCaptureFixture,

@@ -14,6 +14,7 @@ from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.email.simulated_email_sender import SimulatedEmailSender
 from invoicing.adapters.email.ssm_email_control import SsmEmailControl
 from invoicing.adapters.lambda_invoke.lambda_ride_generator import LambdaRideGenerator
+from invoicing.adapters.sqs.sqs_message_visibility import SqsMessageVisibility
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.delivery.deliver_notice import DeliverNotice
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
@@ -77,7 +78,7 @@ def recipient_cipher(runtime: Runtime) -> RecipientCipher:
 
 
 @cache
-def _delivery() -> tuple[Runtime, DeliveryWorker]:
+def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
     runtime = Runtime()
     objects, cipher = runtime.objects(), recipient_cipher(runtime)
     journal = DeliveryJournal(objects, cipher)
@@ -105,7 +106,8 @@ def _delivery() -> tuple[Runtime, DeliveryWorker]:
         reputation=_reputation(runtime),
         email_template=email_template,
     )
-    return runtime, DeliveryWorker(outbox(runtime), source, journal, deliver, runtime.clock)
+    worker = DeliveryWorker(outbox(runtime), source, journal, deliver, runtime.clock)
+    return runtime, worker, SqsMessageVisibility(runtime.session.client("sqs"))
 
 
 def _template_catalog(runtime: Runtime) -> TemplateCatalog:
@@ -178,7 +180,7 @@ def _mail_senders(
 
 
 def delivery_handler(event: JsonValue, context: LambdaContext) -> dict[str, JsonValue]:
-    runtime, worker = _delivery()
+    runtime, worker, visibility = _delivery()
 
     def process(intent: OutboxIntent) -> OutboxEffectOutcome:
         key = StateKey(f"DOC#{intent.message.resource_id}", f"INTENT#{intent.message.intent_id}")
@@ -190,7 +192,7 @@ def delivery_handler(event: JsonValue, context: LambdaContext) -> dict[str, Json
 
     token = DELIVERY_TIME_REMAINING.set(context.get_remaining_time_in_millis)
     try:
-        return consume(runtime, event, process)
+        return consume(runtime, event, process, visibility=visibility)
     finally:
         DELIVERY_TIME_REMAINING.reset(token)
 

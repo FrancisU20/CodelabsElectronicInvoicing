@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
-from invoicing.application.document_effects import INVOICE_OPERATION
+from invoicing.application.admission.admission_records import BATCH_PREFIX, DOCUMENT_PREFIX
+from invoicing.application.document_effects import IMPORT_OPERATION, INVOICE_OPERATION
 from invoicing.application.due_index import DUE_TIME
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.messaging.intent_message import IntentMessage
@@ -11,8 +12,10 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_value import StateScalar
 
 INTENT_PREFIX = "INTENT#"
-DOCUMENT_PREFIX = "DOC#"
 PUBLISHING = "publishing"
+MISSED_DELIVERIES = "missedDeliveries"
+RESUME_AT = "resumeAt"
+MAX_BACKOFF_POWER = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +28,9 @@ class OutboxIntent:
     due_at: int | None
     publishing: bool
     operation: str = INVOICE_OPERATION
+    delivery_request_id: str | None = None
+    missed: int = 0
+    resume_at: int | None = None
 
     @classmethod
     def read(cls, stored: StateItem, environment: FiscalEnvironment) -> "OutboxIntent | None":
@@ -41,9 +47,9 @@ class OutboxIntent:
                 and type(revision) is int
                 and state in IntentStatus
             ):
-                expected = StateKey(
-                    f"{DOCUMENT_PREFIX}{resource_id}", f"{INTENT_PREFIX}{intent_id}"
-                )
+                operation = stored.attributes.get("operation", INVOICE_OPERATION)
+                prefix = BATCH_PREFIX if operation == IMPORT_OPERATION else DOCUMENT_PREFIX
+                expected = StateKey(f"{prefix}{resource_id}", f"{INTENT_PREFIX}{intent_id}")
                 if stored.key != expected:
                     return None
                 version = stored.attributes.get("version")
@@ -51,7 +57,11 @@ class OutboxIntent:
                 publishing = stored.attributes.get(PUBLISHING, False)
                 if "version" in stored.attributes and type(version) is not int:
                     return None
-                operation = stored.attributes.get("operation", INVOICE_OPERATION)
+                missed = stored.attributes.get(MISSED_DELIVERIES, 0)
+                resume = stored.attributes.get(RESUME_AT)
+                missed = min(MAX_BACKOFF_POWER, max(0, missed)) if type(missed) is int else 0
+                resume = resume if type(resume) is int else None
+                request_id = stored.attributes.get("deliveryRequestId")
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
                 return cls(
@@ -63,6 +73,9 @@ class OutboxIntent:
                     deadline if type(deadline) is int else None,
                     publishing,
                     operation,
+                    request_id if isinstance(request_id, str) else None,
+                    missed,
+                    resume,
                 )
             case _:
                 return None

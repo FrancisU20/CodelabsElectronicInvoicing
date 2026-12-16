@@ -32,7 +32,11 @@ class EvidenceStack(Stack):
         )
         buckets = tuple(
             create_bucket(
-                scope, storage_name(environment, purpose, self.account, self.region), key, purpose
+                scope,
+                storage_name(environment, purpose, self.account, self.region),
+                key,
+                purpose,
+                replica=True,
             )
             for purpose in REPLICA_KINDS
         )

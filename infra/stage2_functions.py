@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from re import fullmatch
 
 from aws_cdk import Duration, RemovalPolicy
 from aws_cdk import aws_iam as iam
@@ -7,19 +8,39 @@ from aws_cdk import aws_logs as logs
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
+from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 
+ADMISSION_SWEEPER = "admission-sweeper"
+BATCH_IMPORTER = "batch-importer"
+SELF_REDRIVING = frozenset(
+    {
+        "reconciler",
+        BATCH_IMPORTER,
+        ADMISSION_SWEEPER,
+        "issue-interactive",
+        "issue-bulk",
+        "authorization-poller",
+    }
+)
+IMPORT_TIMEOUT = 300
+IMPORT_RESERVED = 2
 DISPATCH_TIMEOUT = 60
 BATCH_WINDOW_SECONDS = 0
 DISPATCH_RESERVED_INTERACTIVE = 4
 DISPATCH_RESERVED_BULK = 2
 MAINTENANCE_TIMEOUT = 60
+RECONCILER_FANOUT = 4
+RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
 WORKERS = (
+    WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
+    WorkerSpec(BATCH_IMPORTER, "batch_import.handler", IMPORT_TIMEOUT, IMPORT_RESERVED),
     WorkerSpec("api", "api.handler", 28),
     WorkerSpec("signer", "signer.handler", 25),
     WorkerSpec("initialize-series", "initialize_series.handler", 20),
+    WorkerSpec("close-rejected-case", "close_rejected_case.handler", 20),
     WorkerSpec("outbox-publisher", "outbox.handler", 30),
     WorkerSpec(
         "issue-interactive",
@@ -33,7 +54,7 @@ WORKERS = (
     WorkerSpec("email-events-ingress", "mail.events_handler", 28),
     WorkerSpec("brevo-reconciler", "brevo_reconcile.handler", 10),
     WorkerSpec("reactivate-issuer-mail", "reactivate_issuer_mail.handler", 10),
-    WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, 4),
+    WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, RECONCILER_RESERVED),
     WorkerSpec("admission-activator", "admission.handler", 25),
 )
 
@@ -41,9 +62,16 @@ WORKERS = (
 def create_functions(
     scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
 ) -> dict[str, lambda_.Function]:
-    return {
+    functions = {
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
+
+    run = scope.node.try_get_context("invoicing:loadRestartRun")
+    if deployment == "dev" and run is not None:
+        if not isinstance(run, str) or not fullmatch("[a-f0-9]{16}", run):
+            raise ValueError("Invalid load restart run")
+        functions[BATCH_IMPORTER].add_environment(HALT_SETTING, f"{run}:{HALT_POSITION}")
+    return functions
 
 
 def create_codelabs_mapper(scope: Construct, code: lambda_.Code) -> lambda_.Alias:
@@ -102,5 +130,5 @@ def _function(
         log_group=log,
         reserved_concurrent_executions=spec.reserved,
         environment=dict(variables),
-        recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component == "reconciler" else None,
+        recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component in SELF_REDRIVING else None,
     )

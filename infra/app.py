@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 from aws_cdk import App, Stage
 from aws_cdk import aws_lambda as lambda_
 
+from infra.certification_resources import restrict_certification
 from infra.ci_oidc_stack import CiOidcStack
 from infra.deployment_names import CERTIFICATION_FOUNDATION, DEV_FOUNDATION, PRODUCTION_FOUNDATION
 from infra.evidence_stack import EvidenceStack
@@ -18,8 +19,10 @@ from infra.stage2_target import Stage2Target
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
-def create_app(targets: Targets, asset: Path = SOURCE_ASSET) -> App:
-    app = App()
+def create_app(
+    targets: Targets, asset: Path = SOURCE_ASSET, *, context: dict[str, str] | None = None
+) -> App:
+    app = App(context=context)
     dev = Stage(app, "DevStage", env=targets.dev)
     prod = Stage(app, "ProdStage", env=targets.prod)
     evidence = Stage(app, "EvidenceStage", env=targets.evidence)
@@ -53,7 +56,7 @@ def _create_prod(stage: Stage, targets: Targets, asset: Path) -> None:
     production_foundation = FoundationStack(
         stage, FoundationTarget(PRODUCTION_FOUNDATION, "production", targets.prod, production)
     )
-    Stage2Stack(
+    certification_stage = Stage2Stack(
         stage,
         Stage2Target(
             "certification",
@@ -70,6 +73,7 @@ def _create_prod(stage: Stage, targets: Targets, asset: Path) -> None:
         ),
         lambda_.Code.from_asset(str(asset)),
     )
+    restrict_certification(certification_foundation, certification_stage)
     CiOidcStack(stage, targets.prod, production=True)
 
 

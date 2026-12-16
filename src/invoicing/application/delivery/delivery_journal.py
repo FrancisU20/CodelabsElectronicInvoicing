@@ -4,12 +4,14 @@ from datetime import datetime
 from json import loads
 
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
+from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.delivery.recipient_cipher import RecipientCipher
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.templates.template_evidence import TemplateEvidence
 from invoicing.application.templates.template_pin import TemplatePin
 from invoicing.application.templates.template_snapshot import TemplateSnapshot
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.ulid import derive_ulid
@@ -31,7 +33,14 @@ class DeliveryJournal:
             "intentId": notice.intent_id,
             "issuerId": notice.progress.target.issuer_id,
             "revision": notice.progress.revision,
-            "origin": "system",
+            "origin": "client"
+            if notice.request_id.startswith(f"{DeliveryOperation.REDELIVERY.value.lower()}-")
+            else "system",
+            **(
+                {"documentType": notice.family}
+                if notice.family is not DocumentFamily.INVOICE
+                else {}
+            ),
             "recipientHmac": self._cipher.fingerprint(notice.recipient)
             if notice.recipient
             else None,
@@ -67,7 +76,13 @@ class DeliveryJournal:
                 started = self._read(f"{prefix}/{intent}.attempt.json")
                 attachments, authorized = _variant(started)
                 return DeliveryNotice(
-                    progress, request_id, intent, recipient, attachments, authorized
+                    progress,
+                    request_id,
+                    intent,
+                    recipient,
+                    attachments,
+                    authorized,
+                    family=_document_family(row.get("documentType", DocumentFamily.INVOICE)),
                 )
             case _:
                 raise ValueError("Delivery request is outside its scope")
@@ -167,6 +182,21 @@ class DeliveryJournal:
             raise ValueError("Invalid blocked delivery evidence")
         return True
 
+    def attempt_provider(self, notice: DeliveryNotice) -> EmailProvider:
+        record = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")
+        if (
+            record is None
+            or record.get("intentId") != notice.intent_id
+            or record.get("deliveryAttemptId") != notice.attempt_id
+            or record.get("revision") != notice.progress.revision
+            or record.get("possibleDuplicate") is not notice.possible_duplicate
+        ):
+            raise ValueError("Attempt outside the delivery request")
+        provider = record.get("provider")
+        if not isinstance(provider, str):
+            raise ValueError("Invalid delivery provider")
+        return EmailProvider(provider)
+
     def started_at(self, notice: DeliveryNotice) -> datetime | None:
         row = self._read(f"{notice.prefix}/{notice.attempt_id}.attempt.json")
         if row is None:
@@ -223,3 +253,9 @@ def _variant(record: dict[str, JsonValue] | None) -> tuple[tuple[ObjectRef, ...]
             return tuple(map(_reference, attachments)), authorized
         case _:
             raise ValueError("Invalid immutable delivery variant")
+
+
+def _document_family(value: JsonValue) -> DocumentFamily:
+    if not isinstance(value, str):
+        raise ValueError("Invalid delivery document type")
+    return DocumentFamily(value)

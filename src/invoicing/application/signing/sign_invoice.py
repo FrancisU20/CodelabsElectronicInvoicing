@@ -15,6 +15,7 @@ from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
+from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fault_injector import FaultInjector, FaultPoint
@@ -55,26 +56,41 @@ class SignInvoice:
     def prepare(self, document: SeriesDocument) -> OutboxEffect:
         try:
             next_status = FiscalStatus.apply(
-                Transition(document.status, FiscalStatus.SIGNED), self._observer
+                Transition(
+                    document.status,
+                    FiscalStatus.SIGNED,
+                    TransitionCause.CORRECTABLE_NEXT_REVISION
+                    if document.granted_signing
+                    else TransitionCause.STANDARD,
+                ),
+                self._observer,
             )
             evidence = self._signed_revision(document)
         except SigningError as error:
             self._observer.increment(SIGNING_BLOCKED_METRIC)
             patch = update_document(document, StateChanges(assign={"errorCode": error.code}))
             return OutboxEffect((patch,), epoch_ms(self._clock.now() + SIGNING_RETRY))
+        delivery = (
+            ()
+            if document.granted_signing
+            else (
+                enqueue_turn(
+                    document.progress, self._clock.now(), operation=DeliveryOperation.INITIAL
+                ),
+            )
+        )
         return OutboxEffect(
             (
                 update_document(
                     document,
                     StateChanges(
-                        assign={"fiscalStatus": next_status}, remove=frozenset({"errorCode"})
+                        assign={"fiscalStatus": next_status},
+                        remove=frozenset({"errorCode", "grantedSigningRevision"}),
                     ),
                 ),
                 evidence,
                 enqueue_turn(document.progress, self._clock.now()),
-                enqueue_turn(
-                    document.progress, self._clock.now(), operation=DeliveryOperation.INITIAL
-                ),
+                *delivery,
                 *append_feed(self._state, document.progress, next_status, self._clock.now()),
             )
         )
@@ -88,12 +104,14 @@ class SignInvoice:
         admission_key = header.attributes.get("admissionKey")
         if not isinstance(access_key, str) or not isinstance(admission_key, str):
             raise SigningError(SigningErrorCode.ACCESS_KEY_MISSING)
-        _validate_access_key(access_key, document)
+        validate_access_key(access_key, document)
         previous = self._archive.read(progress, access_key)
         if previous is not None:
             return previous
         issuer = read_invoice_issuer(load_issuer_profile(self._state, progress.target))
-        payload = self._journal.payload(progress.target, admission_key, progress.identifier)
+        payload = self._journal.payload(
+            progress.target, admission_key, progress.identifier, header=header
+        )
         xml = self._xml.render(issuer, access_key, payload)
         self._faults.hit(AFTER_INVOICE_XML)
         request = SigningRequest(
@@ -106,7 +124,7 @@ class SignInvoice:
         return self._archive.archive(progress, access_key, self._signer.sign(request))
 
 
-def _validate_access_key(value: str, document: SeriesDocument) -> None:
+def validate_access_key(value: str, document: SeriesDocument) -> None:
     try:
         key = AccessKey.decode(value)
     except ValueError:

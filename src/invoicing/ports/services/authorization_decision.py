@@ -11,3 +11,4 @@ class AuthorizationDecision:
     timestamp: str | None = None
     ignored: int = 0
     unclassified: bool = False
+    rejection_codes: tuple[str, ...] = ()

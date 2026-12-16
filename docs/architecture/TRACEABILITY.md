@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
 | §2.2 | `access_key.AccessKey.encode` | `tests/unit/test_access_key.py` | T0.2 |
 | §2.2 | `civil_date.civil_date` | `tests/unit/test_civil_date.py` | T0.2 |
 | §6.1 | `feed_sequence.encode_feed_sequence` | `tests/unit/test_feed_sequence.py` | T0.2 |
@@ -14,6 +15,7 @@
 | §3, §7.1 | `ports.messaging.queue.Queue` | `test_queue_publish_preserves_repeated_intent_references` | T0.3 |
 | §10.4 | `ports.services.control_params.ControlParams` | `test_read_email_control_returns_current_parameter_or_fails_closed` | T0.3 |
 | §1.1, §5.1 | `ports.services.sri_client.SriClient` | `test_sri_client_rejects_other_environment_and_preserves_distinct_outcomes`, `test_sri_client_receive_preserves_every_returned_code_and_response` | T0.3 |
+| §1.1, §1.2 | `infra.certification_policy`, `infra.certification_resources` | `tests/unit/infrastructure/test_certification_permissions.py` | #77 · permisos |
 | §10.1 | `ports.services.email_sender.EmailSender` | `test_email_sender_send_preserves_uncertain_attempt` | T0.3 |
 | §9 | `ports.services.xml_signer.XmlSigner` | `test_xml_signer_sign_returns_bytes_for_bound_request` | T0.3 |
 | §2.2 | `ports.services.clock.Clock` | `test_clock_now_exposes_utc_and_advances_without_waiting` | T0.3 |
@@ -43,6 +45,13 @@
 | §7.1, Anexo 02 | `StateStore.query_due`, `DueReconciler.reconcile_shard` | `test_due_index_query_returns_only_sparse_items_up_to_now`, `test_reconciler_ignores_admission_before_due`, `test_reconciler_ignores_unknown_projection_without_stopping_page` | T2.2 |
 | §3, §7.1, §17 P-03 (parcial) | `OutboxPublisher` | `test_reconciler_republishes_unfinished_delivery_and_applies_local_effect_once`, `test_outbox_recovers_expired_claim_after_queue_failure`, `test_outbox_returns_retry_when_delivery_precedes_publish_confirmation`, `test_local_effect_can_complete_after_failed_republication_lease_expires` | T2.2 |
 | §7.1 | `OutboxPublisher.complete_effect` | `test_local_effect_applies_once_when_two_deliveries_race` | T2.2 |
+| §7.1, §7.2, §8, §11 | Republicación fiscal con retraso, permisos por cola y correlación de consumo y diferimiento | `test_slot_deferral_is_redriven_after_its_retry_delay_without_the_reconciler`, `test_deferral_keeps_reconciler_as_fallback_after_the_scheduled_delivery`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_p14_waiting_for_a_slot_keeps_the_following_number_out`, `test_consume_retries_if_progress_was_not_persisted` | Issue #38 |
+| §2, §2.2, §6.2, §7.2 | Esquema ATS y firma de retención en fixture; valores y bytes de familias existentes | `test_withholding_ats_schema_and_xades_signature`, `test_credit_note_admission_digest_and_xml_keep_original_contract`, `test_invoice_admission_key_digest_xml_and_replay_keep_original_contract` | T3.5 · parte 1 |
+| §2, §2.2, §4.1, §6, §6.2, §7.2, §7.3, §9 P-07 | Admisión ATS 2.0.0 por la ruta M2M, replay, perfil por emisor y ambiente, serie y firma 07 | `test_withholding_ats_schema_and_xades_signature`, `test_withholding_is_rejected_with_403_when_profile_disables_it`, `test_credit_note_family_gate_preserves_its_disabled_code`, `test_withholding_replays_the_same_committed_admission`, `test_withholding_claims_and_signs_through_the_shared_worker`, `test_withholding_gate_is_scoped_to_issuer_and_environment`, `test_withholding_rejects_unsupported_or_invalid_inputs`, `test_withholding_accepts_supported_inputs`, `test_withholding_accepts_the_continental_date_after_midnight`, `test_credit_note_route_uses_the_existing_m2m_write_scope` | T3.5 · parte 2 |
+| §2, §9, §10.2, §10.5 | RIDE con nombres de sustento e impuesto, etiqueta del total según familia y envío al destinatario de admisión | `test_withholding_ride_lists_each_support_and_total`, `test_withholding_template_uses_profile_title_and_total`, `test_withholding_is_delivered_by_the_shared_worker` | T3.5 · parte 3 |
+| §2, §4.1, §6.2, §7.2, §9 P-05 | Redondeo y corrección del 07 con clave original, control de identidad y perfil | `test_withholding_accepts_supported_inputs`, `test_withholding_correction_reissues_with_the_same_access_key`, `test_withholding_correction_requires_the_family_gate`, `test_withholding_correction_preserves_policy_and_identity` | T3.5 · parte 3 |
+| §7.1, §7.3, §8, §11 | Registro y envío en una ejecución, manejo de entrega antes de confirmar publicación | `test_signed_document_is_sent_in_the_same_pass_that_registers_the_attempt`, `test_consume_reprocesses_a_message_delivered_before_publication_was_confirmed` | Issue #59 |
+| §7.1, §8, §11 | Visibilidad acotada para el primer consumo de una publicación pendiente | `test_consume_shortens_visibility_of_a_first_pending_delivery`, `test_sqs_message_visibility_uses_the_event_source_queue_url` | Issue #59 · hallazgo 5 |
 | §4.1, §7.4 | `AdmissionState.abandon` | `test_reconciler_never_deletes_reservation_owned_by_another_admission` | T2.2 |
 | §1.1 | `AdmissionState.pending`, `OutboxIntent.read` | `test_reconcilers_skip_records_from_another_environment` | T2.2 |
 | Anexo 01 §A4 | `AdmissionRecordState.apply`, `ReservationState.apply`, `AdmissionState`, `OutboxPublisher`, `SeriesTurnState.apply`, `GapResolutionState.apply` | `test_activation_rejects_an_undeclared_reservation_transition`, `tests/acceptance/test_outbox_reconciliation.py` y `tests/acceptance/test_series_turn.py` | T2.3 |
@@ -78,6 +87,7 @@
 | §4.1, §10.2, §10.3, §10.5 | `InvoiceRequest`, `DeliveryWorker`, `DeliverySource`, `GuardedEmailSender`, `AuthorizationPoller` | `test_authorized_notice_waits_for_initial_outcome`, `test_authorized_notice_is_skipped_when_initial_used_authorized_evidence`, `test_sent_or_stale_deferred_notice_leaves_the_queue`, `test_journal_bound_to_another_intent_is_not_sent`, `test_delivery_ignores_header_of_another_issuer_or_revision`, `test_authorized_evidence_digest_mismatch_blocks_delivery`, `test_authorized_document_uses_authorized_variant_with_or_without_recipient`, `test_no_authorization_for_held_revision_advances_without_retransmitting`, `test_uncertain_ses_opens_circuit_and_diverts_new_sends_to_brevo`, `test_provider_changed_between_selection_and_submit_is_not_used`, `test_brevo_credit_is_reserved_once_per_attempt_and_conditionally`, `test_deferral_fails_when_fiscal_state_changes_concurrently`, `test_ride_with_altered_digest_tag_is_rejected`, `test_admission_rejects_malformed_delivery_email` | T2.8 · revisión |
 | §4.1, §7.1, §7.2, §9, §17 P-10 | `AdmissionJournal`, `AdmissionState`, `SeriesTurns` | `test_admission_persists_the_same_client_in_the_header_and_recovery_anchor`, `test_blocked_client_is_retried_before_taking_the_turn`, `test_missing_client_binding_blocks_without_claiming`, `test_revocation_does_not_strand_an_already_written_claim` | T2.9 |
 | §9, §17 P-07 y P-10 | `M2mHandler`, `TokenClaims`, `ClientAccess`, `ScopedXmlSigner` | `test_document_routes_hide_cross_issuer_existence`, `test_feed_routes_deny_other_issuer`, `test_signer_checks_active_version_and_fingerprint_on_a_warm_instance`, `test_token_validation_contract`, `test_each_route_requires_its_scope`, `test_gateway_claims_are_required_even_when_headers_supply_a_client`, `test_expired_profile_cache_is_not_reused_when_strong_read_fails` | T2.9 |
+| §1.1, §17 P-06 | Generación fiscal fijada y aislamiento de destinos | `test_certification_bulk_intent_stays_in_certification_after_promotion`, `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` | T3.4 · simulación local |
 | §6, §9, §17 P-10, invariante 10 | `M2mHandler`, `DownloadUrls`, `S3DownloadUrlSigner` | `test_blocking_denies_new_download_despite_warm_api_cache`, `test_download_refuses_when_artifact_lookup_consumes_full_lifetime`, `test_download_bypasses_warm_issuer_permission_cache`, `test_authorized_download_only_uses_the_current_revision`, `test_s3_presigns_the_exact_version_without_response_caching` | T2.9 |
 | §9, §10.3, §10.6 | `DeliveryWorker`, `DeliverySource`, `DownloadUrls` | `test_authorized_ride_archived_without_recipient`, `test_ride_selection_never_falls_back_after_definitive_result`, `test_ride_with_invalid_digest_is_not_presigned` | T2.9 |
 | §4.1, §7.1, §9, §17 P-10 | `AdmissionJournal.anchor`, `ClientAccess.profile`, `SeriesTurns` | `test_post_recovers_same_document_after_interruption`, `test_client_without_profile_blocks_without_claiming`, `test_client_check_failure_retries_with_its_own_metric` | T2.9 · revisión |
@@ -86,6 +96,7 @@
 | §5.1, §7.3, §9 | Simulador SOAP, `S3ReceiptObjects` | `test_simulator_authorization_returns_the_exact_received_comprobante`, `test_simulator_receipt_bucket_is_private_versioned_and_short_lived`, pruebas de timeout y repetición en `tests/unit/simulators/test_sri.py` | T2.10 |
 | §3, §5.1, §8, §9 | `Stage2Stack`, `DynamoStateStore`, `S3ObjectStore`, `FairQueue` | `test_synthesized_dispatch_timeout_is_strictly_below_send_lease`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_runtime_and_versioned_downloads_are_scoped`, `test_dynamo_forwards_condition_alternatives_as_atomic_update`, `test_dynamo_preserves_disjoint_query_consistency_and_due_cursor`, `test_object_store_writes_conditionally_and_reads_the_same_version`, `test_sqs_fair_queue_publishes_only_ids_and_preserves_delay` | T2.10 |
 | §9, §11 | `create_pilot_api`, `monitor_m2m`, `create_alarms` | `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue`, `test_existing_management_trail_has_per_client_alarms_without_another_trail`, `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` | T2.10 |
+| §11 | `M2mEvents` y `M2mBasicEvents` mutuamente excluyentes para emisión M2M | `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_existing_management_trail_has_per_client_alarms_without_another_trail` | Issue #54 |
 | §4.1, §6.2, §8, §9 | `AdmissionService._admit`, `InvoiceSizeGuard`, `LambdaXmlSigner`, handler de firma | `test_replay_of_admitted_invoice_is_not_rejected_by_admission_guard`, `test_admission_rejects_invoice_whose_xml_exceeds_limit`, `test_admission_rejects_an_xml_profile_that_is_not_enabled`, `test_lambda_xml_signer_rejects_large_request_before_invoking`, `test_signer_handler_rejects_large_response` | T2.10 · revisión |
 | §4.1, §6.1, §7.1, §7.3 | `DynamoStateStore`, `StateExpression`, `S3ObjectStore` | `test_dynamo_get_strong_requests_consistent_read`, `test_dynamo_translates_transaction_cancellation`, `test_dynamo_less_than_condition_is_strict`, `test_object_store_translates_conditional_put_errors`, `test_object_store_distinguishes_missing_objects_from_access_denial`, `test_object_store_routes_evidence_by_prefix`, `test_simulator_authorization_returns_the_exact_received_comprobante` (objeto alterado en la misma versión) | T2.10 · revisión |
 | §3, §8, §9, §11 | `Stage2Stack`, `wire_queues`, `create_alarms`, `monitor_m2m`, `wire_mail` | `test_certification_and_production_workloads_are_disabled`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_stage2_roles_follow_least_privilege`, `test_existing_management_trail_has_per_client_alarms_without_another_trail`, `test_every_alarm_notifies_the_operations_topic`, `test_operations_topic_allows_cloudwatch_to_publish_encrypted`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` | T2.10 · revisión |
@@ -101,6 +112,21 @@
 | §9, §10.2 | `create_pilot_api` | `test_delivery_capacity_route_requires_documents_read_scope` | T2.11 · revisión |
 | §4.1, §6.2, §9 | `LambdaInvoiceMapper`, `AdmissionService` | `test_mapped_invoice_replay_survives_an_unavailable_mapper`, `test_invoice_mapper_failure_or_issuer_denial_cannot_admit`, `test_authorized_second_client_uses_the_existing_invoice_path`, `test_canonical_mapper_cannot_change_the_invoice_business_identity`, `test_codelabs_mapper_is_private_and_only_the_dev_api_can_invoke_its_alias` | T2.13 |
 | §9, §10.5 | `LambdaRideGenerator`, `RideArchive` | `test_ride_retry_returns_the_same_archived_version`, `test_ride_decoder_rejects_another_environment_or_issuer`, `test_ride_generator_only_accesses_fiscal_artifacts` | T2.14 |
+| §4.1, §6.2 | `InvoiceRequest`, `AdmissionService` | `test_invoice_admission_key_digest_xml_and_replay_keep_original_contract` | T3.1 |
+| §6, §9, §17 P-07 | `InvoiceHandler`, `prepare_credit_note` | `test_credit_note_rejects_disabled_or_ineligible_documents`, `test_credit_note_route_uses_the_existing_m2m_write_scope` | T3.1 |
+| §4.1, §6, §7.2 | `prepare_credit_note`, `AdmissionJournal.payload`, `InvoiceHandler` | `test_credit_note_rejects_a_buyer_different_from_the_modified_invoice`, `test_credit_note_rejects_a_value_above_the_modified_invoice_total` | T3.1 · revisión |
+| §6.2 | Reserva de negocio compartida entre familias | `test_credit_note_reusing_an_invoice_external_id_conflicts` | T3.1 · revisión |
+| §2.2, §4.1, §7.2, §10.5 | `SriInvoiceXml`, `ScopedXmlSigner`, `InvoiceRide`, `DeliveryWorker` | `test_credit_note_admission_signs_and_delivers_through_shared_workers` | T3.1 |
+| §4.1, §6, §7.5 | `HEADER` fiscal y reserva acumulada de nota de crédito | `test_credit_note_validates_against_the_header_after_the_admission_anchor_expires`, `test_credit_note_limit_is_atomic_when_two_admissions_compete`, `test_credit_note_reconciler_releases_an_abandoned_reservation_once` | T3.2 |
+| §4.1, §6, §7.2 | Elegibilidad fiscal, bases históricas de IVA y liberación en CONFLICT | `test_credit_note_rejects_a_final_consumer_invoice`, `test_credit_note_rejects_a_tax_rate_absent_from_the_invoice`, `test_credit_note_limit_is_enforced_per_tax_rate_under_concurrency`, `test_credit_note_conflict_releases_its_reserved_amount_once` | T3.2 · N1, N2 y escenario 8 |
+| §2.2, §7.3 | RUC de proveedor en familias 01 y 04 | `test_invoice_render_rejects_an_invalid_provider_ruc`, `test_invoice_admission_key_digest_xml_and_replay_keep_original_contract`, `test_credit_note_admission_signs_and_delivers_through_shared_workers` | T3.2 · N5 |
+| §4.1, §7.5, §9, §10.5 P1 | Corrección y reentrega. Vencimiento lógico, integridad del origen, reanudación y replay | `test_source_payload_rejection_precedes_action_anchor`, `test_action_resumed_after_anchor_rechecks_source_window`, `test_source_payload_expiry_preserves_resolved_replay`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` |
+| §4.1, §6.2 y §17 P-09 | Corrección y replay por revisión | `test_correction_replay_returns_the_same_revision_with_same_and_new_idempotency_key`, `test_correction_with_changed_content_conflicts_on_correction_id`, `test_correction_cannot_change_access_key_sequential_or_issue_date`, `test_correction_is_rejected_when_the_profile_or_cause_is_not_enabled` | T3.2 |
+| §5.1, §7.2, §7.3 y §17 P-05 | Permiso, exclusión de turno y revisión fiscal | `test_granted_turn_release_never_moves_next_to_dispatch`, `test_granted_turn_and_next_number_never_hold_the_turn_together`, `test_granted_turn_fails_closed_when_the_claim_belongs_to_another_document`, `test_series_cursor_stays_monotonic_across_ordinary_and_granted_turns`, `test_previous_revision_worker_cannot_sign_submit_authorize_or_deliver_after_a_correction`, `test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor` | T3.2 |
+| §5.1, §7.3, §10.5, §15 | Rechazo, cierre de expediente y rectificación | `test_nat_52_corrects_and_authorizes_with_its_original_key`, `test_closing_a_case_without_correction_releases_the_credit_note_reservation_once`, `test_deadline_alert_and_incident_use_the_first_rejection_and_do_not_block_correction`, `test_code_50_keeps_the_key_and_queries_before_a_second_send_could_return_43` | T3.2 |
+| §4.1, §6, §7.2 | Activación de corrección y bases de IVA vigentes | `test_invoice_correction_replaces_the_vat_bases_of_the_previous_revision` | T3.2 · H2 |
+| §7.2, §7.3, §17 P-05 | Permiso de firma y exclusión con un turno ordinario ya tomado | `test_signer_rejects_a_correction_revision_before_its_grant_is_held`, `test_granted_turn_waits_while_the_next_number_holds_the_turn` | T3.2 · H3 y H9 |
+| §6, §7.2 | Auditoría de cierre y reserva de la nota ante una corrección incompatible | `test_closing_a_case_without_correction_releases_the_credit_note_reservation_once`, `test_credit_note_correction_cannot_change_amount_rates_or_modified_invoice` | T3.2 · H8 y C1 |
 | §10.5 | `DeliveryWorker.process`, `RideArchive` | `test_ride_generation_failure_sends_once_after_retry` | Issue #27 · B3 |
 | §9, §10.5 | `TemplateCatalog` interno | `test_save_draft_rejects_a_different_tenant`, `test_publish_and_rollback_are_isolated_by_issuer_and_channel`, `test_publish_rejects_unauthorized_or_stale_changes`, `test_save_draft_cannot_overwrite_a_revision`, `test_replaying_publication_preserves_the_recorded_generation` | T2.15 parcial |
 | §9, §10.5 | `BrandedInvoiceLayout`, correo parametrizado y paquete de Codelabs | `test_codelabs_template_definitions_can_be_published_by_the_owner`, `test_codelabs_email_renders_amount_and_escapes_customer_name`, `test_codelabs_ride_renders_the_synthetic_invoice_with_brand_asset`, `test_codelabs_ride_paginates_a_long_payment_section` | T2.15 parcial |
@@ -113,4 +139,285 @@
 | §9, §10.5 | Recuperación del RIDE con catálogo no disponible | `test_ride_catalog_failure_recovers_only_an_existing_selection` | T2.15 · auditoría |
 | §8, §10.5 | Margen de tiempo para reintentos y permiso de consulta histórica del publicador | `test_ride_invocation_leaves_the_delivery_time_to_retry`, `test_template_publisher_can_query_only_its_issuer_partition` | T2.15 · auditoría |
 | §7.1, §9, §10.2 | Permisos de estado por acción y familia de claves | `test_table_access_scopes_workers_by_action_and_partition`, `test_delivery_role_can_record_the_first_deferral_in_one_transaction` | T2.10, T2.15 |
+| §4.1, §6.2, §10.5, §17 P-03 y P-09 | Reentrega, expediente de anulación y exclusión con notas | `test_document_action_replays_after_thirty_days_with_same_and_new_transport_keys`, `test_redelivery_uses_the_pinned_authorized_revision_and_sends_once`, `test_cancellation_keeps_authorization_and_records_the_confirmed_result`, `test_cancellation_rejects_a_final_consumer_invoice`, `test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_request`, `test_credit_note_and_cancellation_cannot_reserve_the_same_invoice`, `test_confirmed_credit_note_cancellation_releases_the_invoice_balance_once`, `test_second_cancellation_reference_is_rejected_when_a_case_is_already_recorded` | T3.3 · N3, N4 y escenario 10 |
 | §4.1, §6.1, §7.1, §9, §10.4, §17 | Factura individual y contrato AWS de recuperación | Suite de integración en dev y [resultado de T2.12](../reports/T2.12.md) | T2.12 |
+
+### T3.6 · Guía de remisión
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §2, §2.2, §4.1 | Fechas, transportista, sustento, destinatario y cantidades antes de anclar | `test_guide_rejects_invalid_transport_before_anchor`, `test_guide_support_and_goods_contract`, `test_guide_uses_continental_midnight` |
+| §6, §9 P-07 | Admisión, replay y aislamiento | `test_guide_gate_and_replay_are_scoped`, `test_credit_note_route_uses_the_existing_m2m_write_scope`, `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue` |
+| §2, §7.2, §7.3 P-05 | Serie 06, XSD, firma, corrección y compatibilidad | `test_guide_signs_the_rendered_110_schema`, `test_guide_correction_keeps_key_and_checks_gate`, `test_withholding_xml_bytes_remain_unchanged` |
+| §9, §10.3, §10.5 | RIDE y entrega sin importe | `test_guide_ride_describes_transport_and_goods`, `test_guide_delivery_shows_transport_start_without_currency` |
+
+### T3.7 · Nota de débito
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §2, §4.1 | Referencia, comprador, IVA, aritmética y fecha local | `test_debit_rejects_invalid_input`, `test_debit_blocks_final_consumer`, `test_debit_continental_midnight` |
+| §6, §9 P-07 | Puerta y replay | `test_debit_gate_and_replay`, `test_debit_checks_source_ownership_and_status` |
+| §4.1, §6 | Reserva y cierre | `test_debit_rejects_cancellation_pending`, `test_debit_blocks_cancellation_until_closed`, `test_debit_reserved_during_cancellation_prevents_commit` |
+| §2, §7.2, §7.3 P-05 | Firma, serie y corrección | `test_debit_signs_schema_and_series`, `test_debit_correction_keeps_key_and_checks_gate`, `test_guide_bytes_stay_unchanged` |
+| §10 | Impresión y correo | `test_debit_ride_lists_reasons`, `test_debit_delivery_shows_total` |
+| §4.1, §6, §7.2 | Liberación por devolución cerrada, conflicto de serie o anulación confirmada | `test_debit_closed_without_authorization_releases_the_invoice`, `test_confirmed_debit_cancellation_releases_the_invoice` |
+| §4.1, §6 | Rechazo sin anclaje de facturas sin huella o contador y de correcciones que cambian la referencia o el importe | `test_debit_rejects_invoice_without_debit_snapshot`, `test_debit_correction_keeps_key_and_checks_gate[amount]`, `test_debit_correction_keeps_key_and_checks_gate[invoice]` |
+
+### T4.4 · Carga temporal de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §4.1, §6, §9 | Emisión sin admisión ni eventos, escritura condicional, sin registrar contenido ni URL | `test_batch_upload_only_issues_a_private_conditional_url`, `test_staging_signature_requires_if_none_match`, `test_signing_failure_hides_sensitive_details` |
+| §3, §6, §9 | Aislamiento por cliente, emisor y ambiente, revocación, vigencia y configuración ausente | `test_staging_key_rejects_foreign_uploads`, `test_batch_upload_refuses_revoked_access_immediately`, `test_upload_expiry_counts_authorization_latency`, `test_missing_staging_bucket_fails_closed`, `test_each_route_requires_its_scope` |
+| §7.5 | Expiración de la versión actual en `staging/` a los siete días | `test_foundation_lifecycle_matches_retention_table` |
+
+### T3.8 · Liquidación de compra
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §1.1, §4.1, §9, §10.3 | Denegación en producción en alta, corrección y firmante | `test_production_blocks_settlement_before_reservation`, `test_signer_rejects_production_settlement` |
+| §6, §9 P-07 | Perfil y alcance por emisor | `test_settlement_gate_is_strict_and_scoped`, `test_credit_note_route_uses_the_existing_m2m_write_scope` |
+| §2, §4.1, §6.2 | 03 · Domicilio obligatorio, solo 05/06, rechazo de RUC y campos de comprador sin anclaje (#81), causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
+| §2, §7.2, §7.3 P-05 | XSD, firma, serie, corrección e identidad previa | `test_settlement_schema_signature_series_and_ride`, `test_settlement_correction_preserves_identity`, `test_debit_xml_bytes_remain_unchanged` |
+| §10.3, §10.5 | Entrega de XML y PDF o archivo físico | `test_settlement_uses_shared_delivery` |
+
+## Etapa 4 · Lotes
+
+| Sección | Comportamiento | Evidencia |
+|---|---|---|
+| §4.1, §6.2, Anexo 01 A1–A3 · T4.1 | Forma, posición, lote en línea y manifiesto, hash independiente del origen y límites | `test_batch_inline_row_limit`, `test_batch_hash_is_ordered_and_independent_of_source`, `test_batch_rejects_invalid_envelope_or_rows`, `test_batch_requires_the_credit_note_reference_and_reason`, `test_batch_rejects_manifest_outside_row_limits`, `test_row_document_id_fixed_pair_matches_golden_vector` |
+| §1.1, §4.1, §9 · T4.1 | Puerta de familia y aislamiento | `test_batch_enforces_family_gate_before_reading_rows`, `test_batch_keeps_the_production_block_and_defers_supplier_policy`, `test_batch_scope_isolates_transport_business_key_and_hash` |
+
+### T4.2 · Reserva en línea de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1 P-02(a), §7.5 | Reanudar con las filas y el contexto originales sin trabajo ni feed | `test_batch_reservation_resumes_original_anchor` |
+| §6.2 P-02(c), §7.1 | Propiedad exclusiva de la referencia y del ID, sin TTL ni reserva por fila | `test_batch_reservation_supersedes_losing_anchor` |
+| §6.2 | Impedir el cambio de referencia con el mismo transporte y hash | `test_batch_reservation_prevents_redirecting_transport_to_another_reference` |
+
+### T4.22
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8 | Corrección T4.22 | `test_single_issuer_slot_keeps_bulk_progress` |
+| §8 | Reserva de caja por emisor | `test_slow_bulk_issuer_keeps_checkout_capacity_across_windows` |
+
+### T4.3 · Decisión y activación
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §4.1, §6, §6.1 | Admisión HTTP con una intención de importación, sin escribir en el feed | `test_batch_route_confirms_one_import_without_advancing_feed`, `test_batch_route_rejects_invalid_input_before_anchor` |
+| §4.1 P-02(b,c), §6.2, §7.1 | Recuperar decisión, intercalar activadores y reproducir el resultado del ganador | `test_batch_activation_race_after_lost_response`, `test_batch_loser_replays_winner_without_activating_own_anchor` |
+| §4.1, §6.2 | Vencimiento y cambio de propietario entre la reserva y la decisión | `test_batch_abandonment_expires_reservation_without_commit`, `test_batch_owner_change_blocks_commit_and_release` |
+| §3, §4.1, §6.2, §7.5 | `ManifestAdmission`, `S3ObjectStore.copy_manifest`, `manifest_rows` | `test_manifest_line_over_limit_is_rejected_before_anchor`, `tests/unit/test_manifest_admission.py`, `tests/unit/adapters/test_manifest_store.py` | T4.5 |
+| §4.1, §7.5, §13 | `ManifestAdmission.protect`, `extend_closed_manifest`, `S3ObjectStore.extend_retention` | `test_manifest_abandoned_after_protection_expires_with_its_retention`, `test_committed_manifest_expires_after_its_retention`, `test_batch_commit_after_due_is_rejected`, `tests/unit/test_manifest_retention.py`, `tests/unit/adapters/test_manifest_store.py` | T4.6 |
+
+### T4.23
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §6.1 | Contención de feed | `test_feed_racing_pairs_have_contiguous_sequences_and_exact_counts` |
+
+### T4.7 · Fuente y avance de la importación
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1 | Publicar una sola vez en la cola de importación del lote activado | `test_activated_batch_publishes_once_only_to_import_queue` |
+| §4.1, §7.1, §7.5 | Reanudar desde el anchor o la versión fijada, aislar emisor y rechazar avance obsoleto | `test_import_resumes_only_the_activated_version` |
+| §4.1, §7.1 | Rechazar ambiente ajeno y cabecera sin activar | `test_import_rejects_wrong_environment_and_inactive_header` |
+| §4.1, §7.1, §7.5 | Controlar la publicación y cortar con 120 s de margen conservando la identidad del intento | `test_import_waits_for_publication_and_redrives_same_intent_at_margin` |
+| §7.1, §7.5, §8 | Reanudar tras fallo antes o después del checkpoint y confirmar el avance final junto a DONE | `test_batch_import_recovers_across_checkpoint_without_repeating_rows`, `test_done_and_final_checkpoint_share_the_transaction`, `test_resume_rejects_a_row_owned_by_another_document` |
+
+### T4.24
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8 | Corrección T4.24 | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
+| §8, §10.4 | Protección del carril masivo | `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
+
+### T4.8 · Filas, contadores y retención
+
+| Sección | Comportamiento | Prueba |
+|---|---|---|
+| §4.1, §6.1, §6.2 | Transacción, replay cruzado, duplicado y conflicto | `test_batch_row_and_individual_route_share_external_id` |
+| §4.1, §7.1 | Fallo de XML o tamaño previo a la numeración | `test_batch_validation_failure_stops_before_number_and_feed` |
+| §7.1, §8 | Concurrencia y corrección posterior al cierre | `test_counter_transitions_reject_a_stale_writer_and_keep_first_close` |
+| §7.5, §13 | Renovación, cierre y versión protegida | `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |
+
+### T4.25
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1–5, §17 | Recuperación de esperas previas | `test_expired_legacy_hold_recovers_once_without_an_extra_feed_event` |
+
+### T4.9 · Despacho masivo
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §1.1, §4.1, §7.1, §7.2, §8, §17 P-06 | Importar en certificación después de la promoción, adjudicar y firmar en el carril de lote, recibir una sola vez, autorizar y formar los adjuntos sin admisiones por fila | `test_held_batch_imports_into_bulk_after_promotion_without_changing_environment` |
+| §4.1, §7.2, §7.3 | Corrección con la misma clave, revisión propia y conservación del carril | `test_returned_bulk_row_uses_its_correction_anchor_and_keeps_the_lane` |
+| §7.1, §7.2, §8 | Republicación del intento de lote con retraso sin pasar al carril interactivo | `test_delayed_bulk_row_is_republished_to_bulk_without_using_interactive` |
+| §4.1, §7.5 | Lectura del rango de bytes de la versión fijada | `test_pinned_manifest_span_reads_only_the_selected_utf8_row` |
+
+### T4.26
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §8, §17 P-15 | Corrección T4.26 | `test_bulk_ladder_pressure_limits`, `test_bulk_ladder_accepts_exact_limits_and_small_sample_exemptions` |
+| §3, §8, §17 | Escalera de carga | `test_bulk_ladder_requires_a_clean_previous_step`, `test_bulk_wait_republishes_without_advancing_the_series` |
+
+### T4.10 · Estado y filas
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1 | Ocultar el lote antes de COMMITTED y recuperar una activación pendiente sin repetir IMPORT | `test_batch_get_waits_for_commit_and_recovers_activation_once` |
+| §6, §7.1 | Agregar contadores en lectura fuerte y marcar el cierre | `test_batch_get_sums_closed_shards` |
+| §6, §9 P-07 | Aislar cliente, emisor y ambiente al consultar lotes y documentos con identificadores opacos | `test_batch_get_hides_foreign_context`, `test_document_get_handles_opaque_batch_and_individual_ids` |
+| §6, §7.1, §9 | Cursor HMAC ligado al contexto y avance sobre páginas vacías tras filtrar en DynamoDB | `test_batch_items_cursor_preserves_filtered_position_and_context`, `test_dynamo_batch_filter_keeps_last_evaluated_key_on_empty_page` |
+
+### T4.27
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §13 | Corrección T4.27 | `test_comparable_terminal_cost_subtracts_the_idle_baseline`, `test_cost_rejects_unclassified_components` |
+| §13 | Costo comparable | `test_comparable_terminal_cost_separates_index_and_queue_retries` |
+
+### T4.11 · Feed y conflictos
+
+| Sección | Comportamiento | Prueba |
+|---|---|---|
+| P-08, §6, §7.2 | Conflicto de numeración tras el 202, consulta, fila, contadores y evento contiguo | `test_p08_batch_number_conflict_is_visible_after_acceptance` |
+| P-08, §6.1, §7.1 | Detección de hueco y resincronización con código de conflicto en el snapshot | `test_p08_resync_preserves_the_conflict_code_after_a_feed_gap` |
+
+### T4.28
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §17 P-15 | Corrección T4.28 | `test_load_requires_quiet_alarms` |
+| §17 P-15 | Repetición exclusiva | `test_load_requires_all_depths_on_every_queue`, `test_load_refuses_a_previous_batch_without_closure`, `test_load_requires_enabled_recovery_routes` |
+
+### T4.12 · Infraestructura de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §3, §7.1, §8, §11 | Consumidor de IMPORT, concurrencia, fallos parciales, DLQ, edad y republicación al carril correcto | `test_standard_queues_have_visibility_batch_failure_and_dlq[batch-importer]`, `test_import_has_bounded_concurrency_and_monitored_queues`, `test_import_intentions_can_be_published_and_resumed` |
+| §3, §7.5, §9, §13 | Lectura por versión, retención por objeto, denegación de bypass, ciclo de vida sin etiquetas | `test_importer_reads_only_admissions_and_pinned_manifests`, `test_manifest_permissions_preserve_retention_without_tagging`, `test_manifests_expire_by_version_without_tags_or_governance_bypass`, `test_foundation_lifecycle_matches_retention_table` |
+| §6, §9, §11 | Autorización de las cuatro rutas, carga temporal y alarma de almacenamiento | `test_staging_is_scoped_and_batch_routes_require_jwt` |
+
+### Bloque 4b · Recuperación e integridad de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §7.1, §9 | H1. Escritura transaccional de IMPORT por API, activador y reconciliador | `test_batch_activation_roles_can_write_the_import_intent` |
+| §1.1, §4.1, §7.1 | H2–H3. Una generación obsoleta, decisión abandonada o revisión distinta conserva la intención publicada sin importar | `test_production_import_rejects_a_stale_activation_generation`, `test_import_rejects_uncommitted_or_mismatched_header` |
+| §6, §7.1, §7.5 | H4. El cierre requiere contadores coherentes y la consulta exige además cierre registrado | `test_batch_does_not_close_on_an_inconsistent_counter_view` |
+| §1.1, §4.1, §7.1, §7.5 | H8. Identidad de la fila, ambiente, posición y longitud del rango del manifiesto | `test_row_move_rejects_a_header_bound_to_another_row`, `test_batch_lifecycle_ignores_another_environment`, `test_row_payload_rejects_a_header_with_another_position`, `test_manifest_range_rejects_a_short_response` |
+| §4.1, §6.2, §7.1 | H9. La reserva individual pendiente impide avanzar hasta su abandono o confirmación | `test_batch_row_waits_for_a_pending_individual_reservation` |
+| §4.1, §7.1, §7.5 | H10. Cerrar una devolución mueve la fila, ajusta los contadores y permite el cierre del lote | `test_closed_returned_row_counts_as_terminal_and_closes_the_batch` |
+
+### T4.14 · Replay de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §6.2, §7.1, §7.5, §17 P-09 | Conservar la referencia de negocio y la intención completada al vencer el transporte | `test_batch_replays_at_day_thirty_and_after_transport_expiry` |
+
+### T4.16 · Presupuesto de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.5, §13.1, §13.2 | PUT de origen, retención, reutilización de pins y revisión de lote abierto | `test_batch_origin_writes_match_catalog_budget`, `test_open_batch_review_writes_only_the_due_header_every_five_minutes` |
+
+### T4.13 · Frontera de lotes
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §4.1, §6.2, §7.1, §7.5, §17 P-02(a–c) | Cortes con consumidores, recuperación única y reserva exclusiva | `test_batch_cut_exposes_only_decided_work`, `test_batch_lost_response_activates_once`, `test_batch_competing_transports_materialize_only_the_winner`, `test_dev_recovers_committed_batch_without_client_retry` (preparada, pendiente de ejecución autorizada en dev) |
+
+### T4.15 · Orden entre carriles
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.2, §7.3, §8, §17 P-14(a–e) | Exclusión por serie con importación e interacción de caja | `test_imported_slot_wait_preserves_order_and_control_capacity`, `test_import_restart_cannot_release_uncertain_turn_before_query`, `test_imported_r1_preserves_fiscal_identity_and_advances_once`, `test_imported_gap_requires_wait_or_a_void_before_dispatch`, `test_imported_decreasing_dates_conflict_regardless_of_arrival`, `test_late_correction_excludes_next_batch_row_and_preserves_cursor`, `test_dev_measures_mixed_series_with_attempt_evidence` (preparada, pendiente de ejecución autorizada en dev) |
+
+### T4.17 · Ensayo de carga
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.4, §10.5, §17 P-03 | T5.9. Recuperación desde el diario de reentrega autorizada, expiración, DLQ, conciliación por intento y límite de un sucesor | `test_restore_authorized_redelivery_reconciles_lost_reply_by_attempt_tag`, `test_restored_redelivery_allows_only_one_marked_successor_without_evidence` |
+| §3, §7.1, §7.2, §8, §13, §17 P-15 | Reinicio controlado, conteos por estado, trazabilidad, límites y medición de carga | `test_load_generator_spreads_unique_sequences_over_multiple_series`, `test_load_resumes_halfway_with_exact_counters_and_row_links`, `test_load_measurement_enforces_every_second_and_reports_budget_delta`, `test_dev_load_with_concurrent_cashier_and_halfway_restart` (preparada, pendiente de ejecución autorizada en dev) |
+| §4.1, §9, §17 P-02 | Permisos transaccionales y preflight antes de escribir | `test_batch_role_simulation_requires_leading_keys_and_enclosing_operation`, `test_dev_batch_preflight_rejects_unbound_client_or_foreign_poller` (local), `test_dev_batch_roles_can_write_the_import_intent` (preparada, pendiente de ejecución autorizada en dev) |
+| §7.3, §17 P-14 | R1 y recepción única. T4.15 demuestra orden, T4.17 mide rendimiento sostenido por serie con `seriesPerSecond` | `test_receipt_accepts_r1_and_requires_one_received_pair` |
+| §6.1, §7.5 | Releer efectos tras un conflicto y conservar la continuidad del feed con dos importadores | `test_import_retries_a_row_after_a_concurrent_feed_write`, `test_concurrent_importers_keep_a_contiguous_checkpoint` |
+| §7.1, §7.5 | Diferir solo con prefijo confirmado y conservar la intención si el avance es cero | `test_import_checkpoints_committed_rows_when_contention_persists`, `test_import_without_progress_fails_without_advancing_the_checkpoint` |
+| §7.5, §17 P-15 | Cortar solo después de confirmar la fila objetivo | `test_load_halt_cuts_only_after_the_contended_row_commits` |
+| §13.1 | Variantes efectivas del worker y costos del lote | `test_batch_delivery_budget_tracks_actual_notice_variants` |
+| §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |
+| §3, §9, §17 P-02 | Actualizar la API preserva los once identificadores desplegados y evita rutas duplicadas | `test_stage_two_upgrade_preserves_existing_route_identities` |
+| §3, §4.1, §7.1 | T5.1. La admisión y los componentes compartidos no importan workers de lotes | `test_admission_and_shared_operations_do_not_depend_on_batch_workers`, `test_domain_and_application_imports_respect_the_infrastructure_boundary` |
+| §3, §7.1, §8, §17 P-15 | Corte tras checkpoint exclusivo de la corrida de certificación en dev | `test_import_halt_requires_a_selected_dev_certification_run`, `test_import_halt_ignores_another_batch_with_matching_rows`, `test_load_restart_switch_exists_only_in_dev_with_context`, `test_load_resumes_halfway_with_exact_counters_and_row_links` |
+| §7.4, §10.4, §17 P-12(a,b) | T5.10. Sellado del ingreso con correo pausado, drenaje y corte C1 por evento | `test_cutover_applies_lower_ulid_persisted_after_seal_and_prior_generations`, `test_complaint_after_sealed_count_blocks_both_providers_in_restored_table`, `test_cutover_rejects_unverified_target_and_partial_suppression_replay`, `test_ssm_transition_rechecks_current_value_and_requires_fresh_confirmation` |
+| §7.4, §10.4, §10.5, §17 P-12(c,d) | T5.11. Corte C2, barrera posterior al corte, listas y reapertura por proveedor | `test_c2_repairs_an_interrupted_suppression_before_a_clean_pass`, `test_barrier_after_c2_blocks_ready_worker_until_reconciled`, `test_provider_requires_its_complete_list_and_merges_global_suppressions`, `test_only_the_provider_with_an_unresolved_attempt_stays_paused` |
+| §7.4, §10.4 | Congelación, compuertas y reanudación del ensayo | `test_freeze_requires_pause_cache_drain_and_manual_evidence`, `test_restore_freeze_rejects_an_unsafe_ingress`, `test_restore_resumes_after_an_interruption_without_repeating_completed_steps` |
+| §7.4–5 y §13 D4 | Ventana final, históricos, cierres tardíos, ausencias y eliminación por versión | `test_admission_sweep_preserves_the_final_window_and_deletes_versions`, `test_batch_origin_writes_match_catalog_budget`, `test_open_manifest_renews_and_closes_once_after_last_checkpoint` |
+| §4.1, §6.2, §7.4.3 · T5.4 | Orden por emisor, ventanas de tiempo, páginas, reanudación, cambio de conteo y decisión ajena al digest | `test_restore_discovers_committed_windows_and_restarts_with_conditional_cursor`, `test_restore_inventory_rejects_a_count_change_during_freeze`, `test_resolution_rejects_decision_digest_that_differs_from_anchor` |
+| §7.4.3, §7.5, §9 · T5.4 | Listado sin HEAD, ETag condicional, acceso restringido al coordinador y ciclo de vida de restores/ | `test_restore_listing_skips_head_and_matches_the_cursor_etag`, `test_inventory_policy_is_scoped_to_restore_coordinator`, `test_foundation_lifecycle_matches_retention_table` |
+| §6.1, §7.1, §7.4 · T5.3 | Restauración aislada, inventario de la tabla nueva, prohibición de TTL y resincronización del feed | `test_restore_rotates_the_destination_feed_once_without_touching_the_source`, `test_restore_refuses_expiring_business_records`, `test_restore_gate_requires_the_complete_destination_inventory`, `test_restore_requires_the_original_point_when_the_destination_exists` |
+| §4.1, §6.2, §7.4, §7.5, §17 P-02(d) · T5.5 | PITR antes y después de la reserva, activación única, identidad y contadores en individual, línea y manifiesto fijado. Rechazo de dueño, recurso o hash ajenos incluso en ACTIVE | `test_restore_activates_committed_admissions_once_without_client`, `test_restore_rechecks_active_reservation_before_advancing_cursor` |
+| §4.1, §6.2, §7.2, §7.4, §17 P-02(e) · T5.6 | Abandono de A, recuperación de B y un avance de serie en tres variantes. Conservar SUPERSEDED, bloquear ante doble commit o ausencia de evidencia y comprobar dueño y estado al borrar | `test_restore_activates_the_committed_winner_after_abandonment`, `test_restore_preserves_superseded_owner_decision`, `test_restore_blocks_when_the_owner_cannot_be_released`, `test_restore_release_is_conditional_at_write_time`, `test_restore_owners_gate_rechecks_the_winner_without_repairing_it` |
+| §5.1, §7.2–4, §17 P-05 · T5.7 | Serie restaurada antes del 1042, permiso pendiente en competencia con 1043, revisión autorizada y bloqueo ante evidencia incompleta | `test_restore_rebuilds_the_pending_correction_before_racing_the_next_turn`, `test_restore_reconciles_an_already_authorized_correction_as_done`, `test_restore_does_not_qualify_a_series_without_last_dispatch_evidence` |
+| §6.2, §7.4, §17 P-09 · T5.8 | Día 30 y PITR, referencias de corrección, reentrega, anulación y dos variantes de lote. Replay con dos claves, rechazo de cambios y recuperación desde antes de la factura con evidencia fiscal | `test_document_references_replay_at_day_thirty_and_after_restore`, `test_batch_references_replay_at_day_thirty_and_after_restore`, `test_correction_restores_from_before_the_original_admission` |
+
+### T4.21
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §8, §10.4 | Corrección T4.21 | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due`, `test_reconciliation_page_serves_interactive_records_before_bulk_ones`, `test_invalid_checkpoint_restarts_the_pass_without_operator_repair`, `test_reconcile_record_failure_notifies_operations_after_one_error` |
+| §7.1, §8, §10.4 | Reconciliación con avance persistente | `test_reconciliation_resumes_after_a_budget_without_chasing_new_due_records`, `test_failed_page_is_replayed_without_repeating_its_predecessor`, `test_late_owner_cannot_overwrite_a_newer_reconciliation_checkpoint`, `test_reconciliation_checkpoint_access_is_exclusive_and_environment_scoped` |
+
+### T4.18 · Amplificación masiva
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1, §7.2, §8, §17 P-14 | Entrega demorada, recuperación única al vencer la publicación, espera sin recepción y despertar del sucesor tras liberar el turno | `test_bulk_wait_republishes_without_advancing_the_series` |
+
+### T4.19 · Turnos de lote
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.2 | Corrección T4.19 | `test_guarded_hold_excludes_declared_cases`, `test_predecessor_index_reassignment_rejects_the_wait`, `test_conflict_wake_rejects_a_successor_that_changed_after_reading`, `test_conflict_wake_clears_the_delegation_marker` |
+| §7.1, §7.2, §17 P-14 | Un solo sucesor en espera periódica en el tramo contiguo, llegada directa e inversa y replay sobre DONE | `test_contiguous_bulk_waits_leave_only_the_first_successor_polling` |
+| §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
+| §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
+| §7.4, §17 P-05 | El avance del cursor restaurado reactiva una fila en espera una sola vez | `test_restored_cursor_rearms_a_waiting_bulk_row_once` |
+| §7.1, §7.2 | Conflicto del titular con el primer vigilante activo durante dos ciclos | `test_conflict_does_not_duplicate_the_active_gap_watcher` |
+
+### T4.20
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §7.1 | Corrección T4.20 | `test_intent_with_out_of_range_recovery_hints_uses_the_base_timer`, `test_interactive_recovery_keeps_the_base_publication_window`, `test_long_bulk_deferral_is_not_a_missed_delivery` |
+| §7.1, §7.2, §8 | Recuperación gradual de envíos masivos | `test_bulk_recovery_backs_off_only_after_unconsumed_publications` |
+
+### Guardas de retención y restauración
+
+| Sección | Comportamiento | Pruebas |
+|---|---|---|
+| §7.4, §7.5, §12 | Aislamiento por grupo, métricas de operaciones efectivas y dos alarmas diarias | `test_admission_sweep_isolates_an_unexpected_object`, `test_admission_sweep_reports_deleted_and_extended_versions`, `test_admission_sweep_alarms_notify_operations` |
+| §7.4, §7.5 | Fecha terminal y retirada al corregir | `test_terminal_transitions_record_final_at`, `test_correction_clears_final_at` |
+| §7.5, §9, §12 | Protección contra bypass, borrado exclusivo y réplica a 120 días | `test_admission_retention_cannot_be_bypassed`, `test_only_the_sweeper_deletes_admission_versions`, `test_replicated_admissions_outlive_object_lock_and_pitr` |
+| §7.4, §7.5, §13 | Versiones sin decisión, abandono, sustitución y propietario inactivo | `test_admission_sweep_preserves_the_final_window_and_deletes_versions` |
+| §4.1, §6.2, §7.4.3 | El escritor obsoleto conserva el avance ajeno | `test_stale_enumerator_cannot_advance_the_restore_cursor` |
+| §7.1, §8, §10.4 | WATCH continúa tras una admisión ilegible del mismo shard y registra un único fallo sanitizado | `test_watch_page_isolates_a_failing_admission` |
+| §8, §11 | Presión, rezago y saturación por carril | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure`, `test_bulk_backlog_alarm_tracks_depth_level`, `test_bulk_saturation_does_not_raise_the_interactive_alarm` |
+| §6.1, §11 | Conflictos por escritura confirmada | `test_feed_writes_are_counted_only_after_commit`, `test_feed_conflict_alarm_uses_conflicts_per_write` |
+| §1.2, §9 | Política de inventario de Foundation por cuenta, sin permisos de vinculación | `test_execution_policy_covers_foundation_managed_policies` |
+| §7.1, §8 | Cobertura y rotación de WORK y WATCH | `test_round_groups_cover_every_position_exactly_once`, `test_round_rotates_so_deferred_positions_run_first_next_minute` |
+| §7.1, §8 | Plazo de grupo, cursor y liberación del lease | `test_round_defers_positions_after_the_deadline`, `test_window_stops_between_pages_at_the_deadline_and_releases_the_lease` |
+| §7.1, §10.4 | Aislamiento de posiciones y eventos en vuelo | `test_round_isolates_a_failing_position_and_continues`, `test_legacy_position_event_reconciles_its_position` |
+| §8, §11 | Concurrencia y alarmas del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency`, `test_reconciler_throttles_and_event_age_are_alarmed` |
+| §7.1, §8, §10.4 | Reserva, rotación de WATCH y plazo por modo | `test_round_keeps_watch_progress_under_sustained_work`, `test_round_defers_positions_after_the_deadline` |
+| §8 | Autopublicación limitada a seis funciones por ambiente | `test_only_self_redriving_functions_allow_recursive_loops` |
+| §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
+| §7.3, §8 | Reaplicar el resultado tras un conflicto y liberar ambos espacios sin repetir SOAP | `test_feed_conflict_after_reception_resumes_without_resending` |
+| §7.3, §8 | Publicación pendiente, conflicto en la segunda recepción y finalización en la tercera sin repetir SOAP | `test_feed_conflict_after_pending_publication_resumes_without_resending` |

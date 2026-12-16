@@ -4,6 +4,8 @@ from dataclasses import replace
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.correction_identity import CORRECTION_OWNER
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.authorization.archived_authorization import ArchivedAuthorization
 from invoicing.application.authorization.authorization_archive import AuthorizationArchive
 from invoicing.application.authorization.authorization_schedule import AuthorizationSchedule
@@ -16,6 +18,8 @@ from invoicing.application.authorization.authorization_settings import (
 from invoicing.application.authorization.authorization_state import AuthorizationState
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
+from invoicing.application.dispatch.fiscal_rejection import rejection_fields
+from invoicing.application.dispatch.rejection_monitor import correction_deadlines
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_effects import append_feed, enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
@@ -26,7 +30,8 @@ from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
 from invoicing.application.series.turn_receipt import TurnReceipt
-from invoicing.domain.dispatch.dispatch_lane import DispatchLane
+from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -85,22 +90,25 @@ class AuthorizationPoller:
         *,
         lane: DispatchLane = DispatchLane.INTERACTIVE,
     ) -> OutboxEffectOutcome:
-        with ExitStack() as leases:
-            return self._outbox.apply_effect(
-                key,
-                environment,
-                revision,
-                lambda intent: self._prepare(
-                    intent, AdmissionTarget(intent.message.issuer_id, environment), lane, leases
-                ),
-                operation=AUTHORIZATION_OPERATION,
-            )
+        try:
+            with ExitStack() as leases:
+                return self._outbox.apply_effect(
+                    key,
+                    environment,
+                    revision,
+                    lambda intent: self._prepare(
+                        intent, AdmissionTarget(intent.message.issuer_id, environment), lane, leases
+                    ),
+                    operation=AUTHORIZATION_OPERATION,
+                )
+        except StaleFiscalGeneration:
+            return OutboxEffectOutcome.IGNORED
 
     def _prepare(
         self, intent: OutboxIntent, target: AdmissionTarget, lane: DispatchLane, leases: ExitStack
     ) -> OutboxEffect:
         progress = DocumentProgress(target, intent.message.resource_id, intent.revision)
-        state = AuthorizationState.load(self._store, progress)
+        state = AuthorizationState.load(self._store, progress, self._observer)
         if state is None:
             return OutboxEffect()
         if epoch_ms(self._clock.now()) < state.next_poll:
@@ -114,6 +122,7 @@ class AuthorizationPoller:
         existing = self._archive.read(state, signed)
         if existing is not None:
             return self._complete(state, existing)
+        lane = lane_for(progress.identifier, lane)
         return self._query(state, signed, lane, leases)
 
     def _mark_pending(
@@ -196,22 +205,34 @@ class AuthorizationPoller:
         status = FiscalStatus.apply(
             Transition(state.document.status, evidence.status), self._observer
         )
+        now = self._clock.now()
+        rejection = rejection_fields(status, state.header, evidence.rejection_codes, now)
         update = StatePatch(
             state.header.key,
             StateChanges(
-                assign={"fiscalStatus": status, **evidence.fields()},
-                remove=frozenset({NEXT_POLL}),
+                assign={
+                    "fiscalStatus": status,
+                    **evidence.fields(),
+                    **rejection,
+                    **terminal_fields(status, now),
+                },
+                remove=frozenset({NEXT_POLL, CORRECTION_OWNER}),
             ),
             (state.condition(),),
         )
-        now = self._clock.now()
         feed = append_feed(self._store, state.document.progress, status, now)
+        delivery_operation = (
+            DeliveryOperation.INITIAL
+            if CORRECTION_OWNER in state.header.attributes
+            else DeliveryOperation.AUTHORIZED
+        )
         delivery = (
-            (enqueue_turn(state.document.progress, now, operation=DeliveryOperation.AUTHORIZED),)
+            (enqueue_turn(state.document.progress, now, operation=delivery_operation),)
             if status == FiscalStatus.AUTHORIZED
             else ()
         )
-        return OutboxEffect((update, *release, *feed, *delivery))
+        deadlines = correction_deadlines(state.document.progress, state.header, rejection)
+        return OutboxEffect((update, *release, *feed, *delivery, *deadlines))
 
     def _retry(self) -> OutboxEffect:
         return OutboxEffect(

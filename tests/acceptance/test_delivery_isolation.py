@@ -31,9 +31,9 @@ from tests.acceptance.test_delivery_safety import (
     ISSUER,
     RECIPIENT,
     START,
-    _cipher,
-    _control,
 )
+from tests.fakes.mail_controls import cipher as _cipher
+from tests.fakes.mail_controls import control as _control
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore

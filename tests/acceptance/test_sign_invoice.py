@@ -5,10 +5,6 @@ from gzip import compress, decompress
 from unittest.mock import Mock
 
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from cryptography.hazmat.primitives.serialization import pkcs12
 
 from invoicing.adapters.signing.scoped_xml_signer import CERTIFICATE_CACHE_TTL, ScopedXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
@@ -38,14 +34,15 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_series_turn import CUT, SERIES, START, SeriesTestRig
+from tests.acceptance.test_series_turn import CUT, SERIES, SeriesTestRig
 from tests.fakes.memory_certificate_store import MemoryCertificateStore
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
+from tests.fakes.signing_identity import generate_identity as _generate_identity
 from tests.integration.acceptance_stores import AcceptanceStores
 
 PROFILE = StateKey(f"ISSUER#{SCOPE.issuer_id}", f"PROFILE#{SCOPE.environment}")
 CERTIFICATE = CertificateScope(SCOPE.issuer_id, SCOPE.environment, "v1")
-SYNTHETIC_PIN = b"fixture-pin"
+
 ISSUER = InvoiceIssuer(
     SCOPE.issuer_ruc,
     "EMISOR SINTETICO",
@@ -91,7 +88,11 @@ class SigningTestRig:
         self.certificates = MemoryCertificateStore()
         self.certificates.material[CERTIFICATE], self.fingerprint = identity
         self.signer = ScopedXmlSigner(
-            self.series.state, self.certificates, self.series.clock, self.xml
+            self.series.state,
+            self.certificates,
+            self.series.clock,
+            self.xml,
+            observer=self.series.observer,
         )
         self.signer_spy = Mock(wraps=self.signer, spec=ScopedXmlSigner)
         self.use_worker(MemoryFaultInjector())
@@ -163,31 +164,6 @@ class SigningTestRig:
 @pytest.fixture(scope="module")
 def identity() -> tuple[CertificateMaterial, str]:
     return _generate_identity()
-
-
-def _generate_identity(key_size: int = 2048) -> tuple[CertificateMaterial, str]:
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=key_size)
-    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "Synthetic SRI signer")])
-    certificate = (
-        x509.CertificateBuilder()
-        .subject_name(name)
-        .issuer_name(name)
-        .public_key(private_key.public_key())
-        .serial_number(x509.random_serial_number())
-        .not_valid_before(START - timedelta(days=1))
-        .not_valid_after(START + timedelta(days=1))
-        .sign(private_key, hashes.SHA256())
-    )
-    encrypted = pkcs12.serialize_key_and_certificates(
-        b"synthetic",
-        private_key,
-        certificate,
-        None,
-        serialization.BestAvailableEncryption(SYNTHETIC_PIN),
-    )
-    return CertificateMaterial(encrypted, SYNTHETIC_PIN), certificate.fingerprint(
-        hashes.SHA256()
-    ).hex()
 
 
 @pytest.fixture

@@ -23,6 +23,7 @@ class SeriesDocument:
     hold_until: int | None
     waiting_for: int | None
     client_id: str | None = None
+    granted_signing: bool = False
 
     @classmethod
     def load(cls, store: StateStore, document: DocumentProgress) -> SeriesDocument | None:
@@ -33,25 +34,21 @@ class SeriesDocument:
 
     @classmethod
     def read(cls, stored: StateItem, document: DocumentProgress) -> SeriesDocument | None:
+        if not document.matches(stored):
+            return None
         match stored.attributes:
             case {
                 "seriesKey": str(partition),
                 "sequential": int(sequential),
                 "issueDate": str(issue_date),
-                "issuerId": issuer,
-                "fiscalEnvironment": environment,
-                "revision": revision,
                 "fiscalStatus": str(status),
             } if (
-                issuer == document.target.issuer_id
-                and environment == document.target.environment
-                and revision == document.revision
-                and type(sequential) is int
+                type(sequential) is int
                 and 0 < sequential <= MAX_SEQUENTIAL
                 and status in FiscalStatus
             ):
                 series = SeriesIdentity.read(partition)
-                if series.environment != environment:
+                if series.environment != document.target.environment:
                     return None
                 hold = stored.attributes.get("orderHoldUntil")
                 waiting = stored.attributes.get("waitingForSequence")
@@ -65,6 +62,7 @@ class SeriesDocument:
                     hold if type(hold) is int else None,
                     waiting if type(waiting) is int else None,
                     client if isinstance(client, str) and client else None,
+                    stored.attributes.get("grantedSigningRevision") == document.revision,
                 )
             case _:
                 return None

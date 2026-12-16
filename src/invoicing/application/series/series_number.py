@@ -2,12 +2,20 @@ from invoicing.application.admission.admission_records import document_header_ke
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.series.series_identity import MAX_SEQUENTIAL, SeriesIdentity
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
 
 def indexed_document(
     store: StateStore, series: SeriesIdentity, number: int
 ) -> DocumentProgress | None:
+    indexed = indexed_header(store, series, number)
+    return indexed[0] if indexed else None
+
+
+def indexed_header(
+    store: StateStore, series: SeriesIdentity, number: int
+) -> tuple[DocumentProgress, StateItem] | None:
     if number > MAX_SEQUENTIAL:
         return None
     indexed = store.get_strong(series.number(number))
@@ -29,4 +37,6 @@ def indexed_document(
         or header.attributes.get("sequential") != number
     ):
         raise ValueError("Invalid indexed document")
-    return DocumentProgress(AdmissionTarget(issuer, series.environment), identifier, revision)
+    return DocumentProgress(
+        AdmissionTarget(issuer, series.environment), identifier, revision
+    ), header
