@@ -175,3 +175,60 @@ CloudWatch, consulta a las 04:12:58 UTC con inicio a las 03:58:16 y periodos de 
 Dos comprobaciones posteriores a la pausa encontraron 10.000 filas y documentos correspondientes, sin discrepancias de estado, sin cambios de secuencial ni sustitución de claves existentes. De las 380 claves recibidas por el simulador, todas con una única recepción, 375 estaban AUTHORIZED, cuatro AUTH_PENDING y una SUBMITTING. Esta última requiere conciliación de su resultado antes de considerar cualquier retransmisión. Las demás filas eran 9.616 ORDER_HOLD, tres NUMBER_CLAIMED y una ACCEPTED. Se observaron 1.820 intenciones INVOICE en PUBLISHED y cuatro series con intento en vuelo. La tercera serie conservó el cursor inicial. El avance de lastSeq no acredita por sí solo la continuidad del feed.
 
 **Recuperación pendiente.** No hay closedAt. Las versiones del anchor y la decisión se conservan, pero falta probar su retención hasta 90 días después del cierre. La regla diaria del barrido quedó habilitada sin invocación observada al corte. Su primera ejecución y el resto de los criterios operativos siguen pendientes. Antes de otra ventana se requiere una estrategia de drenaje compatible con la parada de 15 minutos de [4d](../reviews/block-4d.md#condiciones-exactas-para-recuperar-el-incidente-de-dev). No se ejecutó el despliegue de guardas, la escalera ni P-15.
+
+## Ventana excepcional de drenaje
+
+16 de diciembre de 2026, horas UTC. [Procedimiento de recuperación, §§5–7 y 11](../reviews/stage-4-dev-recovery.md#11-procedimiento-de-recuperación). Se verificaron identidad de dev por STS y árbol limpio en `4f88466`. Sin despliegue. Se mantuvieron la alarma BulkPressure y sus acciones.
+
+### Fotografía previa
+
+A las 04:33:54, los cinco mappings y ReconcileDue conservaban la configuración del corte anterior. Los doce destinos dieron nueve colas vacías, issue-bulk con 34.252 visibles, su DLQ con uno y reconciler-dlq con 30. Ninguna en vuelo ni retrasada. Edades máximas observadas de 40.162, 41.570 y 40.375 s respectivamente. Alarmas en OK 51, en ALARM tres (BulkPressure y las dos DLQ). Feed en 22.268. Intenciones PUBLISHED de INVOICE 1.820 y de DELIVERY_AUTHORIZED dos.
+
+La comprobación fuerte de 10.000 filas y sus documentos dio 379 AUTHORIZED, 9.616 ORDER_HOLD, tres NUMBER_CLAIMED, uno SUBMITTING y uno ACCEPTED. Se verificaron 380 recepciones sin duplicados. En las cuatro series había turno en vuelo.
+
+| Serie | Posición | Cursor / versión | Huella del documento | Estado | Intenciones PUBLISHED |
+|---|---:|---|---|---|---|
+| 1 | 525 | 132 / 263 | 588d4abb534c | NUMBER_CLAIMED | b8bcdc6b03d0 |
+| 2 | 366 | 92 / 183 | 650de3882582 | SUBMITTING | 44c774a3206f |
+| 3 | 295 | 74 / 147 | 6f8b98cff4e4 | NUMBER_CLAIMED | a2fe80dc7fce y fe586386d2ca |
+| 4 | 340 | 85 / 169 | 005ddf7c7e7b | NUMBER_CLAIMED | 13019761f2b2 |
+
+Las tres cabezas NUMBER_CLAIMED carecían de intento actual, fase y lease. En la segunda serie, intento 92d8e4d3e539 en SENDING, lease vencido a las 04:11:38.293. HeadObject confirmó solicitud y resultado. Había una recepción. La intención 35f6ff5ac0fa de la DLQ masiva estaba DONE y fuera de las cuatro cabezas. No procedía moverla. Sin retransmisión manual.
+
+### Muestreo y detención
+
+T0 a las 04:50 UTC. Se solicitó habilitar issue-bulk a las 04:50:07 con concurrencia máxima y reservada de dos. ReconcileDue permaneció deshabilitada. No se alcanzaron diez minutos bajo 100 ni una hora de operación. La primera captura de cinco minutos se tomó a las 04:55:53 por una diferencia entre el reloj monotónico y UTC del programador local. Se corrigió la programación local y se consultaron nuevamente los intervalos de cinco minutos con GetMetricData a las 05:12:05. La última fila de métricas es parcial e incluye actividad en vuelo tras pedir la pausa.
+
+V/F/R son mensajes visibles, en vuelo y retrasados. Cada serie muestra cursor y versión. Todas tenían turno en vuelo salvo la cuarta a las 05:00. Las DLQ conservaron uno y 30 mensajes, sin nuevas entradas observadas.
+
+| UTC | V/F/R | Serie 1 | Serie 2 | Serie 3 | Serie 4 | lastSeq | AUTHORIZED | BulkPressure |
+|---|---|---|---|---|---|---:|---:|---|
+| 04:50:06 | 34252/0/0 | 132/263 | 92/183 | 74/147 | 85/169 | 22268 | 379 | ALARM |
+| 04:55:53 | 26702/18/4 | 134/267 | 94/187 | 74/147 | 85/169 | 22297 | 383 | ALARM |
+| 05:00:02 | 17277/7/1 | 145/289 | 94/187 | 74/147 | 97/192 | 22430 | 406 | ALARM |
+| 05:05:02 | 9034/7/0 | 147/293 | 94/187 | 83/165 | 122/243 | 22646 | 439 | ALARM |
+| 05:10:02 | 597/9/0 | 147/293 | 94/187 | 104/207 | 122/243 | 22775 | 463 | OK |
+| 05:12:08 | 0/6/1 | 153/305 | 94/187 | 104/207 | 123/245 | 22819 | 470 | OK |
+
+| Inicio UTC | Sent | Deleted | Received | BulkFiscalProgress | Profundidad / amplificación / estancamiento | FeedWriteConflict | Throttles / invocaciones masivas |
+|---|---:|---:|---:|---:|---|---:|---|
+| 04:50 | 76 | 7406 | 7425 | 4 | 1/0/0 | 3 | 5/7422 |
+| 04:55 | 79 | 9695 | 9701 | 23 | 1/0/0 | 2 | 23/9697 |
+| 05:00 | 120 | 8362 | 8369 | 35 | 0/0/0 | 5 | 25/8365 |
+| 05:05 | 65 | 9089 | 9095 | 22 | 0/0/0 | 5 | 33/9090 |
+| 05:10 | 29 | 61 | 61 | 7 | 0/0/0 | 2 | 0/62 |
+
+Las cláusulas se evaluaron por separado con las expresiones desplegadas. En las cuatro capturas de cinco minutos también estaban en ALARM FeedWriteConflict, SoapLimiterSaturated y la alarma de throttles de issue-bulk, además de las dos de DLQ. Las restantes se mantuvieron en OK. En las ventanas completas de 15 minutos los conflictos fueron 10/378 y 12/478 eventos, y los throttles quedaron por debajo del 1 %. Sin Errors de issue-bulk ni incrementos observados de IntentConsumerFailure, ReconcileRecordFailure, UNCERTAIN o ReconcileOverdue. El reconciliador no tuvo invocaciones, errores, throttles ni AsyncEventsDropped. Esto no acredita los 30 minutos de funcionamiento requeridos.
+
+La cabeza original de la serie 2 pasó a AUTHORIZED con una recepción, conservando clave y secuencial. El cursor alcanzó 94 antes de las 04:50:40. **Parada por §11.5 a las 05:10:42** tras comprobar de nuevo el turno 94, sin avance por más de 20 minutos, SUBMITTING con la fila siguiente en ORDER_HOLD. No aplicaba la excepción de RECONCILING. Se verificaron issue-bulk Disabled y ReconcileDue DISABLED a las 05:10:57. No se reactivaron.
+
+La nueva cabeza efc26f7aee3a (posición 374) tenía intento 6b08d365d7ab en WAITING_SLOT sin lease de envío, solicitud presente, sin resultado y cero recepciones. Intención ede7df5482cc PUBLISHED con publishCount 17 y dueAt 04:57:23.592. Esto identifica la espera, sin demostrar por qué no progresó. La serie 4 también quedó en WAITING_SLOT. La primera tenía solicitud, resultado y una recepción en SENDING. La tercera estaba en NUMBER_CLAIMED sin recepción. No se modificaron documentos, series, feed ni intenciones a mano.
+
+### Integridad, costo y pendientes
+
+- Lecturas fuertes al terminar, antes del primer control horario. Coinciden posición y estado de 10.000 filas con sus documentos. Se conservaron secuenciales y claves ya presentes. Cuatro series de 2.500 documentos, aún en vuelo. Se contaron 471 recepciones únicas sin duplicados, incluidas las de las 470 autorizaciones. Feed contiguo de 21.719 a 22.819 inclusive, 1.101 eventos y cuatro ORDER_HOLD distintos.
+- Lote abierto, sin closedAt ni prueba de countsAreFinal. Quedan 9.526 ORDER_HOLD, tres SUBMITTING y uno NUMBER_CLAIMED. Pendientes los códigos fiscales finales y el cierre de las series sin huecos. Entre las intenciones de documentos quedan cinco INVOICE y dos DELIVERY_AUTHORIZED en PUBLISHED, ninguna PENDING o CLAIMED.
+- No se acreditan tres lecturas vacías de las doce colas, todas las alarmas en OK ni las 32 posiciones WORK/WATCH. Sin movimiento, borrado ni purga de DLQ.
+- No se puede comprobar GetObjectRetention de las mismas versiones de anchor y decisión hasta closedAt más 90 días sin cierre. Desde las 03:55 hasta las 05:12 UTC no se observaron invocaciones del barrido. Pendientes su primera ejecución, errores, duración y recuento de objetos de más de 96 días.
+- [Modelo H7](../../tests/integration/load_cost.py). Al corte de métricas se observaron 100.660 unidades de lectura y 41.056 de escritura en la tabla en esta ventana. Al sumar las 84.158 y 113.592 previas se obtienen 184.818 y 154.648, por debajo de tres millones cada una. En issue-bulk se observaron 34.636 invocaciones y 683,19 s acumulados. Son consumos parciales. LoadCost.per_thousand rechaza una carga sin terminar. Faltan cierre, partidas completas y base ociosa comparable para expresar el costo por mil.
+- Recuperación parcial. Se solicita revisar la inmovilidad del turno 94 y su interacción con el momento de habilitar ReconcileDue antes de otra ventana. Sin despliegue de guardas, escalera ni P-15.
