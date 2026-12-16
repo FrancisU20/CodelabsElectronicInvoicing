@@ -54,7 +54,7 @@ def _record(
             }
             try:
                 outcome, acknowledged = _apply(runtime, loads(body), route, fields)
-                if outcome == OutboxEffectOutcome.PUBLICATION_PENDING and receive_count == 1:
+                if not acknowledged and receive_count == 1:
                     fields["visibilityDelayS"] = _postpone(record, visibility)
             except Exception as error:
                 fields.update(

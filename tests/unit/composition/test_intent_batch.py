@@ -182,3 +182,30 @@ def test_consume_shortens_visibility_of_a_first_pending_delivery(
     if receive_count == 2:
         visibility.postpone.assert_not_called()
         assert "visibilityDelayS" not in fields
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("receive_count", "persisted", "shortened"),
+    [(1, False, True), (2, False, False), (1, True, False)],
+)
+def test_consume_shortens_visibility_of_a_first_unpersisted_retry(
+    runtime: Runtime, receive_count: int, persisted: bool, shortened: bool
+) -> None:
+    visibility = Mock(spec=MessageVisibility)
+
+    def retry(intent: OutboxIntent) -> OutboxEffectOutcome:
+        if persisted:
+            assert isinstance(runtime.store, MemoryStateStore)
+            _save_intent(runtime.store, 2)
+        return OutboxEffectOutcome.RETRY
+
+    failures = consume(runtime, _batch(receive_count=receive_count), retry, visibility=visibility)
+    assert failures == {"batchItemFailures": [] if persisted else [{"itemIdentifier": "message"}]}
+    if shortened:
+        visibility.postpone.assert_called_once()
+        source, receipt, delay = visibility.postpone.call_args.args
+        assert (source, receipt) == (QUEUE_ARN, RECEIPT_HANDLE)
+        assert delay in (1, 2)
+        return
+    visibility.postpone.assert_not_called()
