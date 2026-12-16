@@ -419,3 +419,33 @@ H-R11 cumple el criterio de confirmación de L1 en las dos ventanas. La métrica
 El último conflicto precede al RETRY en 7 ms, compatible con un choque tras SOAP. La proximidad temporal por sí sola no prueba causalidad. **H-R12 no acortaría ese RETRY del turno 96**, porque PUBLICATION_PENDING ya consumió la primera recepción. Se requiere validar este límite antes del segundo despliegue. El lote sigue abierto. Ninguna prueba local demuestra capacidad en AWS.
 
 Al volver a consultar, la DLQ tenía cuatro visibles y cero en vuelo. El mapping y la regla seguían deshabilitados.
+
+### Segundo despliegue de dev · Detención antes de aplicar cambios · 16/12/2026
+
+**Resultado.** Se detuvo el procedimiento en la comparación previa. No se ejecutó el despliegue ni se abrió una ventana. Sigue vigente el despliegue de `4f88466`. No corresponde revertir.
+
+**Registro.** El PR #206 incorporó el [segundo dictamen](../reviews/issue-202.md#segunda-revisión--hallazgos-1-y-2) sin modificaciones, con comprobación byte a byte antes y después de la fusión. Después se fusionó #204. Ambos tenían Quality en verde. El candidato de dev `9bbbd65f1249421365d6017520984be9a4c25923` difiere de `bce0469` solo en las 84 líneas nuevas de ese dictamen.
+
+**Controles previos.** Identidad de dev verificada con STS. Worktree limpio en el SHA candidato. El mapping de issue-bulk conservaba el UUID `67beea90-9e0c-400f-98d6-de769cdc0ec9`, estado Disabled y concurrencia máxima 2. La regla `invoicing-dev-stage2-ReconcileDueC5A21BB0-0UNctQhskHK8` estaba DISABLED. Ambos estados se comprobaron de nuevo tras el diff.
+
+**Comparación.** CDK 2.1149.0, inventario privado de dev y síntesis local sin consultas de contexto. La plantilla original de CloudFormation coincidía con el ensamblado conservado del despliegue anterior. Se compararon las cuatro plantillas de dev y se corroboró el resultado mediante cdk diff exclusivo de Stage 2 sin crear un conjunto de cambios.
+
+| Recurso | Resultado frente a lo desplegado |
+|---|---|
+| Foundation, OIDC y simuladores | Idénticos |
+| IAM | Sin diferencias |
+| Alarmas nuevas | AdmissionSweepErrors, AdmissionSweepFailure, BulkBacklog, ReconcilePositionDeferred y reconcilerThrottled |
+| Alarmas modificadas | BulkPressure, FeedWriteConflict y ReconcilerAsyncEventAge |
+| reconciler | Código, reserva de 4 a 6 y RECONCILE_FANOUT en 4 |
+| issue-interactive, issue-bulk y authorization-poller | Código y RecursiveLoop Allow |
+| Demás funciones | **15** cambios de código frente a los **13** previstos |
+| Versión del adaptador | Se retiraría el recurso de versión anterior y se crearía otro |
+| Alias active | Cambiaría FunctionVersion a la versión nueva. Sigue en 11 |
+
+**Motivo de la detención.** El inventario de ejemplo sintetiza 17 funciones. El real sintetiza 19, incluidas [template-publisher y client-codelabs](../../infra/stage2_stack.py#L129). Ambas ya existen. El [adaptador](../../infra/stage2_functions.py#L77) vincula active a current_version. El cambio de paquete produce también la sustitución de la versión y la actualización del alias. Estas operaciones exceden la [tabla autorizada](../reviews/issue-202.md#condiciones-del-segundo-despliegue). No se alteró la configuración para excluirlas.
+
+Al resintetizar `4f88466` se comprobó que el contenido de aplicación coincidía con el paquete conservado. Variaron las primeras líneas de cinco ejecutables de dependencias y sus cinco archivos RECORD. Por ello se usó como referencia la plantilla realmente desplegada.
+
+**Lote al corte previo.** 480 AUTHORIZED, 9.517 ORDER_HOLD y 3 SUBMITTING. Se observaron 481 recepciones y el feed en 22.878. Cursores de serie en 154, 96, 107 y 127. De las doce colas, issue-bulk tenía cinco visibles, cero en vuelo y cero retrasados. Su DLQ tenía cuatro visibles y la del reconciliador 30. Las otras nueve estaban vacías. Sin recepción de mensajes ni intervención sobre las colas.
+
+**Pendiente de revisión.** Validar si el alcance del segundo despliegue admite los dos cambios de código adicionales, la sustitución de la versión y el cambio del alias. Quedan pendientes las verificaciones posteriores, la aceptación de H-R9, H-R11 y H-R12 en dev y el cierre del lote. Ninguna prueba local demuestra capacidad en AWS.
