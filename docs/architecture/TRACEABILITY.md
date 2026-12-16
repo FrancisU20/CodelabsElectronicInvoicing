@@ -14,6 +14,7 @@
 | §3, §7.1 | `ports.messaging.queue.Queue` | `test_queue_publish_preserves_repeated_intent_references` | T0.3 |
 | §10.4 | `ports.services.control_params.ControlParams` | `test_read_email_control_returns_current_parameter_or_fails_closed` | T0.3 |
 | §1.1, §5.1 | `ports.services.sri_client.SriClient` | `test_sri_client_rejects_other_environment_and_preserves_distinct_outcomes`, `test_sri_client_receive_preserves_every_returned_code_and_response` | T0.3 |
+| §1.1, §1.2 | `infra.certification_policy`, `infra.certification_resources` | `tests/unit/infrastructure/test_certification_permissions.py` | #77 · permisos |
 | §10.1 | `ports.services.email_sender.EmailSender` | `test_email_sender_send_preserves_uncertain_attempt` | T0.3 |
 | §9 | `ports.services.xml_signer.XmlSigner` | `test_xml_signer_sign_returns_bytes_for_bound_request` | T0.3 |
 | §2.2 | `ports.services.clock.Clock` | `test_clock_now_exposes_utc_and_advances_without_waiting` | T0.3 |

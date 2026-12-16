@@ -16,6 +16,7 @@ from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
+from infra.certification_resources import reserve_endpoint
 from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms, monitor_staging
@@ -80,6 +81,21 @@ class Stage2Stack(Stack):
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
         wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
+        self._wire_api(target, functions, code, alarm_topic)
+        self._operations(target, functions, alarm_topic)
+
+    def _wire_api(
+        self,
+        target: Stage2Target,
+        functions: dict[str, lambda_.Function],
+        code: lambda_.Code,
+        alarm_topic: sns.ITopic,
+    ) -> None:
+        if target.name == "certification" and target.settings.certification_audiences == (
+            "certification-disabled",
+        ):
+            reserve_endpoint(self)
+            return
         managed_client = create_pilot_api(
             self,
             functions["api"],
@@ -89,6 +105,10 @@ class Stage2Stack(Stack):
             alarm_topic=alarm_topic,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
+
+    def _operations(
+        self, target: Stage2Target, functions: dict[str, lambda_.Function], alarm_topic: sns.ITopic
+    ) -> None:
         create_alarms(
             self,
             target.name,
