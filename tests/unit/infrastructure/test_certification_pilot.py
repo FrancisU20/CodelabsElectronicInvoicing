@@ -23,6 +23,15 @@ def test_certification_marker_rejects_foreign_or_mixed_clients(audience: str) ->
 
 
 @pytest.mark.arch("§1.1")
+@pytest.mark.parametrize(
+    "clients", [["custom-client"], ["certification-disabled", "custom-client"]]
+)
+def test_certification_rejects_unmanaged_audiences(clients: list[str]) -> None:
+    with pytest.raises(ValueError, match="certification"):
+        Stage2Settings.read({"certificationAudiences": clients})
+
+
+@pytest.mark.arch("§1.1")
 def test_certification_pilot_isolates_interactive_issuance(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
     targets = Targets.from_environment()

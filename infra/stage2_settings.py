@@ -29,10 +29,7 @@ class Stage2Settings:
     def __post_init__(self) -> None:
         if MANAGED_CERTIFICATION_CLIENT in self.dev_audiences + self.production_audiences:
             raise ValueError("The certification client requires certification")
-        if (
-            MANAGED_CERTIFICATION_CLIENT in self.certification_audiences
-            and not self.certification_pilot
-        ):
+        if self.certification_audiences != DISABLED_CERTIFICATION and not self.certification_pilot:
             raise ValueError("The certification pilot requires an exclusive client")
 
     @property
