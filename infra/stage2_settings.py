@@ -5,6 +5,8 @@ from typing import Self
 from infra.management_trail import ManagementTrail
 from invoicing.application.delivery.dev_ses_settings import DevSesSettings
 
+DISABLED_CERTIFICATION = ("certification-disabled",)
+MANAGED_CERTIFICATION_CLIENT = "managed-certification-client"
 MANAGED_DEV_CLIENT = "managed-dev-client"
 ALARM_EMAIL_PATTERN = r"[^\s@]+@[^\s@]+\.[^\s@]+"
 
@@ -13,7 +15,7 @@ ALARM_EMAIL_PATTERN = r"[^\s@]+@[^\s@]+\.[^\s@]+"
 class Stage2Settings:
     management_trail: ManagementTrail = ManagementTrail.CREATE
     dev_audiences: tuple[str, ...] = (MANAGED_DEV_CLIENT,)
-    certification_audiences: tuple[str, ...] = ("certification-disabled",)
+    certification_audiences: tuple[str, ...] = DISABLED_CERTIFICATION
     production_audiences: tuple[str, ...] = ("production-disabled",)
     token_alarm_threshold: int = 12
     brevo_credit_capacity: int = 0
@@ -23,6 +25,16 @@ class Stage2Settings:
     dev_codelabs_invoice_issuer: str | None = None
     dev_ses: DevSesSettings | None = None
     dev_template_publisher_role_arn: str | None = None
+
+    def __post_init__(self) -> None:
+        if MANAGED_CERTIFICATION_CLIENT in self.dev_audiences + self.production_audiences:
+            raise ValueError("The certification client requires certification")
+        if self.certification_audiences != DISABLED_CERTIFICATION and not self.certification_pilot:
+            raise ValueError("The certification pilot requires an exclusive client")
+
+    @property
+    def certification_pilot(self) -> bool:
+        return self.certification_audiences == (MANAGED_CERTIFICATION_CLIENT,)
 
     @classmethod
     def read(cls, value: object) -> Self:

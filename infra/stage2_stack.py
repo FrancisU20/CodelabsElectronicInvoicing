@@ -71,9 +71,7 @@ class Stage2Stack(Stack):
         staging = target.foundation.buckets[StorageKind.STAGING]
         functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
         monitor_staging(self, staging.bucket_name, alarm_topic)
-        queues = wire_queues(
-            self, target.name, functions, alarm_topic=alarm_topic, enabled=target.active
-        )
+        queues = wire_queues(self, target, functions, alarm_topic=alarm_topic)
         self._wire_publishers(functions, queues, target, alarm_topic)
         self._wire_reconciler(functions, target, alarm_topic)
         self._wire_sweep(functions[ADMISSION_SWEEPER], target)
@@ -84,8 +82,7 @@ class Stage2Stack(Stack):
             self,
             functions["api"],
             functions["email-events-ingress"],
-            environment=target.name,
-            settings=target.settings,
+            target=target,
             alarm_topic=alarm_topic,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
@@ -176,7 +173,7 @@ class Stage2Stack(Stack):
             sources.DynamoEventSource(
                 target.foundation.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
-                enabled=target.active,
+                enabled=target.interactive,
                 batch_size=10,
                 retry_attempts=5,
                 bisect_batch_on_error=True,
@@ -258,7 +255,7 @@ class Stage2Stack(Stack):
         events.Rule(
             self,
             "ReconcileDue",
-            enabled=target.active,
+            enabled=target.interactive,
             schedule=events.Schedule.rate(Duration.minutes(1)),
             targets=[
                 targets.LambdaFunction(
