@@ -967,3 +967,280 @@ Detención inmediata ante cualquier `AsyncEventsDropped`, mensaje nuevo en `reco
 Para la siguiente ventana: «Autorizo la ventana de recuperación de dev con el procedimiento de la cuarta revisión de stage-4-dev-recovery.md», con la sesión SSO renovada.
 
 El PR de H-R9 no necesita autorización para implementarse ni para fusionarse a dev. Su despliegue va en el segundo despliegue, después del cierre de la recuperación y del dictamen de Claude. Las autorizaciones de `reconciler-dlq` y de IAM siguen como en la segunda revisión, §12.
+
+# Quinta revisión · F-1 a F-3 y parada del consumidor masivo
+
+**Commits revisados:** F-1 a F-3 en `102122b`, fusionado como `3c495c5`. Evidencia en el PR #200, `4f919c6`. Código desplegado: `4f88466`.
+
+| Objeto | Dictamen |
+|---|---|
+| F-1 a F-3 (#199) | **Aprobado.** H-R9 queda aprobado sin hallazgos abiertos |
+| PR #200 | **Aprobado** como evidencia. Se puede fusionar |
+| Recuperación del lote | **No aprobada. Cierre pendiente** |
+| Otra ventana sobre `4f88466` | **No autorizada.** Repetiría la parada (§3) |
+| Política IAM, escalera y P-15 | **No autorizadas** |
+
+**Causa principal propuesta:** Lambda corta las cadenas de autopublicación del despachador al llegar a unas 16 invocaciones, por su detección de bucles recursivos. La infraestructura lo permite en el reconciliador, el importador y el barrido, pero no en los tres consumidores que también se republican a sí mismos. La evidencia registrada coincide en tres cadenas independientes. Falta una lectura de solo métrica para confirmarlo (§5, L1).
+
+## Verificación
+
+| Control sobre `3c495c5` | Resultado |
+|---|---|
+| `ruff check` y `ruff format --check` | Sin hallazgos. 856 archivos conformes |
+| `mypy --strict src infra simulators tests` | Sin errores en 687 archivos |
+| `pytest -m "not integration"` | 1.300 aprobadas, 37 excluidas |
+| Síntesis `2446ff8` → `3c495c5` | Solo código en 17 funciones de cada Stage 2. Las otras siete plantillas son idénticas |
+| Síntesis `4f88466` → `3c495c5` | Solo Stage 2. Detalle en §7 |
+
+Sin acceso a AWS. Ninguna prueba local demuestra capacidad en AWS.
+
+## 1. F-1 a F-3
+
+Mutaciones reproducidas sobre copias limpias de `git archive`, con `PYTHONPATH` local, origen de importación verificado y control positivo (9 de 9):
+
+| Mutación | Pruebas que fallan |
+|---|---:|
+| F-1, WORK con el plazo completo | 3 |
+| X1, WATCH sin rotación | 1 |
+| X12, `deadline=None` desde el grupo | 2 |
+| Propia: WATCH con el corte de WORK | 2 |
+| Propia: filtro de inicio sin el límite del modo | 2 |
+
+- **F-1:** WORK deja de iniciar posiciones y páginas a los 30 s y WATCH a los 40 s. El cambio de `takewhile` a un filtro es necesario: cuando vence WORK hay que seguir hasta WATCH.
+- **F-2 y F-3:** cubiertas por las pruebas pedidas.
+- **Límite aceptado:** una página de WORK en curso puede consumir parte de la reserva. El ADR lo declara.
+
+## 2. PR #200
+
+Las cifras son coherentes entre sí:
+- 480 + 9.517 + 3 = 10.000.
+- De 21.719 a 22.878 hay 1.160 posiciones de feed.
+- 165 invocaciones en 5 minutos son 33 por minuto.
+- 10 recepciones nuevas (471 → 481) y 10 autorizaciones nuevas (470 → 480). La diferencia de una es el turno 96, que sustituye a la que ya había al empezar.
+
+La detención fue correcta. El informe no atribuye la DLQ al limitador, y hace bien. El reconciliador cumplió el criterio de la cuarta revisión §7: sus 43 throttles fueron benignos, sin descartes ni errores.
+
+## 3. Por qué deja de avanzar el consumidor masivo
+
+### 3.1 Cómo se confirma un diferimiento
+
+| Caso | Qué pasa con el mensaje | Recepciones |
+|---|---|---|
+| Sin cupo (`slot`), `register`, `not_before` | `_defer_effect` cambia la versión y publica un **mensaje nuevo** con retraso. El original se confirma | El nuevo empieza en 1 |
+| La transacción del efecto choca con otra escritura | La intención no cambia. El mensaje **no** se confirma y vuelve a los 360 s | Suma 1 |
+| `PUBLICATION_PENDING` | No se confirma. 1–2 s en la primera recepción y 360 s en las siguientes | Suma 1 |
+| Lambda corta la cadena recursiva | La función no se ejecuta. El mensaje vuelve a la cola | Suma 1 |
+
+**Respuesta directa:** un diferimiento legítimo del limitador **no** agota `maxReceiveCount=5` por sí mismo ([intent_batch.py:119-123](../../src/invoicing/composition/intent_batch.py), [outbox_publisher.py](../../src/invoicing/application/outbox/outbox_publisher.py), `_defer_effect`). La traza del turno 94 lo confirma: 16 diferimientos, 16 mensajes distintos y todos con `ApproximateReceiveCount=1`. Lo que sí agota recepciones es el corte de Lambda que esos diferimientos provocan.
+
+### 3.2 El corte por recursión (H-R11)
+
+**Qué documenta AWS** ([detección de bucles recursivos](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html)):
+- Lambda sigue la cadena Lambda → SQS → Lambda con la cabecera de X-Ray, aunque el trazado activo esté apagado.
+- Tras unas 16 invocaciones de la misma cadena, bloquea la siguiente.
+- En SQS, cada bloqueo incrementa el contador de recepciones. Sigue bloqueando hasta superar `maxReceiveCount`, y entonces SQS lleva el mensaje a la DLQ.
+- Emite `RecursiveInvocationsDropped`. La función no se ejecuta, así que no hay log de aplicación.
+- DynamoDB corta el rastreo: un documento que avanza a través del stream empieza una cadena nueva.
+
+**Qué hay en el código:**
+- [stage2_functions.py:123-125](../../infra/stage2_functions.py) fija `RecursiveLoop.ALLOW` solo para `reconciler`, `batch-importer` y `admission-sweeper`.
+- En la plantilla de `4f88466`, `issue-bulk`, `issue-interactive` y `authorization-poller` no llevan la propiedad. Rige el valor por defecto, que corta.
+- Los tres se republican a sí mismos por diseño. La arquitectura §8 pide que «el mismo intento espera 1–2 s con jitter».
+
+**Qué muestra la evidencia:**
+
+| Cadena | Publicaciones | Diferimientos | Después |
+|---|---:|---:|---|
+| Turno 94, ventana de las 04:50 | 17 | 16 por `slot`, en 44 s | Ninguna ejecución más, ni siquiera tras vencer `dueAt` |
+| Turno 154, esta ventana | 17 | 16 | `WAITING_SLOT`, sin recepción |
+| Turno 127, esta ventana | 17 | 16 | `WAITING_SLOT`, sin recepción |
+
+Los 34 diferimientos por `slot` de esta ventana son 16 + 16 + 2. Tres cadenas independientes paradas en el mismo número no encajan con una espera aleatoria de cupo. El silencio entre las 14:40:19 y las 14:45:34, sin errores ni throttles y con ocho mensajes en vuelo, encaja con invocaciones bloqueadas y no con ejecuciones fallidas.
+
+### 3.3 Qué dispara los 16 diferimientos: el turno 96 (H-R12)
+
+Reproducido en local con los fakes del repositorio. Un conflicto en la transacción posterior al SOAP deja exactamente el estado observado:
+
+| Dato | Evidencia | Reproducción |
+|---|---|---|
+| Documento / fase | SUBMITTING / SENDING | Igual |
+| Solicitud y resultado | Archivados | Igual |
+| Intención | PUBLISHED, `publishCount` 1 | Igual |
+| Recepciones | 1 | 1 |
+| Espacio del emisor | No leído | Retenido hasta que vence el lease de 90 s |
+| Segunda entrega | Pendiente | Completa, libera el espacio y **no reenvía** |
+
+Encadenado con §3.2:
+1. El SOAP termina y el resultado se archiva. La transacción choca, probablemente en la cabecera del feed (se registraron tres `FeedWriteConflict`).
+2. El espacio se libera solo después de confirmar, así que queda retenido hasta 90 s. El carril masivo tiene **un** espacio por emisor.
+3. Las demás series esperan cupo cada 2–3 s. Agotan sus 16 invocaciones en unos 44 s, antes de que venza el lease.
+4. Lambda corta esas cadenas. El turno 96 espera 360 s. El lote entero queda quieto.
+
+**Un solo conflicto del feed detiene a las cuatro series.** El turno 153 tenía la misma firma en la ventana anterior: SENDING, con resultado, una recepción y `publishCount` 1.
+
+### 3.4 Los tres mensajes de la DLQ
+
+- Desde las 14:38:41 hasta las 14:46:47, un mensaje que espera 360 s entre recepciones llega como mucho a tres. No puede superar cinco.
+- Por tanto, los tres mensajes **ya traían recepciones** de ventanas anteriores. La cola tenía 12 mensajes heredados. Es una deducción, válida si la espera entre bloqueos es la visibilidad de 360 s, dato que AWS no documenta. L5 la comprueba.
+- No hay indicio de pérdida fiscal: la intención en DynamoDB es la fuente de verdad, y el mensaje es solo un aviso.
+- **Los cuatro o cinco mensajes que siguen en `issue-bulk` pueden acabar igual** en la próxima ventana.
+
+### 3.5 ¿Basta con el reconciliador?
+
+**Protege la corrección, pero no garantiza el avance.**
+- **Corrección:** las intenciones conservan `dueAt`, el resultado archivado impide reenviar y no hay duplicados.
+- **Avance:** cada republicación empieza otra cadena, pero concede solo unas 16 invocaciones más, unos 40 s. Además, una cadena cortada cuenta como entrega omitida, así que el plazo crece a 12, 24 y 48 minutos. Con la regla apagada, como en la ventana de las 04:50, no hay rescate.
+
+### 3.6 Hechos e hipótesis
+
+| Afirmación | Estado |
+|---|---|
+| Un diferimiento se confirma y publica un mensaje nuevo | Hecho (código y traza del turno 94) |
+| Los tres consumidores no declaran `RecursiveLoop` | Hecho (plantilla sintetizada) |
+| Tres cadenas terminan tras 16 diferimientos | Hecho para el turno 94. Derivado de `publishCount` 17 para 154 y 127 |
+| Un conflicto tras el SOAP produce el estado del turno 96 | Hecho en local |
+| Lambda cortó esas cadenas | **Hipótesis principal.** L1 y L2 la confirman o la refutan |
+| El turno 96 chocó en el feed | Hipótesis. L3 |
+| Los tres mensajes de la DLQ son anteriores a la ventana | Hipótesis. L5 |
+| La caída de rendimiento del incidente original tiene la misma causa | **No afirmado.** En la ventana de las 03:58 las recepciones coincidieron con las invocaciones (8.739), lo que no apunta a bloqueos en ese tramo |
+
+## 4. Corrección de mis revisiones anteriores
+
+- **H-R7 se reabre como H-R11.** En la cuarta revisión §9 lo cerré sin corrección de producto. La traza de #192 ya contenía los 16 diferimientos exactos seguidos de silencio, y no lo reconocí. Atribuí la recuperación a la regla, que solo reinicia la cadena.
+- **H-R13.** La cuarta revisión exigía parar ante cualquier mensaje nuevo en la DLQ sin prever que 12 mensajes heredados ya llegaban con recepciones consumidas. La parada estaba garantizada.
+
+## 5. Lecturas necesarias
+
+Solo lectura. **Nunca usar `ReceiveMessage` sobre `issue-bulk`:** cada lectura suma una recepción y puede enviar el mensaje a la DLQ.
+
+| # | Lectura | Qué decide |
+|---|---|---|
+| L1 | `RecursiveInvocationsDropped` (`AWS/Lambda`, suma, 60 s) de `issue-bulk`, `issue-interactive` y `authorization-poller`, desde el 15/12 a las 16:30 UTC | **Confirma H-R11** si `issue-bulk` tiene muestras hacia las 04:51 y las 14:40 |
+| L2 | `GetFunctionRecursionConfig` de las seis funciones | Esperado: `Terminate` en las tres y `Allow` en las otras |
+| L3 | Turno 96: hora de `result.json`, `sendLeaseUntil`, `intent_processed` de e43939fc9f44 y hora de los tres `FeedWriteConflict` | Esperado: RETRY sin `dispatch_deferred`, con el conflicto en el mismo segundo |
+| L4 | `intent_processed` y `dispatch_deferred` de 69968f5ee564 y eac2d31745d3 | Esperado: 16 por cadena, recepción 1, ninguno posterior a las 14:40:19 |
+| L5 | `issue-bulk-dlq`: `SentTimestamp`, `ApproximateReceiveCount`, presencia de `Lineage` en `AWSTraceHeader` y huella de la intención. Visibilidad de 60 s, sin borrar | Esperado: los tres nuevos enviados antes de las 14:38:41 |
+| L6 | Estado de cada intención hallada en L5 | DONE, o PUBLISHED con `dueAt` |
+
+**Regla de decisión:**
+- **L1 con muestras:** H-R11 confirmado. Sigue §7.
+- **L1 sin muestras:** H-R11 refutado. No se despliega ni se abre ventana, y el resultado vuelve a revisión. H-R12 sigue siendo válido.
+
+No registrar cuerpos, ARN, cuentas ni cabeceras completas.
+
+## 6. Correcciones antes de otra ventana
+
+Un solo PR contra `dev`, con revisión de Claude. Comprobé ambos cambios juntos en una copia temporal: las 1.300 pruebas existentes y la reproducción del turno 96 pasan. La síntesis frente a `3c495c5` solo añade `RecursiveLoop` a las tres funciones en cada Stage 2, además de código, sin cambios de IAM.
+
+**H-R11 · [infra/stage2_functions.py](../../infra/stage2_functions.py)**
+- Constante `SELF_REDRIVING` con `reconciler`, `BATCH_IMPORTER`, `ADMISSION_SWEEPER`, `issue-interactive`, `issue-bulk` y `authorization-poller`. `recursive_loop` es `ALLOW` si el componente está en ella.
+- **Por qué es seguro permitirlo:** el ciclo es el diseño. Está acotado por el retraso de 1–2 s, la concurrencia reservada (4, 2 y 4) y una intención por documento.
+- **Alternativas descartadas:**
+  - esperar con cambio de visibilidad: gasta recepciones y llena la DLQ;
+  - dejar la espera al reconciliador: pasa de 2 s a minutos e incumple §8;
+  - cambiar la configuración a mano en dev: deja deriva y no corrige H-R12.
+
+**H-R12 · [intent_batch.py:57](../../src/invoicing/composition/intent_batch.py)**
+- La condición pasa de `outcome == PUBLICATION_PENDING and receive_count == 1` a `not acknowledged and receive_count == 1`.
+- Un choque vuelve en 1–2 s en vez de 360. El resultado archivado se aplica, el espacio se libera y no se reenvía.
+- Desde la segunda recepción rigen los 360 s, así que un fallo permanente sigue llegando a la DLQ tras cinco recepciones.
+- Sin permisos nuevos: los consumidores ya tienen `ChangeMessageVisibility`.
+
+**Pruebas:**
+
+| Prueba | Qué exige |
+|---|---|
+| `test_only_self_redriving_functions_allow_recursive_loops` (`test_stage2.py`) | El conjunto de funciones con `Allow` es exactamente el de seis. En dev y en producción |
+| `test_consume_shortens_visibility_of_a_first_unpersisted_retry` (`test_intent_batch.py`) | RETRY sin cambio de versión: `postpone` de 1 o 2 s en la recepción 1 y ninguno en la 2. RETRY con cambio de versión en la recepción 1: ningún `postpone` |
+| `test_feed_conflict_after_reception_resumes_without_resending` (`test_soap_dispatch.py`) | Conflicto armado dentro de `receive`. Tras la primera entrega: SUBMITTING, SENDING, resultado presente, espacio retenido y `postpone` llamado. Reloj +2 s y segunda entrega: SRI_RECEIVED, intención DONE, una recepción y ambos espacios sin `holder` |
+
+**Mutaciones, todas detectadas y con control positivo:**
+- quitar de la constante cada uno de los tres consumidores (tres mutaciones);
+- añadir `delivery-worker` a la constante;
+- volver a la condición de `PUBLICATION_PENDING`;
+- quitar `receive_count == 1`;
+- posponer también cuando el mensaje se confirma.
+
+**Documentación:** ADR en `docs/architecture/decisions/` sobre la autopublicación de consumidores: por qué se permite el ciclo, qué lo acota y que todo consumidor nuevo que se republique debe entrar en la constante. Trazabilidad de §7.3 y §8.
+
+Ninguna prueba local emula el corte de Lambda. H-R11 solo se acredita en dev, con L1 antes y después.
+
+## 7. Orden seguro
+
+**Cambio respecto a mis revisiones anteriores:** adelanto el segundo despliegue al cierre del lote. Antes exigía cerrar sobre `4f88466`. Ese código no puede drenar de forma sostenida, así que mantener el orden bloquea ambas cosas. La política IAM se queda después del cierre: el diff no toca Foundation ni IAM, y conviene no cambiar el rol de despliegue durante la recuperación.
+
+| Paso | Qué | Condición para pasar |
+|---|---|---|
+| 1 | Lecturas L1 a L6 | H-R11 confirmado |
+| 2 | PR de H-R11 y H-R12 | Quality y dictamen aprobado de Claude |
+| 3 | Segundo despliegue, solo Stage 2 de dev, con `issue-bulk` y `ReconcileDue` deshabilitados | Frase de Francisco y diff esperado |
+| 4 | Ventanas de recuperación (abajo) | Criterios de §11 de la segunda revisión |
+| 5 | Dictamen de cierre de Claude | Evidencia «Cierre del lote» completa |
+| 6 | `reconciler-dlq` e `issue-bulk-dlq` | Su frase. Nunca `PurgeQueue` |
+| 7 | Política IAM generada y retirada de la política en línea | Su frase, tras el paso 5 |
+| 8 | Escalera y después P-15 | Revisión aparte |
+
+**Diff esperado del paso 3, de `4f88466` al SHA aprobado:**
+- **Nuevas:** AdmissionSweepErrors, AdmissionSweepFailure, BulkBacklog, ReconcilePositionDeferred y throttles del reconciliador.
+- **Modificadas:** BulkPressure, FeedWriteConflict y ReconcilerAsyncEventAge.
+- **Reconciliador:** código, reserva de 4 a 6 y `RECONCILE_FANOUT` 4.
+- **Tres consumidores:** código y `RecursiveLoop`.
+- **Resto de funciones:** solo código.
+- Sin bajas, sin IAM y sin cambios en Foundation, OIDC ni simuladores. Cualquier otra diferencia detiene el despliegue.
+
+**Después de desplegar, antes de habilitar nada:**
+- mapping y regla siguen deshabilitados, con el mismo UUID;
+- `GetFunctionRecursionConfig` devuelve `Allow` en las seis funciones;
+- reserva y variable del reconciliador correctas.
+
+**Reversión:** deshabilitar la regla y el mapping, esperar 5 minutos (edad máxima de los eventos) y volver a `4f88466`. No hay cambios de esquema.
+
+**Procedimiento de la ventana:**
+1. **T−15:** fotografía habitual. Anotar `issue-bulk-dlq` (D, hoy 4) y los mensajes de `issue-bulk` visibles y en vuelo (N, hoy unos 5).
+2. **T0:** habilitar `ReconcileDue`. Desde el segundo tick, dos minutos seguidos con 5 invocaciones, 32 posiciones visitadas, 0 diferidas, throttles, errores y descartes, y edad ≤ 60 s.
+3. Habilitar `issue-bulk` con concurrencia 2.
+4. **Antes de 20 minutos:** el turno 96 pasa a AUTHORIZED **sin** segunda recepción, y las cuatro series avanzan.
+5. `RecursiveInvocationsDropped` de los tres consumidores sin muestras durante toda la ventana. Una muestra detiene la ventana.
+6. La aceptación de 60 minutos de H-R9 se mide en esta misma ventana.
+
+**Detención.** Sigue la segunda revisión §11, con dos sustituciones:
+- **DLQ masiva:** detención inmediata si el mensaje nuevo tiene `SentTimestamp` posterior a la habilitación de `issue-bulk`, o si la DLQ supera D + N. Un mensaje heredado se registra y no detiene, siempre que su intención esté DONE o PUBLISHED con `dueAt`. Las otras DLQ no cambian.
+- **Reconciliador:** con H-R9 desplegado ya no se admiten throttles. Detiene cualquiera que se repita en dos minutos seguidos.
+
+**Duración:** los mejores cinco minutos observados dan 6,6 recepciones por minuto. Con 9.520 pendientes son unas 24 horas, es decir, **al menos cuatro ventanas de 6 horas**. Es una estimación y se recalcula tras la primera hora. Si el ritmo queda por debajo de 6,7, se registra para A1 sin detener.
+
+## 8. Criterios de cierre
+
+| Criterio | Estado |
+|---|---|
+| Documentos, claves y secuenciales íntegros | Cumplido al corte |
+| Una recepción por clave | Cumplido al corte (481) |
+| Feed contiguo sin ORDER_HOLD duplicados | Cumplido al corte |
+| 10.000 filas terminales, `closedAt` y `countsAreFinal` | **Pendiente:** 480 |
+| Series completas y sin documento en vuelo | Pendiente |
+| Intenciones sin PENDING, CLAIMED ni PUBLISHED | Pendiente |
+| Doce colas a cero y alarmas en OK | Pendiente |
+| 32 posiciones acreditadas | Pendiente |
+| Retención a 90 días del cierre, primer barrido y costo H7 | Pendiente |
+
+## Hallazgos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| H-R11 | Mayor. Bloquea otra ventana, la escalera y producción | [stage2_functions.py:123-125](../../infra/stage2_functions.py) | Tres consumidores se republican a sí mismos sin permitir el ciclo. Lambda corta la cadena a las ~16 invocaciones, la serie se detiene y el mensaje acaba en la DLQ. Afecta también al carril de caja y a la autorización. | §6 | Prueba del conjunto exacto y, en dev, `RecursiveInvocationsDropped` sin muestras |
+| H-R12 | Mayor | [intent_batch.py:57](../../src/invoicing/composition/intent_batch.py) | Un choque tras el SOAP retiene el único espacio masivo del emisor hasta 90 s y demora el documento 360 s. | §6 | `test_feed_conflict_after_reception_resumes_without_resending` |
+| H-R13 | Mayor (propio de la revisión) | Cuarta revisión §7 | Parada ante cualquier mensaje de la DLQ, sin prever los heredados. | §7, detención | Siguiente ventana: cada mensaje clasificado por `SentTimestamp` |
+
+**Carril de caja:** H-R11 no se ha observado allí, pero el riesgo es el mismo. Con el SRI lento o el circuito abierto, una factura agotaría sus intentos en menos de un minuto y esperaría al reconciliador. Por eso la corrección incluye los tres consumidores.
+
+## Propuestas de cambio de arquitectura
+
+Ninguna. La corrección permite cumplir §8 tal como está escrita.
+
+## Autorización que necesita Francisco
+
+1. **Ahora, para las lecturas:** solo la sesión SSO renovada.
+2. **Paso 3, tras mi dictamen del PR:** «Autorizo el segundo despliegue de dev, solo Stage 2, antes del cierre del lote, según la quinta revisión de stage-4-dev-recovery.md».
+3. **Paso 4:** «Autorizo las ventanas de recuperación de dev con el procedimiento de la quinta revisión de stage-4-dev-recovery.md».
+
+Las frases de `reconciler-dlq` y de IAM siguen como en la segunda revisión §12, después del cierre.
