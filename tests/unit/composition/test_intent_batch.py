@@ -88,16 +88,16 @@ def test_consume_retries_if_progress_was_not_persisted(
         return OutboxEffectOutcome.RETRY
 
     expected = [] if version_changes else [{"itemIdentifier": "message"}]
-    assert consume(runtime, _batch(), retry, visibility=Mock(spec=MessageVisibility)) == {
-        "batchItemFailures": expected
-    }
+    assert consume(
+        runtime, _batch(receive_count=3), retry, visibility=Mock(spec=MessageVisibility)
+    ) == {"batchItemFailures": expected}
     logger.info.assert_called_once_with(
         "intent_processed",
         extra={
             "messageId": "message",
             "intentIdHash": sha256(b"intent").hexdigest()[:12],
             "operation": INVOICE_OPERATION,
-            "ApproximateReceiveCount": 2,
+            "ApproximateReceiveCount": 3,
             "result": "RETRY",
         },
     )
@@ -182,3 +182,30 @@ def test_consume_shortens_visibility_of_a_first_pending_delivery(
     if receive_count == 2:
         visibility.postpone.assert_not_called()
         assert "visibilityDelayS" not in fields
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("receive_count", "persisted", "shortened"),
+    [(1, False, True), (2, False, True), (3, False, False), (1, True, False)],
+)
+def test_consume_shortens_visibility_of_early_unpersisted_retries(
+    runtime: Runtime, receive_count: int, persisted: bool, shortened: bool
+) -> None:
+    visibility = Mock(spec=MessageVisibility)
+
+    def retry(intent: OutboxIntent) -> OutboxEffectOutcome:
+        if persisted:
+            assert isinstance(runtime.store, MemoryStateStore)
+            _save_intent(runtime.store, 2)
+        return OutboxEffectOutcome.RETRY
+
+    failures = consume(runtime, _batch(receive_count=receive_count), retry, visibility=visibility)
+    assert failures == {"batchItemFailures": [] if persisted else [{"itemIdentifier": "message"}]}
+    if shortened:
+        visibility.postpone.assert_called_once()
+        source, receipt, delay = visibility.postpone.call_args.args
+        assert (source, receipt) == (QUEUE_ARN, RECEIPT_HANDLE)
+        assert delay in (1, 2)
+        return
+    visibility.postpone.assert_not_called()

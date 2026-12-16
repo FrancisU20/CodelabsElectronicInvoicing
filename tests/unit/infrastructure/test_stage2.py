@@ -1160,3 +1160,30 @@ def test_reconciler_throttles_and_event_age_are_alarmed(stage2: Template) -> Non
             "AlarmActions": Match.any_value(),
         },
     )
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("stage", "deployment"),
+    [("DevStage", "dev"), ("ProdStage", "certification"), ("ProdStage", "production")],
+)
+def test_only_self_redriving_functions_allow_recursive_loops(
+    infrastructure: App, stage: str, deployment: str
+) -> None:
+    functions = _template(infrastructure, stage, deployment).find_resources("AWS::Lambda::Function")
+    allowed = sorted(
+        function["Properties"]["FunctionName"]
+        for function in functions.values()
+        if function["Properties"].get("RecursiveLoop") == "Allow"
+    )
+    assert allowed == [
+        f"invoicing-{deployment}-{component}"
+        for component in (
+            "admission-sweeper",
+            "authorization-poller",
+            "batch-importer",
+            "issue-bulk",
+            "issue-interactive",
+            "reconciler",
+        )
+    ]

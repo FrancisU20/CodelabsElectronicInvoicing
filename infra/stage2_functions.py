@@ -12,6 +12,16 @@ from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 
 ADMISSION_SWEEPER = "admission-sweeper"
 BATCH_IMPORTER = "batch-importer"
+SELF_REDRIVING = frozenset(
+    {
+        "reconciler",
+        BATCH_IMPORTER,
+        ADMISSION_SWEEPER,
+        "issue-interactive",
+        "issue-bulk",
+        "authorization-poller",
+    }
+)
 IMPORT_TIMEOUT = 300
 IMPORT_RESERVED = 2
 DISPATCH_TIMEOUT = 60
@@ -120,7 +130,5 @@ def _function(
         log_group=log,
         reserved_concurrent_executions=spec.reserved,
         environment=dict(variables),
-        recursive_loop=lambda_.RecursiveLoop.ALLOW
-        if spec.component in {"reconciler", BATCH_IMPORTER, ADMISSION_SWEEPER}
-        else None,
+        recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component in SELF_REDRIVING else None,
     )
