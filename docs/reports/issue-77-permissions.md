@@ -25,4 +25,12 @@ Queda pendiente comprobar en AWS la propagación de etiquetas reservadas en alta
 
 ## Bloqueos operativos
 
-La lectura de IAM no encontró el rol vinculado de API Gateway. El alta de ese rol compartido requiere una decisión de operación independiente. La solicitud de cuota Lambda está abierta y la última lectura aplicada sigue en 10. Faltan el bootstrap autorizado, el paquete verificado de master, la validación en AWS y la aceptación fiscal. Ninguna prueba local demuestra capacidad en AWS.
+Se verificaron el rol vinculado de API Gateway, la confianza en el servicio y su política administrada después del alta autorizada. La solicitud de cuota Lambda está abierta y la última lectura aplicada sigue en 10. Faltan el bootstrap autorizado, el paquete verificado de master, la validación en AWS y la aceptación fiscal. Ninguna prueba local demuestra capacidad en AWS.
+
+## Revisión de permisos de los roles
+
+La [tabla de autorización de IAM](https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html) incluye `iam:PermissionsBoundary` para `DeleteRole` y `UpdateAssumeRolePolicy`. Con la política completa de identidades y recursos sintéticos, el simulador IAM permitió esas dos acciones y `CreateRole` al proporcionar el límite correcto. Con un límite distinto denegó las tres. Se conserva la condición y se comprueban las cinco acciones de escritura por rol. El simulador recibe el contexto explícitamente y no demuestra su propagación real.
+
+Access Analyzer no emitió hallazgos para los siete documentos de cada modo con destinos sintéticos. La verificación de plantillas cubre las dos configuraciones, el conjunto de tipos de recursos, las etiquetas de claves, los roles sin políticas administradas adjuntas y los parámetros SSM. El piloto conserva una única ruta de construcción del pool y de la API. La activación se comprueba también contra los permisos de lectura y escritura y el conjunto de reglas habilitadas.
+
+Con contexto sintético, el simulador permitió la consulta del pool, la API, el mapping y la clave de certificación con la condición esperada y denegó cada consulta al sustituir el propietario o la función. También permitió crear la entrega de logs con el servicio intermediario esperado y la denegó con otro valor. Estas pruebas no sustituyen la verificación de los valores que AWS transmite durante la creación. La copia combinada con el ajuste de audiencias pasó 1.320 pruebas locales con 37 exclusiones por integración.

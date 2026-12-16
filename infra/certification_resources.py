@@ -1,6 +1,4 @@
-from aws_cdk import CfnOutput, Stack, Tags
-from aws_cdk import aws_apigatewayv2 as gateway
-from aws_cdk import aws_cognito as cognito
+from aws_cdk import Stack, Tags
 from aws_cdk import aws_iam as iam
 
 from infra.certification_scope import (
@@ -10,13 +8,6 @@ from infra.certification_scope import (
     REPLICA_LIMIT,
     WORKER_LIMIT,
 )
-
-
-def reserve_endpoint(stage: Stack) -> None:
-    pool = cognito.UserPool(stage, "MachineIdentity", self_sign_up_enabled=False)
-    api = gateway.CfnApi(stage, "PilotApi", protocol_type="HTTP", name=PREFIX)
-    CfnOutput(stage, "InvoicingApiUrl", value=api.attr_api_endpoint)
-    CfnOutput(stage, "PilotUserPoolId", value=pool.user_pool_id)
 
 
 def restrict_certification(foundation: Stack, stage: Stack) -> None:

@@ -6,7 +6,7 @@ Este procedimiento corresponde al despliegue manual de #77 y sustituye únicamen
 
 Comprobar antes del primer despliegue si existe [AWSServiceRoleForAPIGateway](https://docs.aws.amazon.com/apigateway/latest/developerguide/using-service-linked-roles.html). Si falta, detenerse hasta que operaciones autorice y verifique su alta por separado. El rol es compartido en la cuenta y el ejecutor fiscal carece de permiso para crearlo.
 
-El generador consume `INVOICING_CDK_TARGETS` desde el entorno privado. Ejecutar con salida protegida, sin compartir el archivo ni incorporarlo al repositorio.
+El modo `deployed` consulta únicamente el perfil `codelabs-invoicing-prod` que aloja certificación. El generador consume `INVOICING_CDK_TARGETS` desde el entorno privado. Ejecutar con salida protegida, sin compartir el archivo ni incorporarlo al repositorio.
 
 ```sh
 umask 077
@@ -39,3 +39,7 @@ uv run --locked python -m infra.certification_policy deployed > "$policy_directo
 ## Reversión
 
 Retirar acceso del cliente y drenar pendientes antes de desactivar. Mantener la versión con el identificador físico mientras CloudFormation retira los recursos dependientes. Confirmar que no quedan rutas ni consumidores activos antes de restaurar la versión inicial. No retirar los límites de roles existentes ni borrar claves, tablas, evidencias o colas. Si la API se reemplaza hay que volver a verificar el identificador.
+
+## Primera alta fallida
+
+Si falla la creación inicial, impedir nuevos intentos y esperar a que CloudFormation termine la reversión. Revisar los eventos y el inventario físico de recursos retenidos, incluidos grupos de logs, tabla, claves y buckets. Conservar la plantilla y las políticas aplicadas. Ante un bloqueo de reversión, resolver primero el permiso puntual con revisión independiente. Si quedan recursos con nombre fijo, preparar su importación compatible y revisar el diff antes de cualquier acción. Detenerse si no es viable conservar los datos. Requerir autorización independiente para intervenir recursos retenidos. Nunca forzar el borrado ni reutilizar un nombre sin comprobar el propietario.
