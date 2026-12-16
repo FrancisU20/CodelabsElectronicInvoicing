@@ -679,3 +679,291 @@ P-15 sigue requiriendo ventana exclusiva y autorización de Francisco.
 Una sola, para la siguiente ventana: «Autorizo la ventana de recuperación de dev con el procedimiento de la tercera revisión de stage-4-dev-recovery.md», con la sesión SSO renovada.
 
 Las autorizaciones de `reconciler-dlq` y de IAM siguen pendientes de sus momentos, como indica la segunda revisión, §12.
+
+---
+
+# Cuarta revisión · Throttles del reconciliador antes de habilitar issue-bulk
+
+**Dictamen de la recuperación:** no aprobada, incompleta. La detención del 16/12 fue correcta según el procedimiento, pero la causó una condición errónea de esta revisión (H-R8).
+**Dictamen de #193:** Aprobado.
+**Decisión de arquitectura:** el fan-out del reconciliador se acota a su concurrencia, con un presupuesto de ejecución (H-R9). Es un cambio de producto e infraestructura que bloquea la validación del segundo despliegue y la escalera, pero no la siguiente ventana de recuperación.
+**Revisado:** dev `dbc85a5` (código desplegado en dev: `4f88466`, sin cambios en el reconciliador desde entonces) y #193 `18f3741`.
+
+## Verificación
+
+- **Código leído completo en `origin/dev`:**
+  - [reconcile.py](../../src/invoicing/composition/reconcile.py);
+  - [reconciliation_window.py](../../src/invoicing/application/reconciliation_window.py);
+  - [reconcile_cursor.py](../../src/invoicing/composition/reconcile_cursor.py);
+  - [due_reconciler.py](../../src/invoicing/application/due_reconciler.py);
+  - [reconcile_failure.py](../../src/invoicing/application/reconcile_failure.py);
+  - `query_due` de [dynamo_state_store.py](../../src/invoicing/adapters/dynamodb/dynamo_state_store.py), con `DUE_PAGE_SIZE = 25`;
+  - `_wire_reconciler` de [stage2_stack.py](../../infra/stage2_stack.py);
+  - [stage2_functions.py](../../infra/stage2_functions.py) y [stage2_alarms.py](../../infra/stage2_alarms.py);
+  - la decisión [reconciliation_window.md](../architecture/decisions/reconciliation_window.md);
+  - [test_reconciliation_window.py](../../tests/acceptance/test_reconciliation_window.py).
+- **Documentación de AWS** sobre invocación asíncrona:
+  - [manejo de errores y reintentos](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html);
+  - [configuración de edad máxima y reintentos](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-configuring.html);
+  - [métricas asíncronas](https://aws.amazon.com/blogs/compute/introducing-new-asynchronous-invocation-metrics-for-aws-lambda/).
+- **#193:** solo documentación. Comprobé sus afirmaciones contra el código y los enlaces, y no tiene ARN, cuentas ni cuerpos de mensajes. No ejecuté ruff ni pytest porque no cambia código. No accedí a AWS.
+
+## 1. Causa exacta de los throttles
+
+**Mecanismo, con cifras que cuadran:**
+1. La regla invoca el manejador una vez. El manejador emite 32 invocaciones `Event` sobre la misma función, una por shard y modo ([reconcile.py:69 y 86-96](../../src/invoicing/composition/reconcile.py)).
+2. La función tiene una concurrencia reservada de 4 ([stage2_functions.py:45](../../infra/stage2_functions.py)), y el propio programador ocupa una de esas cuatro mientras emite.
+3. Por construcción, al menos 28 de las 32 primeras ejecuciones reciben throttle. Lambda devuelve cada evento a su cola interna y lo reintenta con espera exponencial desde 1 s.
+4. Algunos reintentos vuelven a chocar con la reserva: 28 + 12 = 40 throttles.
+5. Las 33 ejecuciones (1 + 32) terminaron. Hubo 33 eventos recibidos y 33 REPORT en 2,3 s, con 0 errores y 0 eventos descartados.
+
+**Conclusión sobre los throttles de esta ventana:**
+- No perdieron trabajo. Según AWS, un throttle (429) en invocación asíncrona devuelve el evento a la cola, y solo se descarta al superar la edad máxima (aquí 300 s, `max_event_age`) o al agotar los reintentos por error de función.
+- La pasada de las 06:10 fue completa.
+
+**Sí existe incompatibilidad:** un fan-out de 32 frente a una reserva de 4 convierte la cola asíncrona interna de Lambda en la cola real del reconciliador. El diseño lo asumió sin declararlo:
+- [stage2_alarms.py:110-113](../../infra/stage2_alarms.py) excluye al reconciliador de la alarma de throttles;
+- su única señal es `ReconcilerAsyncEventAge > 300 s`.
+
+**Consecuencias (H-R9):**
+1. **Latencia no determinista.** La espera de los reintentos crece hasta 5 minutos. Con carga, cuando cada posición tarda segundos, las posiciones pueden saltarse minutos.
+2. **Pérdida de ticks a la DLQ.** Con pasadas pesadas, los eventos superan los 300 s y caen en `reconciler-dlq`. No se pierden datos, porque el estado vive en DynamoDB y la siguiente regla lo cubre, pero la DLQ acumula ruido que tapa los fallos reales. Es la explicación más probable de los 30 mensajes que ya contiene, sin verificar.
+3. **Alarma tardía.** La alarma `AsyncEventAge` está en 300 s, exactamente el punto en que el evento se descarta. Solo avisa cuando ya hay pérdida.
+4. **Cobertura no observable.** Ni las métricas ni las filas `RECONCILE#` permiten saber qué posiciones corrieron en cada minuto (§5).
+
+## 2. Alternativas
+
+| Criterio | A · Reserva ≥ 34 | B · Repartir en el tiempo (Step Functions Express, Map con MaxConcurrency) | C · Cola SQS con consumo acotado (MaximumConcurrency) | D · Grupos acotados por la reserva con presupuesto de ejecución |
+|---|---|---|---|---|
+| Elimina throttles | Sí, mientras `DUE_SHARDS` no cambie | Sí | Sí | Sí: K grupos ≤ reserva − 2 |
+| Componentes nuevos | Ninguno | Máquina de estados, rol y alarmas | Cola, DLQ, mapping, IAM y alarmas | Ninguno |
+| Costo mensual por ambiente (lista us-east-1, estimado) | ≈ 1,2 USD, como hoy | ≈ 1,3 USD | ≈ 2,5–3 USD | ≈ 0,9 USD |
+| Ráfaga contra DynamoDB y SQS | 32 en paralelo | Acotada | Acotada | Acotada a K |
+| Latencia de una pasada vacía | ~1 s | ~2 s | ~1–2 s | ~1 s |
+| Recuperación ante fallos | Reintento asíncrono; ruido en DLQ | Reintentos por rama | Reintento y DLQ por posición, con `maxReceiveCount` | Aislamiento por posición en el proceso; la siguiente pasada reintenta al vencer el lease |
+| Lag observable | `AsyncEventAge` | Duración de la ejecución | `ApproximateAgeOfOldestMessage` | `AsyncEventAge` < 60 s y `ReconcilePositionDeferred` |
+| Idempotencia | El lease de ventana | Igual | Igual; los mensajes duplicados no hacen nada | Igual |
+| Riesgo en prod | Reserva 34 + 100 sin reservar: la cuota de la cuenta debe ser ≥ 149 con el resto de Stage 2 | Bajo | Bajo | Reserva 6; cuota ≥ 121 |
+| Escala más allá de 32 posiciones | Hay que subir la reserva de forma lineal | Sí | Sí, sin código | Hay que subir K y la reserva |
+
+En las cuatro, el costo es despreciable frente al resto del sistema. No es lo que decide.
+
+**Decisión: D.**
+- No añade componentes ni IAM.
+- Hace explícita y comprobable por síntesis la regla «fan-out ≤ reserva − 2».
+- Devuelve a los throttles del reconciliador su valor de señal: deben ser 0 y tener alarma.
+- Hace observables la cobertura y el atraso por posición.
+- Reutiliza `ReconciliationWindow` sin cambiar su semántica de lease, versión y checkpoint por página.
+
+**Cuándo pasar a C:** cuando se cumpla cualquiera de estas condiciones:
+- `ReconcilePositionDeferred` sostenido en la escalera;
+- la capacidad necesaria supera 1.600 claves por minuto y modo;
+- `DUE_SHARDS` > 32;
+- se necesita reparto por cliente (§3).
+
+**Descartadas:**
+- **A**, porque acopla la reserva a una constante de código y en producción depende de la cuota.
+- **B**, porque añade un servicio para lo mismo que D.
+
+No cambia la arquitectura cerrada: el Anexo 02 solo exige consultar paginados los 16 shards. Sí cambia la decisión T4.21 («el disparador conserva los 16 shards y dos modos»), que debe actualizarse en el mismo PR.
+
+## 3. Escala: 500 a 10 millones de documentos
+
+La carga en régimen estable es constante: 32 posiciones por minuto, en torno a 2 millones de RRU al mes y menos de 0,5 USD. No depende del volumen.
+
+La carga de incidente depende de cuántas claves vencen a la vez. El peor caso realista es una pausa de entrega o de consumidor con todas las intenciones del lote vencidas. Con la serialización por serie, las intenciones INVOICE vencidas se limitan a las cabezas, pero las de entrega pueden llegar al tamaño del lote.
+
+Capacidad de barrido: 16 shards × 4 páginas × 25 = **1.600 claves por minuto y modo**, igual en A, C y D mientras cada posición termine dentro del minuto.
+
+| Claves vencidas | Barrido | Comentario |
+|---|---|---|
+| 500 | < 1 min | Sin efecto |
+| 1.000 | ~1 min | Sin efecto |
+| 10.000 | ~7 min | Hoy produce throttles sostenidos y espera exponencial. D lo absorbe: 8 posiciones × ~4 s < 40 s |
+| 100.000 | ~1 h | DynamoDB a unas 27 transacciones/s, sin presión. Un cliente grande retrasa a los demás (H-R10) |
+| 1 millón | ~10 h | Cada republicación es una transacción y un envío a SQS. Sin A4 (#174) es amplificación pura. Hay que redimensionar `PAGE_BUDGET`, K o pasar a C |
+| 10 millones | ~4 días | Inviable sin A4, reparto por cliente y C. El límite real lo pone el SOAP (A1, #171), no el reconciliador |
+
+**Aislamiento por cliente:**
+- Ninguna alternativa lo resuelve. El índice reparte por hash de clave y ordena por `dueAt`; la prioridad interactiva solo aplica dentro de la página.
+- Es seguimiento (H-R10) y debe resolverse antes de admitir un segundo emisor con lotes ≥ 100.000 en producción.
+
+## 4. ¿Producto, infraestructura o procedimiento?
+
+**Las tres, con este orden:**
+1. **Procedimiento, ya (H-R8, error propio).**
+   - La condición «sin throttles del reconciliador» de la segunda revisión (§6 y §11) y de la tercera (§4, T0.2) contradice el diseño desplegado, que excluye esos throttles de la alarma y usa `AsyncEventAge` como señal.
+   - Además, no medía lo que importa: pérdida y cobertura.
+   - Se sustituye por condiciones que sí miden pérdida, atraso y cobertura (§7). No es relajar un control: lo sustituyo por otro más estricto donde importa (60 s de edad frente a la alarma de 300 s, más cobertura por minuto), y añado un techo de throttles.
+2. **Producto e infraestructura, antes del segundo despliegue validado y de la escalera (H-R9).**
+   - Por qué no antes de la siguiente ventana: el volumen vencido en esa ventana cabe en una página por shard (12 mensajes, 5 intenciones).
+   - Además, cambiar el reconciliador a mitad de la recuperación mezclaría variables.
+3. **Seguimiento (H-R10):** reparto por cliente.
+
+## 5. ¿12 posiciones persistidas frente a 32?
+
+**Sí, lo explica el diseño.**
+- [reconciliation_window.py:56-62](../../src/invoicing/application/reconciliation_window.py) retorna sin escribir cuando no hay claves, cursor guardado ni horizonte.
+- Un shard sin registros vencidos (WORK: `dueAt ≤ ahora`; WATCH: `dueAt ≤ ahora + 15 min`) nunca crea su fila.
+- Al terminar una pasada, `_checkpoint` elimina el horizonte, así que una fila existente no se vuelve a escribir mientras su shard siga vacío.
+
+**Versión 2 = exactamente una pasada de una página desde la creación de la fila:** el lease la lleva a 1 y el checkpoint a 2.
+
+**Predicción comprobable:**
+- Siete claves vencidas (5 INVOICE y 2 DELIVERY_AUTHORIZED) caen en 16 × (1 − (15/16)^7) ≈ 5,8 shards distintos.
+- Como WATCH incluye a WORK, se esperan 6 WORK y 6 WATCH con los mismos números de shard.
+- Esos shards deben coincidir con el `dueShard` de las claves vencidas, y cada fila debe tener `window` igual al minuto de las 06:10.
+
+**Consecuencia:** el recuento de filas nunca acredita una pasada completa. La evidencia de cobertura pasa a ser:
+- un minuto con 33 invocaciones completadas (hoy) o 1 + K (tras D), sin errores;
+- cada fila existente con `window` ≥ el minuto de habilitación, sin lease ni cursor;
+- cada posición ausente con su consulta al índice vacía en el momento de la lectura.
+
+Esto aclara el paso 2 de §7 de la segunda revisión.
+
+## 6. Solución recomendada (H-R9)
+
+**Producto:**
+1. **`src/invoicing/application/reconciliation_round.py`**, nuevo y puro.
+   - Recibe K (1 ≤ K ≤ 2 × `DUE_SHARDS`; si no, `ValueError`), el grupo g, el reloj, un plazo y una función que ejecuta una posición.
+   - **Posiciones:** WORK 0..15 seguidas de WATCH 0..15. El grupo g toma las de índice i con i % K == g.
+   - **Orden dentro del grupo:** primero las WORK, luego las WATCH. Cada subconjunto rota su inicio con `(epoch_ms(ahora) // 60_000) % len(subconjunto)`.
+   - **Plazo:** no empieza una posición si `ahora ≥ plazo`. Las posiciones no iniciadas cuentan como diferidas y se emite `ReconcilePositionDeferred` con ese número.
+   - **Aislamiento:** una excepción de una posición, salvo `InjectedFault`, se registra con `report_failure("reconcile_position_failure", StateKey(f"RECONCILE#{env}", f"{MODE}#{nn}"), …)`, que ya emite `ReconcileRecordFailure`, y el grupo continúa.
+   - **Resumen:** un log estructurado `reconcile_group` con grupo, visitadas, diferidas, fallidas y páginas.
+2. **`ReconciliationWindow.run`** acepta `deadline: datetime | None`.
+   - En `_consume`, antes de guardar el checkpoint de cada página, calcula `stop = remaining == 1 or (deadline is not None and clock.now() >= deadline)`.
+   - Con `stop`, el checkpoint se escribe con `leaseUntil: 0`, sin consultar la página siguiente.
+   - El cursor queda guardado y la siguiente pasada continúa sin repetir páginas.
+3. **`composition/reconcile.py`.**
+   - El tick programado emite K eventos `{"group": g}`. K se lee de `RECONCILE_FANOUT`.
+   - Un evento de grupo construye el round con un plazo de inicio + `RECONCILE_GROUP_BUDGET` (40 s).
+   - El evento antiguo `{"shard", "monitor", "cursor"}` se sigue aceptando y ejecuta su única posición, para los reintentos asíncronos en vuelo durante el despliegue.
+   - El tipo del evento de grupo va en su propio archivo.
+4. **`docs/architecture/decisions/reconciliation_window.md`:** actualizar la decisión con el fan-out acotado, el presupuesto y los criterios para pasar a C.
+
+**Infraestructura:**
+1. `RECONCILER_FANOUT = 4` y `RECONCILER_RESERVED = RECONCILER_FANOUT + 2` en [stage2_functions.py](../../infra/stage2_functions.py). La variable `RECONCILE_FANOUT` se añade en `_wire_reconciler`.
+2. [stage2_alarms.py](../../infra/stage2_alarms.py):
+   - se quita la exclusión del reconciliador en `{name}Throttled`;
+   - `ReconcilerAsyncEventAge` pasa a más de 60.000 ms en 2 periodos de 1 minuto;
+   - nueva alarma `ReconcilePositionDeferred` ≥ 1 en 3 periodos de 1 minuto, con la acción SNS común.
+3. `max_event_age` se mantiene en 300 s. Los eventos tardíos no hacen nada gracias a la ventana.
+
+**Pruebas** (una por comportamiento; extender las existentes cuando se pueda):
+
+| Prueba | Escenario | Aserción |
+|---|---|---|
+| `test_round_groups_cover_every_position_exactly_once` (parametrizada K ∈ {1, 4, 32}) | Unión de los grupos | 32 posiciones, sin solapes y WORK antes que WATCH en cada grupo |
+| `test_round_defers_positions_after_the_deadline` | Reloj falso que vence tras la tercera posición | 3 visitadas, 5 diferidas y `ReconcilePositionDeferred` = 5 |
+| `test_round_rotates_so_deferred_positions_run_first_next_minute` | Dos minutos consecutivos con el mismo plazo | La primera posición diferida el minuto 1 se visita la primera en el minuto 2 |
+| `test_round_isolates_a_failing_position_and_continues` | `query_due` falla en un shard | `ReconcileRecordFailure` = 1, las demás posiciones avanzan su checkpoint y la fallida queda reintentable |
+| `test_window_stops_between_pages_at_the_deadline_and_releases_the_lease` (en `test_reconciliation_window.py`) | Tres páginas con plazo tras la primera | Una página visitada, cursor guardado y `leaseUntil` 0. En el minuto siguiente la pasada empieza en la segunda página sin repetir la primera |
+| `test_reconciler_fanout_fits_reserved_concurrency` (patrón de `test_batch_infrastructure.py`) | Plantilla sintetizada de dev | `ReservedConcurrentExecutions` ≥ `RECONCILE_FANOUT` + 2 y `RECONCILE_FANOUT` ≤ 32 |
+| `test_reconciler_throttles_and_event_age_are_alarmed` | Plantilla | Existen la alarma de throttles del reconciliador, `AsyncEventAge` con umbral 60.000 y `ReconcilePositionDeferred` |
+| `test_legacy_position_event_reconciles_its_position` | Evento antiguo | Ejecuta exactamente una posición |
+
+**Mutaciones** (copia limpia por mutación, control positivo y `PYTHONPATH` a la copia):
+
+| # | Mutación | Debe fallar |
+|---|---|---|
+| M1 | El tick emite 2 × `DUE_SHARDS` eventos | Prueba de fan-out o de infraestructura |
+| M2 | `i % K == g` → `i % K <= g` | Cobertura |
+| M3 | Sin comprobar el plazo en el round | Diferidas |
+| M4 | Sin rotación | Rotación |
+| M5 | En la ventana, `leaseUntil: 0` solo si `remaining == 1` | Parada entre páginas |
+| M6 | Sin aislamiento por posición | Aislamiento |
+| M7 | Reserva = fan-out | Infraestructura de fan-out |
+| M8 | Se restaura la exclusión del reconciliador en Throttled | Alarmas |
+| M9 | `AsyncEventAge` vuelve a 300.000 | Alarmas |
+
+**Criterios de aceptación en dev, tras el segundo despliegue y durante 60 minutos con la regla habilitada** (no se acreditan con pruebas locales):
+- 1 + K invocaciones por minuto;
+- Throttles = 0, `AsyncEventAge` máximo < 60 s, `AsyncEventsDropped` = 0, Errors = 0;
+- `ReconcileRecordFailure` = 0 y `ReconcilePositionDeferred` = 0;
+- `reconciler-dlq` sin mensajes nuevos;
+- los resúmenes `reconcile_group` suman 32 posiciones visitadas por minuto.
+
+**Antes de cualquier despliegue en prod:** leer en modo solo lectura la cuota de concurrencia de la cuenta y comprobar que es ≥ la suma de reservas de Stage 2 + 100. Con D, la suma es 21.
+
+## 7. Procedimiento de la siguiente ventana (código desplegado `4f88466`)
+
+Sustituye a §4 de la tercera revisión solo en lo que se refiere al reconciliador. Queda reemplazada por lo siguiente la condición «sin throttles del reconciliador» de estos puntos:
+- segunda revisión, §6 (detención propia);
+- segunda revisión, §11, condición 8, que sigue aplicando a `issue-bulk`;
+- tercera revisión, §4 T0.2.
+
+El criterio de éxito de §11 «reconciliador sin throttles ni `AsyncEventsDropped` durante 30 minutos» pasa a ser: 30 minutos con 33 invocaciones por minuto, `AsyncEventAge` máximo ≤ 60 s, `AsyncEventsDropped` = 0 y `reconciler-dlq` sin mensajes nuevos.
+
+Lo demás sigue vigente: vigilancia por serie, métricas, ventanas de 6 h, el resto de criterios de éxito y el tratamiento de las DLQ.
+
+**T−15, solo lectura:**
+- La fotografía de la tercera revisión.
+- **Filas `RECONCILE#`:** modo, shard, `window`, versión, lease y cursor. Comprobar la predicción de §5: el `dueShard` de las claves vencidas debe coincidir con los shards de las filas.
+- **Las cinco intenciones INVOICE:**
+  - su `dueAt` de las 06:22 ya venció con la regla apagada, así que en T0 se republicarán otra vez (`missedDeliveries` 2 y plazo de unos 24 minutos);
+  - la cola masiva pasará de 12 a unos 17 mensajes visibles. Es lo esperado.
+- **b786876aa838:** su documento ya está AUTHORIZED. Al consumirse debe quedar DONE sin llamada SOAP.
+
+**T0:**
+1. Habilitar `ReconcileDue`.
+2. Exigir dos minutos completos consecutivos, después del primer tick, con:
+   - 33 invocaciones (o 33 REPORT);
+   - `AsyncEventAge` máximo ≤ 60.000 ms;
+   - `AsyncEventsDropped` = 0, Errors = 0 y `ReconcileRecordFailure` = 0;
+   - `reconciler-dlq` sin cambios (30).
+3. Throttles: registrar el número por minuto. Con la reserva actual son esperables, unos 28–40 por minuto.
+4. Habilitar `issue-bulk` con concurrencia 2.
+
+**Detención del reconciliador** (pausar `issue-bulk` y `ReconcileDue`) si durante 2 minutos consecutivos ocurre cualquiera de estas condiciones:
+- `AsyncEventAge` máximo > 60 s;
+- menos de 33 invocaciones en un minuto completo;
+- más de 96 throttles por minuto, el triple del fan-out: indica pasadas que se alargan.
+
+Detención inmediata ante cualquier `AsyncEventsDropped`, mensaje nuevo en `reconciler-dlq`, Error o `ReconcileRecordFailure`.
+
+**Muestreo de 5 minutos:** añadir Invocations, Throttles, `AsyncEventAge` máximo y duración máxima del reconciliador.
+
+**Al cerrar el lote:** se acreditan las 32 posiciones según §5 antes de la autorización de `reconciler-dlq` (segunda revisión, §7).
+
+## 8. #193 · Evidencia de la ventana del 16/12
+
+**Aprobado.** Lo comprobado:
+- Aplicó el procedimiento vigente al pie de la letra: habilitó primero ReconcileDue, nunca habilitó `issue-bulk` y se detuvo ante throttles en el primer control.
+- **Afirmaciones verificadas contra el código:**
+  - el fan-out de 2 × 16 ([reconcile.py](../../src/invoicing/composition/reconcile.py));
+  - la reserva de 4;
+  - el retorno sin persistir de las posiciones vacías.
+- **Coherencia de las cifras:**
+  - `dueAt` 06:22:43,7 = 06:10:43,7 + 360 s × 2¹, con `missedDeliveries` 1;
+  - la cola pasa de 7 a 12 con 5 republicaciones;
+  - las dos DELIVERY_AUTHORIZED terminan en DONE con su consumidor activo.
+- **Prudencia de las conclusiones:**
+  - no da por pasadas completas las 12 filas;
+  - no confunde throttles con pérdida;
+  - declara indeterminadas la tasa A4 y el tiempo por serie;
+  - no acredita ningún criterio de cierre.
+- **Datos sensibles:** solo huellas truncadas.
+- El enlace a §4 de la tercera revisión resuelve.
+
+## 9. Estado de H-R7
+
+**H-R7 se cierra sin corrección de producto:**
+- #192 clasificó el final de ambas cadenas como (d), con `dueAt` presente. Según §3 de la tercera revisión, eso no bloquea.
+- La ventana del 16/12 demostró la recuperación prevista: el reconciliador republicó las cuatro cabezas en su primer tick.
+- No revisé #192 línea a línea. Tomo su clasificación tal como está registrada.
+
+## Hallazgos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| H-R8 | Mayor (propio de la revisión) | Segunda revisión §6, §11 (condición 8 y criterio de éxito); tercera revisión §4 T0.2 | Exigía cero throttles a un reconciliador cuyo diseño los asume (fan-out 32, reserva 4, exclusión en [stage2_alarms.py:110-113](../../infra/stage2_alarms.py)), sin medir pérdida ni cobertura. | §7 de esta revisión. | Siguiente ventana: dos minutos con 33 invocaciones, `AsyncEventAge` ≤ 60 s y DLQ sin cambios. |
+| H-R9 | Mayor | [reconcile.py:69 y 86-96](../../src/invoicing/composition/reconcile.py); [stage2_functions.py:45](../../infra/stage2_functions.py); [stage2_alarms.py:110-125](../../infra/stage2_alarms.py) | Fan-out 32 > reserva 4: la cola asíncrona actúa como cola implícita. Latencia no determinista, ticks a la DLQ con carga, alarma de edad en el mismo punto del descarte y cobertura no observable. | §6. Bloquea la validación del segundo despliegue y la escalera, no la ventana. | Las ocho pruebas de §6, las mutaciones M1–M9 detectadas y los criterios de aceptación en dev. |
+| H-R10 | Seguimiento | `due_index.py`, `due_reconciler.py` | Sin reparto por cliente en el índice de vencimientos: un emisor con un gran volumen vencido retrasa a los demás. | Issue propio vinculado a #174. Requisito antes de un segundo emisor con lotes ≥ 100.000 en prod. | Escenario de escalera con dos emisores y uno con 10.000 vencidos: el otro conserva un atraso < 2 min. |
+| O-R2 | Observación | Evidencia de #193 | Las cinco intenciones volvieron a vencer a las 06:22 con la regla apagada. | Esperado; ver §7 T−15. | `missedDeliveries` 2 tras T0. |
+
+## Autorización que necesita Francisco
+
+Para la siguiente ventana: «Autorizo la ventana de recuperación de dev con el procedimiento de la cuarta revisión de stage-4-dev-recovery.md», con la sesión SSO renovada.
+
+El PR de H-R9 no necesita autorización para implementarse ni para fusionarse a dev. Su despliegue va en el segundo despliegue, después del cierre de la recuperación y del dictamen de Claude. Las autorizaciones de `reconciler-dlq` y de IAM siguen como en la segunda revisión, §12.
