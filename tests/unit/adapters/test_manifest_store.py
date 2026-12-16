@@ -109,13 +109,13 @@ def test_extend_retention_guards_version_without_governance_bypass_or_shortening
     client.get_object_retention.return_value = {
         "Retention": {"Mode": "GOVERNANCE", "RetainUntilDate": UNTIL}
     }
-    store.extend_retention(TARGET, UNTIL)
+    assert store.extend_retention(TARGET, UNTIL) is False
     client.get_object_retention.assert_called_once_with(
         Bucket="journal", Key=TARGET.key, VersionId=TARGET.version_id
     )
     client.put_object_retention.assert_not_called()
     later = UNTIL.replace(month=3)
-    store.extend_retention(TARGET, later)
+    assert store.extend_retention(TARGET, later) is True
     client.put_object_retention.assert_called_once_with(
         Bucket="journal",
         Key=TARGET.key,
