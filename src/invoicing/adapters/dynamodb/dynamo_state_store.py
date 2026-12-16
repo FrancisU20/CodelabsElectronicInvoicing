@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 
 DUE_INDEX = "GSI_DUE"
 DUE_PAGE_SIZE = 25
+FEED_PREFIX = "FEED#"
 
 
 class DynamoStateStore:
@@ -87,13 +88,20 @@ class DynamoStateStore:
         return DuePage(tuple(map(read_key, response.get("Items", ()))), next_cursor)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
+        self._commit(operations)
+        if self._metric is not None and any(
+            operation.key.partition_key.startswith(FEED_PREFIX) for operation in operations
+        ):
+            self._metric("FeedWrite")
+
+    def _commit(self, operations: tuple[StateOperation, ...]) -> None:
         try:
             self._client.transact_write_items(
                 TransactItems=[transaction_item(self._table, operation) for operation in operations]
             )
         except self._client.exceptions.TransactionCanceledException as error:
             if self._metric is not None and any(
-                operation.key.partition_key.startswith("FEED#")
+                operation.key.partition_key.startswith(FEED_PREFIX)
                 and reason.get("Code") in {"ConditionalCheckFailed", "TransactionConflict"}
                 for operation, reason in zip(
                     operations, error.response.get("CancellationReasons", ()), strict=False

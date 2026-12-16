@@ -283,3 +283,24 @@ def test_restore_listing_skips_head_and_matches_the_cursor_etag() -> None:
     objects.put_if_match("restores/run/cursor.json", b"2", "old-tag")
     assert client.put_object.call_args.kwargs["IfMatch"] == "old-tag"
     assert "IfNoneMatch" not in client.put_object.call_args.kwargs
+
+
+@pytest.mark.arch("§6.1")
+def test_feed_writes_are_counted_only_after_commit() -> None:
+    client = Mock()
+    client.exceptions.TransactionCanceledException = ClientError
+    client.transact_write_items.side_effect = ClientError(
+        {"CancellationReasons": [{"Code": "ConditionalCheckFailed"}]}, "TransactWriteItems"
+    )
+    metrics: list[str] = []
+    store = DynamoStateStore(client, "fixture", metric=metrics.append)
+    changes = StateChanges(increment={"version": 1})
+    head = StatePatch(StateKey("FEED#fixture", "HEAD"), changes)
+    with pytest.raises(PreconditionFailed):
+        store.transact((head,))
+    assert metrics == ["FeedWriteConflict"]
+    client.transact_write_items.side_effect = None
+    store.transact((StatePatch(StateKey("DOC#fixture", "HEADER"), changes),))
+    assert metrics == ["FeedWriteConflict"]
+    store.transact((head, StatePatch(StateKey("FEED#fixture", "SEQ#fixture"), changes)))
+    assert metrics == ["FeedWriteConflict", "FeedWrite"]
