@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
 | §2.2 | `access_key.AccessKey.encode` | `tests/unit/test_access_key.py` | T0.2 |
 | §2.2 | `civil_date.civil_date` | `tests/unit/test_civil_date.py` | T0.2 |
 | §6.1 | `feed_sequence.encode_feed_sequence` | `tests/unit/test_feed_sequence.py` | T0.2 |

@@ -10,6 +10,7 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.stage2_functions import BATCH_IMPORTER, BATCH_WINDOW_SECONDS, WORKERS
+from infra.stage2_target import Stage2Target
 from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.composition.outbox import PUBLICATION_SECONDS
@@ -27,21 +28,22 @@ MAX_RECEIVES = 5
 
 def wire_queues(
     scope: Construct,
-    deployment: str,
+    target: Stage2Target,
     functions: Mapping[str, lambda_.Function],
     *,
     alarm_topic: sns.ITopic,
-    enabled: bool,
 ) -> dict[str, sqs.Queue]:
     return {
         spec.component: _queue(
             scope,
-            deployment,
+            target.name,
             functions[spec.component],
             label=spec.component,
             timeout=spec.timeout,
             concurrency=spec.reserved,
-            enabled=enabled,
+            enabled=target.interactive
+            if spec.component in {"issue-interactive", "authorization-poller", "delivery-worker"}
+            else target.active,
             alarm_topic=alarm_topic,
         )
         for spec in WORKERS
