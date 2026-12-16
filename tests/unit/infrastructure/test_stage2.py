@@ -338,7 +338,6 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
         "UNCERTAIN",
         "DEFERRED_QUOTA",
         "EmailControlClosed",
-        "FeedWriteConflict",
         "Reputation.BounceRate",
         "Reputation.ComplaintRate",
         "ApproximateNumberOfMessagesVisible",
@@ -1038,9 +1037,9 @@ def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template)
             "ApproximateAgeOfOldestMessage",
             "ApproximateNumberOfMessagesVisible",
             "FILL(progress, 0)",
-            "depth > 20000",
+            "(depth > 20000) AND (FILL(deleted, 0) < 2 * FILL(sent, 0))",
             "age >= 360",
-            "(sent > 3 * deleted) AND (depth > 1000)",
+            "(FILL(sent, 0) > 3 * FILL(deleted, 0)) AND (depth > 1000)",
         )
     )
     sources = {
@@ -1109,3 +1108,38 @@ def test_admission_sweep_alarms_notify_operations(stage2: Template) -> None:
             "Dimensions": [{"Name": "FunctionName", "Value": {"Ref": worker}}],
         },
     )
+
+
+@pytest.mark.arch("§8")
+def test_bulk_backlog_alarm_tracks_depth_level(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("BulkBacklog")
+    )
+    assert alarm["MetricName"] == "ApproximateNumberOfMessagesVisible"
+    assert "issuebulk" in dumps(alarm["Dimensions"]).lower()
+    assert alarm["Threshold"] == 20000 and alarm["ComparisonOperator"] == "GreaterThanThreshold"
+    assert alarm["Period"] == 300 and alarm["Statistic"] == "Maximum"
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"]
+
+
+@pytest.mark.arch("§6.1 §11")
+def test_feed_conflict_alarm_uses_conflicts_per_write(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("FeedWriteConflict")
+    )
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"] and alarm["Threshold"] == 1
+    metrics = alarm["Metrics"]
+    assert [entry["Expression"] for entry in metrics if "Expression" in entry] == [
+        "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
+    ]
+    assert {
+        entry["Id"]: (source["Metric"]["MetricName"], source["Period"], source["Stat"])
+        for entry in metrics
+        if (source := entry.get("MetricStat"))
+    } == {"conflicts": ("FeedWriteConflict", 300, "Sum"), "writes": ("FeedWrite", 300, "Sum")}

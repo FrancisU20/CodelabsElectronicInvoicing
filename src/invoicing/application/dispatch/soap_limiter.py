@@ -33,6 +33,8 @@ LEASE = "leaseUntil"
 CALLS = "calls"
 BULK_CALLS = "bulkCalls"
 OPEN_UNTIL = "openUntil"
+INTERACTIVE_SATURATION = "SoapLimiterSaturated"
+BULK_SATURATION = "BulkSoapLimiterSaturated"
 
 
 class SoapLimiter:
@@ -58,7 +60,11 @@ class SoapLimiter:
         lease = self._select_slots(permit, now)
         rate = self._rate(permit, now // MILLIS_PER_SECOND)
         if lease is None or rate is None:
-            self._observer.increment("SoapLimiterSaturated")
+            self._observer.increment(
+                INTERACTIVE_SATURATION
+                if permit.lane == DispatchLane.INTERACTIVE
+                else BULK_SATURATION
+            )
             return None
         operations = (
             _take_slot(
