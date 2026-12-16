@@ -115,3 +115,87 @@ Ninguna.
 
 - **No fusionar #204 todavía.** Al recibir la corrección reviso solo los hallazgos 1 y 2 y sus efectos.
 - El segundo despliegue sigue bloqueado hasta ese dictamen y tu frase de la quinta revisión.
+
+# Segunda revisión · Hallazgos 1 y 2
+
+**Dictamen:** Aprobado
+**Commit revisado:** `bce0469` (PR #204), sobre dev `82c4a06`
+
+**El PR #204 se puede fusionar a dev.** Con esto se cumple el requisito técnico del segundo despliegue. Desplegar sigue necesitando la autorización explícita de Francisco.
+
+## Verificación ejecutada
+
+| Control | Resultado |
+|---|---|
+| `ruff check` y `ruff format --check` | Sin hallazgos. 859 archivos conformes |
+| `mypy --strict src infra simulators tests` | Sin errores en 687 archivos |
+| `pytest -m "not integration"` | 1.309 aprobadas, 37 excluidas. Coincide con el reporte |
+| Síntesis frente a `82c4a06` | Siete plantillas idénticas. En cada Stage 2, código en 17 funciones y `RecursiveLoop` en los tres consumidores. Sin altas, bajas ni IAM |
+| Historial | `ceef1b4` es ancestro: sin reescritura |
+
+Sin acceso a AWS. Ninguna prueba local demuestra capacidad en AWS.
+
+## Hallazgo 1 · Cerrado
+
+**Límites de visibilidad sin acuse:**
+
+| Resultado | Recepción 1 | Recepción 2 | Recepción 3 o más |
+|---|---|---|---|
+| RETRY | 1–2 s | 1–2 s | Visibilidad de la cola |
+| PUBLICATION_PENDING | 1–2 s | Visibilidad de la cola | Visibilidad de la cola |
+| Excepción o sin contador | Visibilidad de la cola | Visibilidad de la cola | Visibilidad de la cola |
+
+**Turno 96.** `test_feed_conflict_after_pending_publication_resumes_without_resending` recorre las tres entregas: publicación pendiente sin SOAP, conflicto con el resultado archivado y ambos espacios retenidos, y finalización con una sola llamada SOAP, intención DONE y ambos espacios libres. Es la misma secuencia que reproduje en la primera revisión.
+
+**Pruebas existentes.** Solo se adaptaron las dos que indiqué. `test_consume_shortens_visibility_of_a_first_pending_delivery` no cambió.
+
+**Mutaciones**, sobre copias limpias, con origen verificado y 42 de 42 casos en el control:
+
+| Mutación | Fallos |
+|---|---:|
+| Solo PUBLICATION_PENDING en la primera recepción | 4 |
+| Sin límite de recepción | 3 |
+| Posponer también con acuse | 1 |
+| `SHORT_RETRY_RECEIVES = 1` | 2 |
+| `SHORT_RETRY_RECEIVES = 3` | 2 |
+| Límite de dos también para PUBLICATION_PENDING | 1 |
+
+Los fallos coinciden con los del reporte.
+
+## Hallazgo 2 · Cerrado
+
+El ADR y `TRACEABILITY.md` describen los límites por resultado, el motivo del segundo y los casos que conservan la visibilidad de la cola. La frase anterior sobre PUBLICATION_PENDING se retiró. Las pruebas citadas existen con esos nombres.
+
+## Efectos del cambio
+
+- **Correo, importación y autorización:** sin cambios respecto a la primera revisión. Los plazos de reenvío son absolutos y las escrituras, condicionales.
+- **Copias duplicadas de una intención:** ahora gastan antes sus dos primeras recepciones. No llegan a la DLQ por esperar, porque las esperas fijas del despacho duran como mucho 90 s y a la copia le quedan tres recepciones separadas 360 s.
+- **Fallo permanente:** llega a la DLQ tras cinco recepciones, en unos 18 minutos en vez de unos 24.
+
+## Observación, no bloquea
+
+Ninguna prueba de la suite cubre la recepción sin contador: hacer que acorte la espera en ese caso no rompe nada. SQS siempre envía ese atributo, así que no hay riesgo real. Se puede añadir un caso cuando se vuelva a tocar el archivo, sin abrir otro PR para ello.
+
+## Condiciones del segundo despliegue
+
+1. Este dictamen registrado en dev antes de fusionar #204.
+2. #204 fusionado con Quality en verde. El SHA a desplegar solo puede diferir de `bce0469` en documentación.
+3. Frase de Francisco: «Autorizo el segundo despliegue de dev, solo Stage 2, antes del cierre del lote, según la quinta revisión de stage-4-dev-recovery.md».
+4. `issue-bulk` y `ReconcileDue` deshabilitados antes, durante y después.
+
+**Diff esperado desde `4f88466`, comprobado en la síntesis de dev:**
+
+| Recursos | Cambio |
+|---|---|
+| AdmissionSweepErrors, AdmissionSweepFailure, BulkBacklog, ReconcilePositionDeferred y `reconcilerThrottled` | Nuevos |
+| BulkPressure, FeedWriteConflict y ReconcilerAsyncEventAge | Modificados |
+| `reconciler` | Código, reserva de 4 a 6 y `RECONCILE_FANOUT` |
+| `issue-interactive`, `issue-bulk` y `authorization-poller` | Código y `RecursiveLoop` |
+| Otras 13 funciones | Código |
+| Foundation, OIDC y simuladores | Sin cambios |
+
+Cualquier otra diferencia detiene el despliegue.
+
+H-R11 y H-R12 se cierran con evidencia de dev: una ventana sin muestras de `RecursiveInvocationsDropped` y el turno 96 en AUTHORIZED con una sola recepción fiscal.
+
+El cierre de la recuperación, la política IAM, la escalera y P-15 siguen pendientes y sin autorizar.
