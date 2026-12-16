@@ -32,6 +32,12 @@ def test_certification_pilot_isolates_interactive_issuance(monkeypatch: pytest.M
     _template(baseline, "ProdStage", "certification").resource_count_is(
         "AWS::ApiGatewayV2::Route", 0
     )
+    disabled = _template(baseline, "ProdStage", "certification")
+    disabled.resource_count_is("AWS::ApiGatewayV2::Api", 1)
+    assert not any(
+        disabled.find_resources(f"AWS::ApiGatewayV2::{resource}")
+        for resource in ("Authorizer", "Integration", "Stage")
+    )
     other_stages = (("DevStage", "dev"), ("ProdStage", "production"))
     assert all(
         _template(pilot, stage, name).to_json() == _template(baseline, stage, name).to_json()

@@ -72,6 +72,10 @@ def create_pilot_api(
 ) -> str | None:
     pool, audiences, managed_client = _identity(scope, target, alarm_topic)
     api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{target.name}")
+    CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
+    CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
+    if target.name == "certification" and audiences == DISABLED_CERTIFICATION:
+        return None
     authorizer = gateway.CfnAuthorizer(
         scope,
         "M2mJwt",
@@ -85,10 +89,6 @@ def create_pilot_api(
         ),
     )
     _default_stage(scope, api)
-    CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
-    CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
-    if target.name == "certification" and audiences == DISABLED_CERTIFICATION:
-        return None
     _routes(api, authorizer, function, target)
     if not target.pilot:
         _webhook(scope, api, mail_events)
