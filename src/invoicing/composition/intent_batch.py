@@ -15,6 +15,7 @@ from invoicing.ports.messaging.message_visibility import MessageVisibility
 from invoicing.ports.state.state_key import StateKey
 
 LOGGER = Logger(service="invoicing")
+SHORT_RETRY_RECEIVES = 2
 
 
 def consume(
@@ -54,7 +55,7 @@ def _record(
             }
             try:
                 outcome, acknowledged = _apply(runtime, loads(body), route, fields)
-                if not acknowledged and receive_count == 1:
+                if not acknowledged and _may_shorten(outcome, receive_count):
                     fields["visibilityDelayS"] = _postpone(record, visibility)
             except Exception as error:
                 fields.update(
@@ -68,6 +69,11 @@ def _record(
             return None if acknowledged else identifier
         case _:
             raise ValueError("Expected an SQS record")
+
+
+def _may_shorten(outcome: OutboxEffectOutcome, receive_count: int | None) -> bool:
+    limit = SHORT_RETRY_RECEIVES if outcome == OutboxEffectOutcome.RETRY else 1
+    return receive_count is not None and receive_count <= limit
 
 
 def _postpone(record: JsonValue, visibility: MessageVisibility) -> int:

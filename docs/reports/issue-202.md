@@ -1,73 +1,78 @@
-# #202 · Autopublicación y visibilidad de la primera recepción
+# #202 · Autopublicación y reintentos tempranos del despacho
 
 ## Resumen
 
-Sobre dev `81a51e0`, el cambio `87b5dbe` aplica H-R11 y H-R12 de la [quinta revisión](../reviews/stage-4-dev-recovery.md#6-correcciones-antes-de-otra-ventana).
-Solo seis funciones permiten el ciclo. Un mensaje sin acuse recibe visibilidad de 1–2 s únicamente en su primera recepción.
-La regla compartida también alcanza importación y correo. Las excepciones conservan su manejo anterior.
+Sobre dev `82c4a06`, el PR #204 corrige los hallazgos 1 y 2 del [dictamen sobre ceef1b4](../reviews/issue-202.md). Se conserva la lista de seis funciones de H-R11. El [turno 96 de L3](../reviews/stage-4-dev-recovery.md#l3--turno-96) motivó ampliar la visibilidad breve de H-R12 al RETRY sin acuse de la segunda recepción.
 
 ## Archivos
 
 | Archivo | Cambio |
 |---|---|
-| infra/stage2_functions.py | SELF_REDRIVING y selección de RecursiveLoop |
-| src/invoicing/composition/intent_batch.py | Decisión por acuse y número de recepción |
-| test_stage2.py, test_intent_batch.py, test_soap_dispatch.py | Siete casos en tres pruebas |
-| [ADR](../architecture/decisions/consumer_self_publication.md) y [trazabilidad](../architecture/TRACEABILITY.md) | Límites y garantías |
+| src/invoicing/composition/intent_batch.py | SHORT_RETRY_RECEIVES y _may_shorten según el resultado y la recepción |
+| tests/unit/composition/test_intent_batch.py | Límite de RETRY en 2 y control de visibilidad normal en 3 |
+| tests/acceptance/test_soap_dispatch.py | Observador de la serie y secuencia de tres entregas |
+| [ADR](../architecture/decisions/consumer_self_publication.md) y [trazabilidad](../architecture/TRACEABILITY.md) | Límites por resultado y recuperación del intento archivado |
 
 ## Invariantes de AGENTS.md tocados
 
 | Regla | Garantía | Prueba |
 |---|---|---|
-| §8 | Lista exacta en dev, certificación y producción | test_only_self_redriving_functions_allow_recursive_loops |
-| 13 y §8 | RETRY con versión modificada se confirma. Sin cambio solo se acorta la primera recepción | test_consume_shortens_visibility_of_a_first_unpersisted_retry |
-| 4, 5 y §8 | Conflicto inyectado dentro de receive. SUBMITTING y SENDING con resultado, espacios retenidos y visibilidad breve. Dos segundos después SRI_RECEIVED, DONE, una llamada y ambos espacios libres | test_feed_conflict_after_reception_resumes_without_resending |
+| 13, §8 | RETRY sin persistencia acorta la visibilidad en 1 y 2. En 3 se mantiene la espera normal. Un cambio de versión permite confirmar | test_consume_shortens_visibility_of_early_unpersisted_retries, test_consume_retries_if_progress_was_not_persisted |
+| 13, §8 | PUBLICATION_PENDING solo acorta en 1 | test_consume_shortens_visibility_of_a_first_pending_delivery, sin cambios |
+| 4, 5, §7.3 y §8 | Resultado archivado aplicado una vez y espacios liberados por propietario | test_feed_conflict_after_pending_publication_resumes_without_resending, test_feed_conflict_after_reception_resumes_without_resending |
 
 ## Pruebas
 
-Sin nueva acreditación P-xx. Datos sintéticos. Ninguna prueba local demuestra capacidad en AWS.
+La nueva prueba falló sobre `ceef1b4` al registrar un solo postpone. Con la corrección verifica la secuencia siguiente con reloj sintético.
+
+| Recepción | Hecho comprobado |
+|---|---|
+| 1 | CLAIMED, publicación pendiente, visibilidad de 1–2 s y cero llamadas SOAP |
+| 2, +2 s | PUBLISHED, conflicto armado dentro de receive, resultado archivado, SUBMITTING y SENDING, ambos espacios retenidos y segundo postpone de 1–2 s |
+| 3, +2 s | SRI_RECEIVED y DONE, una sola llamada SOAP en total y ambos espacios libres |
+
+El consumidor compartido aplica los mismos límites a despacho, autorización, importación y correo. Se conservan las condiciones de versión, los plazos de envío y la gestión de excepciones. Sin contador se conserva la visibilidad original, comprobado directamente para todos los resultados. La entrega posterior a una espera breve puede demorarse. Sin nueva acreditación P-xx. Ninguna prueba local demuestra capacidad en AWS.
 
 ```text
 uv run ruff check .
 All checks passed!
 uv run ruff format --check .
-856 files already formatted
+859 files already formatted
 uv run mypy src
 Success: no issues found in 456 source files
 uv run mypy --strict src infra simulators tests
 Success: no issues found in 687 source files
 uv run pytest -m "not integration"
-1307 passed, 37 deselected in 37.10s
+1309 passed, 37 deselected in 39.76s
 ```
 
-Guard sin hallazgos. El perfil detectado de fab qa --unit-only seleccionó también integración. Sin configuración de aceptación, 27 casos fallaron en la precondición y 10 se omitieron. Al fijar PYTEST_ADDOPTS con el mismo filtro de pytest, fab confirmó 1.307 pruebas. No se habilitó integración en AWS.
+### Mutaciones de H-R12
 
-### Mutaciones
+Cada fila usó una extracción limpia de git archive del árbol preparado, PYTHONPATH de la copia, bytecode deshabilitado y origen del módulo verificado. Los diez casos pasaron antes de cada mutación. Una excepción deliberada hizo fallar los diez en cada copia. Cada mutante partió del contenido original sin la excepción.
 
-Cada fila usó una extracción limpia de git archive del árbol preparado, PYTHONPATH de la copia, bytecode deshabilitado y rutas de importación verificadas. Antes de cada mutación pasó la base y una excepción deliberada interrumpió todos los casos correspondientes. Se restauró el contenido original para aplicar únicamente el cambio indicado.
+| Mutación | Casos que fallaron de 10 |
+|---|---:|
+| Exigir solo PUBLICATION_PENDING en la primera recepción | 4 |
+| Eliminar el límite de recepción | 3 |
+| Posponer también con acuse | 1 |
+| SHORT_RETRY_RECEIVES = 1 | 2 |
+| SHORT_RETRY_RECEIVES = 3 | 2 |
+| Aplicar el límite de dos también a PUBLICATION_PENDING | 1 |
 
-| Mutación | Base verde | Control forzado | Fallos del mutante |
-|---|---:|---:|---:|
-| Retirar issue-interactive | 3 | 3 | 3 |
-| Retirar issue-bulk | 3 | 3 | 3 |
-| Retirar authorization-poller | 3 | 3 | 3 |
-| Añadir delivery-worker | 3 | 3 | 3 |
-| Exigir PUBLICATION_PENDING | 4 | 4 | 2 |
-| Quitar el límite de primera recepción | 4 | 4 | 1 |
-| Posponer también con acuse | 4 | 4 | 1 |
+Las cuatro mutaciones de infraestructura de H-R11 constan en el [primer dictamen](../reviews/issue-202.md#verificación-ejecutada). La corrección actual no modifica infraestructura.
 
 ### Síntesis
 
-CDK 2.1149.0 con targets de ejemplo y sin consultas externas. La base sintetizada tiene el mismo árbol Git que dev `81a51e0`. De diez plantillas, siete idénticas. En cada Stage 2 cambian Code y su ruta de activo en 17 funciones. Solo issue-interactive, issue-bulk y authorization-poller agregan RecursiveLoop Allow. Tras excluir esas diferencias, igualdad completa de las plantillas. Sin cambios de IAM, altas ni bajas.
+CDK 2.1149.0 con destinos sintéticos y sin consultas de contexto. La base sintetizada tiene el mismo árbol Git que dev `82c4a06`. Siete plantillas idénticas de diez. En cada Stage 2 cambian Code y su ruta de activo en 17 funciones. Solo issue-interactive, issue-bulk y authorization-poller agregan RecursiveLoop Allow. Al normalizar esas diferencias las plantillas coinciden íntegramente. Sin altas, bajas ni IAM.
 
 ## Desviaciones de la arquitectura
 
-Ninguna. El control de concurrencia limita el ritmo. No garantiza que una cadena termine.
+Ninguna. Se conservan las reservas, la política de DLQ y el resultado inmutable previo a la finalización.
 
 ## Preguntas para el arquitecto
 
-Las [lecturas L1–L6 del PR #203](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/203) sitúan el conflicto del turno 96 en la misma invocación que el RETRY de recepción 2. La primera ya tuvo PUBLICATION_PENDING. H-R12 deja intacta la espera de la segunda. ¿Es aceptable este límite para el segundo despliegue o se requiere ajustar el criterio? Se solicita dictamen sobre el PR y validación de las lecturas por separado.
+¿Quedan resueltos los hallazgos 1 y 2 y sus efectos en los consumidores compartidos?
 
 ## Pendiente para Francisco
 
-Mantener el bloqueo del segundo despliegue hasta contar con ambos dictámenes y autorización explícita. Sin ventana, cambios de IAM ni intervención sobre los mensajes. El lote sigue abierto.
+El PR permanece abierto para segunda revisión. El segundo despliegue requiere dictamen favorable y autorización explícita. La recuperación del lote sigue abierta.

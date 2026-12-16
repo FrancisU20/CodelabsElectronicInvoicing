@@ -14,7 +14,9 @@ El intento sin cupo espera 1–2 s con variación aleatoria. Las reservas de con
 
 ## Reentrega del mismo mensaje
 
-Ante falta de acuse en la primera recepción, se reduce la visibilidad a 1–2 s. Si ya existe resultado, la finalización lo aplica sin repetir SOAP y libera los espacios por propietario. Desde la segunda recepción se mantiene la visibilidad de la cola y su política de DLQ. Un PUBLICATION_PENDING inicial consume esa oportunidad, incluso si la siguiente recepción choca al persistir.
+Cuando falta el acuse, el consumidor reduce la visibilidad a 1–2 s para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1. El límite de dos permite recuperar un conflicto tras SOAP aunque la publicación estuviera pendiente en la primera entrega. Si ya existe resultado, la finalización lo aplica sin repetir SOAP y libera ambos espacios por propietario.
+
+Sin contador de recepción, ante una excepción o al superar el límite aplicable, se conserva la visibilidad de la cola. Una actualización de versión que permite confirmar el mensaje tampoco requiere ajustar su visibilidad. La política de DLQ se mantiene.
 
 ## Alternativas y reversión
 

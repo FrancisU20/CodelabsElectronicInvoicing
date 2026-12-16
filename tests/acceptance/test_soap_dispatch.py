@@ -642,7 +642,9 @@ def _deliver_bulk(
 ) -> dict[str, JsonValue]:
     series = rig.series
     message = series.queue.messages()[-1]
-    runtime = Mock(spec=Runtime, store=series.state, environment=SCOPE.environment)
+    runtime = Mock(
+        spec=Runtime, store=series.state, environment=SCOPE.environment, observer=series.observer
+    )
     return consume(
         runtime,
         _dispatch_event(message, count),
@@ -695,6 +697,64 @@ def test_feed_conflict_after_reception_resumes_without_resending(rig: SigningTes
 
     series.clock.advance(timedelta(seconds=2))
     assert _deliver_bulk(rig, visibility, 2) == {"batchItemFailures": []}
+    assert (
+        series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SRI_RECEIVED
+    )
+    assert series.attributes(dispatch)["state"] == IntentStatus.DONE
+    receiver.receive.assert_called_once()
+    assert all("holder" not in series.attributes(slot) for slot in slots)
+
+
+def _deliver_before_publication(
+    rig: SigningTestRig, dispatch: StateKey, visibility: Mock, receiver: Mock
+) -> None:
+    series = rig.series
+    series.state.transact(
+        (StatePatch(dispatch, StateChanges(assign={"state": IntentStatus.CLAIMED})),)
+    )
+    assert _deliver_bulk(rig, visibility, 1) == {
+        "batchItemFailures": [{"itemIdentifier": "dispatch"}]
+    }
+    visibility.postpone.assert_called_once()
+    assert visibility.postpone.call_args.args[-1] in (1, 2)
+    receiver.receive.assert_not_called()
+    assert "IntentPublicationPending" in series.observer.metrics
+
+    series.state.transact(
+        (StatePatch(dispatch, StateChanges(assign={"state": IntentStatus.PUBLISHED})),)
+    )
+    series.clock.advance(timedelta(seconds=2))
+
+
+@pytest.mark.arch("§7.3 §8")
+def test_feed_conflict_after_pending_publication_resumes_without_resending(
+    rig: SigningTestRig,
+) -> None:
+    receiver = reception_sequence(rig)
+    document, dispatch = _signed(rig)
+    series = rig.series
+    visibility = Mock(spec=MessageVisibility)
+    slots = (
+        StateKey(LIMIT_PARTITION, "SLOT#0"),
+        StateKey(f"{LIMIT_PARTITION}#ISSUER#{SCOPE.issuer_id}", "SLOT#0"),
+    )
+    unacknowledged = {"batchItemFailures": [{"itemIdentifier": "dispatch"}]}
+
+    def receive(environment: FiscalEnvironment, content: bytes) -> SriReception:
+        assert environment == SCOPE.environment and content
+        series.arm_write_conflicts(1)
+        return SriReception(ReceptionStatus.RECEIVED, response=b"fixture-ack")
+
+    _deliver_before_publication(rig, dispatch, visibility, receiver)
+    receiver.receive.side_effect = receive
+    assert _deliver_bulk(rig, visibility, 2) == unacknowledged
+    _assert_archived_conflict(rig, document, dispatch, slots)
+    assert visibility.postpone.call_count == 2
+    assert visibility.postpone.call_args.args[-1] in (1, 2)
+
+    series.clock.advance(timedelta(seconds=2))
+    assert _deliver_bulk(rig, visibility, 3) == {"batchItemFailures": []}
     assert (
         series.attributes(document_header_key(document))["fiscalStatus"]
         == FiscalStatus.SRI_RECEIVED

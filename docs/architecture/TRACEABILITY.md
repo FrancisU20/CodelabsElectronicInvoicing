@@ -416,5 +416,6 @@
 | §8, §11 | Concurrencia y alarmas del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency`, `test_reconciler_throttles_and_event_age_are_alarmed` |
 | §7.1, §8, §10.4 | Reserva, rotación de WATCH y plazo por modo | `test_round_keeps_watch_progress_under_sustained_work`, `test_round_defers_positions_after_the_deadline` |
 | §8 | Autopublicación limitada a seis funciones por ambiente | `test_only_self_redriving_functions_allow_recursive_loops` |
-| §8 | Visibilidad breve solo en la primera recepción sin progreso persistido | `test_consume_shortens_visibility_of_a_first_unpersisted_retry` |
+| §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
 | §7.3, §8 | Reaplicar el resultado tras un conflicto y liberar ambos espacios sin repetir SOAP | `test_feed_conflict_after_reception_resumes_without_resending` |
+| §7.3, §8 | Publicación pendiente, conflicto en la segunda recepción y finalización en la tercera sin repetir SOAP | `test_feed_conflict_after_pending_publication_resumes_without_resending` |
