@@ -457,3 +457,225 @@ Bajo la autonomía vigente:
 - No hay segundo despliegue hasta mi dictamen de cierre de la recuperación y la revisión de PR A.
 - No hay escalera ni P-15 hasta el segundo despliegue validado con todas las alarmas en OK.
 - #115, #83, #148 y #124 siguen abiertos.
+
+---
+
+# Tercera revisión · Ventana excepcional, serie 2 inmóvil, #188 y #189
+
+**Evidencia revisada:** [stage-4-dev-evidence.md · Ventana excepcional de drenaje](../reports/stage-4-dev-evidence.md#ventana-excepcional-de-drenaje) (`ebc76b6`, #190)
+**SHA desplegado en dev:** `4f88466`, sin cambios
+
+| Objeto | Dictamen |
+|---|---|
+| Recuperación | **No aprobada, incompleta.** Avance válido. Una ventana más con el procedimiento corregido de esta revisión. |
+| #188 (`a8ca078`) | **Cambios menores** (F-A1) |
+| #189 (`02e0bb8`) | **Aprobado** |
+
+## Verificación
+
+**Recuperación, cuadres de la evidencia:**
+- **Cola masiva:** de 34.252 a 0 visibles en 20 minutos.
+- **Ritmo de vaciado:** eliminados frente a enviados de 7.406/76, 9.695/79, 8.362/120 y 9.089/65 por periodo de 5 minutos. No hay amplificación.
+- **Errores:** sin Errors y sin nuevos `IntentConsumerFailure`, `ReconcileRecordFailure`, `UNCERTAIN` ni `ReconcileOverdue`.
+- **Recepciones:** 471 recepciones únicas, que incluyen las 470 autorizaciones.
+- **Integridad:** posiciones y estados de las 10.000 filas iguales a sus documentos.
+- **Feed:** contiguo de 21.719 a 22.819 (1.101 eventos) y cuatro ORDER_HOLD distintos.
+- **SUBMITTING original:** se recuperó por la ruta prevista (resultado en el diario, una recepción, misma clave y mismo secuencial).
+- **Mensaje de `issue-bulk-dlq`:** pertenece a una intención DONE que no era cabeza; no movido, correctamente.
+- **FeedWriteConflict:** 10/378 y 12/478 en 15 minutos, unos 25 por mil.
+- **Throttles:** menos del 1 %.
+
+**#188, verificado en un worktree aislado:**
+- Ruff limpio, formato de 850 archivos y mypy estricto sin errores en 684 archivos.
+- 1.285 aprobadas y 37 excluidas.
+- **Síntesis frente a `851e8aa`**, solo en las tres Stage 2:
+  - `BulkBacklog` nueva;
+  - `BulkPressure` y `FeedWriteConflict` modificadas, con el mismo identificador lógico y actualización en sitio;
+  - `Code` de 17 funciones.
+- Sin IAM ni bajas.
+
+**#189, verificado en un worktree aislado:** ruff, formato y mypy iguales a #188. 1.283 aprobadas y 37 excluidas.
+
+**Mutaciones**, reproducidas por mí con copia limpia, `PYTHONPATH` a la copia, origen comprobado y controles de 1.285 y 1.283:
+
+| Caso | Mutación | Resultado |
+|---|---|---|
+| A1 | BulkPressure sin condición de vaciado | Detectada (`test_bulk_pressure_uses_fiscal_progress_and_queue_pressure`) |
+| A2 | Sin BulkBacklog | Detectada (`test_bulk_backlog_alarm_tracks_depth_level`) |
+| A3 | Saturación masiva contada como interactiva | Detectada (`…[issue-bulk-BulkSoapLimiterSaturated]`) |
+| A4 | `FeedWrite` antes de confirmar | Detectada (`test_feed_writes_are_counted_only_after_commit`) |
+| A5 | Umbral absoluto 1 | Detectada (`test_feed_conflict_alarm_uses_conflicts_per_write`) |
+| A6 | Vaciado `< 1 ×` en lugar de `< 2 ×` | Detectada |
+| **A7** | `FeedWrite` solo si **todas** las operaciones son de feed | **Sobrevive** (F-A1) |
+| A8 | BulkBacklog sin acción al tópico | Detectada (`test_every_alarm_notifies_the_operations_topic`) |
+| B1 | Sin el statement del inventario | Detectada (`…[dev]`) |
+| B2 | Añadir `iam:AttachRolePolicy` | Detectada |
+| B3 | Patrón ampliado a `<stack>-*` | Detectada (control `Other`) |
+| B4 | Prod con una sola Foundation | Detectada (`…[prod]`) |
+
+## 1. Causa de la inmovilidad del turno 94
+
+**Hechos de la evidencia.** La cabeza de la posición 374:
+- está en SUBMITTING, con el intento en WAITING_SLOT y sin lease de envío;
+- tiene solicitud, ningún resultado y cero recepciones;
+- su intención `ede7df5482cc` está en PUBLISHED, con `dueAt` 04:57:23.592.
+
+`publishCount` 17 es acumulado desde el incidente original y no mide la ventana.
+
+**Lo que dice el código:**
+
+1. **Aplazamiento por espacio ocupado.** Si no hay espacio SOAP, `DispatchInvoice._retry` pide reintentar en 1–2 s. Después, `OutboxPublisher._defer_effect` confirma `dueAt = retry_at` y republica con ese retraso (`_publish`). Al final, `_finalize_publication` fija `dueAt = publicación + retraso + 360 s × 2^missed`. El `dueAt` de 04:57:23 indica la última publicación terminada hacia las 04:51:2x. Si fallaba la confirmación final, sería un lease de publicación hacia las 04:56:5x. En ambos casos, a partir de las 04:57:23 ningún procesamiento volvió a actualizar la intención: la cadena de republicaciones se cortó.
+2. **Puntos de corte previstos.** El diseño admite que la cadena termine sin mensaje vivo. En todos estos casos la intención conserva un `dueAt`, y la republica el reconciliador (`ReconcileDue`, cada minuto, con `missedDeliveries` y retroceso):
+   - acuse de un RETRY cuando otro escritor cambió la versión (`intent_batch._apply`);
+   - fallo del lease de publicación después de confirmar el aplazamiento (`_publish` devuelve `False`);
+   - IGNORED por revisión o generación obsoleta.
+3. **ReconcileDue estaba deshabilitada.** Después de las 04:57:23 nada podía republicar esa intención. La serie quedó detenida hasta la parada.
+4. **La contención no explica la parada.** Con 7 recepciones por minuto como máximo, el espacio masivo estuvo libre la mayor parte del tiempo. Una cabeza que reintenta cada 1–2 s lo habría obtenido en segundos. Además, los enviados de los últimos periodos (65 y 29) descartan un bucle de reintentos, que daría unos 150 cada 5 minutos.
+
+**Conclusión:**
+- **Causa del bloqueo prolongado (confirmada):** el procedimiento apagó la red de seguridad de la que depende la liveness del despacho.
+- **Punto exacto donde se cortó la cadena (sin determinar):** requiere la traza de §3, que es solo de lectura. La serie 4 también quedó en WAITING_SLOT al final y se incluye en la traza.
+
+## 2. ¿Son incompatibles la parada a los 20 minutos y ReconcileDue a los 60?
+
+**Sí. Hallazgo propio, H-R6 (Mayor).**
+- Con el reconciliador apagado, cualquier pérdida de publicación es permanente, así que §11.5 se dispara siempre que ocurra una.
+- La premisa de §6 (aislar `issue-bulk` mientras hubiera rezago) ya no se sostenía: el rezago desapareció en 20 minutos.
+- Con `ReconcileDue` activa, la cabeza se habría republicado hacia las 04:58 y la serie habría seguido.
+
+## 3. ¿Corrección de producto o de procedimiento?
+
+**De procedimiento: obligatoria y suficiente para la integridad y la liveness.** La pérdida ocasional de la cadena es tolerable por diseño, siempre que deje `dueAt`.
+
+**De producto: condicional.** Depende de dos resultados.
+
+**Traza obligatoria antes de la ventana** (solo lectura, `issue-bulk` y `outbox-publisher`, de 04:45 a 05:15 UTC):
+1. Todos los `intent_processed` de `ede7df5482cc` y de las intenciones de la cabeza de la serie 4, con `result`, `ApproximateReceiveCount` y `visibilityDelayS`.
+2. Por `@requestId`, sus `dispatch_deferred` (motivo y `delayMs`) e `intent_consumer_failure`.
+3. La fila completa de cada intención de esas dos cabezas: estado, versión, `publishing`, `dueAt`, `resumeAt`, `missedDeliveries`, `publishCount` y revisión. También la revisión del documento.
+4. Clasificar el final de la cadena en una de estas categorías:
+   - (a) acuse tras cambio de versión;
+   - (b) lease de publicación fallido después de confirmar el aplazamiento;
+   - (c) IGNORED u obsoleta;
+   - (d) mensaje publicado y nunca recibido;
+   - (e) otra.
+
+**Decisión según el resultado:**
+- **Una cabeza sin ninguna intención con `dueAt`** (no recuperable por el reconciliador), o **categoría (e) no explicada:** **Bloqueante.** No hay ventana hasta una corrección de producto con su prueba de intercalación.
+- **Cadena recuperable (a–d):** se continúa con el procedimiento de §4.
+- **Durante la ventana:** se mide la tasa de republicaciones del reconciliador sobre intenciones INVOICE masivas, por recepción. Si supera el 5 % durante 60 minutos (disparador de A4, #174), se hace una pausa planificada al final de la ventana. Antes de la escalera se implementa A4 (token de publicación).
+
+## 4. Condiciones de la siguiente ventana
+
+Sustituyen a §6 y §11.5 de la segunda revisión. Lo demás de §11 sigue vigente, salvo las condiciones de profundidad 3 y 4, que ya no aplican porque no hay rezago.
+
+**T−15, solo lectura:**
+- fotografía de colas, mappings y regla;
+- cabezas de las cuatro series: estado, intento, todas sus intenciones y `dueAt`;
+- traza de §3 registrada y clasificada.
+
+**T0:**
+1. Habilitar primero `ReconcileDue`. La cola masiva está en 0 visibles, y las intenciones PUBLISHED son 5 INVOICE y 2 DELIVERY_AUTHORIZED, así que no hay rezago que amplificar.
+2. Esperar dos pasadas sin `ReconcileRecordFailure`, sin throttles ni `AsyncEventsDropped` del reconciliador y sin mensajes nuevos en `reconciler-dlq`.
+3. Habilitar `issue-bulk` con concurrencia 2.
+
+**Vigilancia por serie** (sustituye a §11.5):
+- **A los 10 minutos inmóvil, con filas ORDER_HOLD:** registrar la cabeza y sus intenciones.
+- **Detención inmediata** (pausar `issue-bulk` y `ReconcileDue`) si la serie lleva 20 minutos inmóvil y además se cumple cualquiera de estas condiciones:
+  - la cabeza no tiene ninguna intención INVOICE en PENDING, CLAIMED o PUBLISHED (cabeza huérfana);
+  - su intención viva tiene `dueAt` vencido hace más de 5 minutos con `ReconcileDue` habilitada;
+  - su `publishCount` no aumentó en los últimos 15 minutos.
+- **Tope absoluto:** 45 minutos inmóvil en cualquier caso, salvo cabeza en RECONCILING con `nextPoll` futuro y menos de 60 minutos en ese estado.
+
+**Métricas nuevas en el muestreo de 5 minutos:**
+- republicaciones del reconciliador (`missedDeliveries > 0` en intenciones INVOICE masivas, o el recuento de sus logs) frente a recepciones;
+- tiempo medio por serie entre recepciones;
+- recepciones por minuto con la cola por debajo de 1.000.
+
+**Rendimiento (observación O-R1):**
+- En el periodo de 05:05 a 05:10, con la cola ya pequeña, se registraron 4,4 recepciones por minuto con solo dos series activas.
+- La predicción de §4 de la segunda revisión (el ritmo sube al vaciarse la cola) todavía no se confirma, porque había cabezas detenidas.
+- La hipótesis vigente es que el ritmo lo limita el ciclo por serie: despertar, publicación por stream, SQS, firma, registro, espacio SOAP y recepción, a unos 30 s por documento y serie, con un solo SOAP masivo por emisor.
+- Si se confirma, el lote necesita del orden de 20 horas.
+- No se detiene la ventana por eso. Se mide y se compara en la escalera para A1 (#171).
+
+**Ventanas de hasta 6 horas** con pausa planificada, igual que en la segunda revisión.
+
+**Criterios de éxito:** los de §11 de la segunda revisión, sin cambios.
+
+## 5. #188 · Semántica de alarmas masivas
+
+Coincide con §10:
+- **BulkPressure:** la cláusula de profundidad exige que la cola no se vacíe, y hay `FILL` en enviados y eliminados.
+- **BulkBacklog:** nivel `> 20.000`, 3 periodos, `notBreaching` y acción al tópico.
+- **Saturación por carril:** el poller deriva el carril con `lane_for`, así que las consultas de autorización masivas también cuentan como masivas.
+- **`FeedWrite`:** se emite solo después de `_commit` sin excepción.
+- **Alarma de conflictos:** por proporción, con 3 periodos.
+- **Reporte:** veraz.
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| F-A1 | Menor | `tests/unit/adapters/test_stage2_transport.py` (`test_feed_writes_are_counted_only_after_commit`); `src/invoicing/adapters/dynamodb/dynamo_state_store.py:90-95` | La prueba no cubre una transacción mixta. Si se exige que **todas** las operaciones sean de feed (A7), `FeedWrite` es siempre 0 en producción, porque el feed siempre viaja con la cabecera. La alarma degenera entonces en «10 conflictos absolutos». | Sin cambio de producto. Ampliar la prueba con dos casos: transacción confirmada con cabecera y `FEED#` cuenta una `FeedWrite`; transacción confirmada sin `FEED#` no cuenta ninguna. | La prueba ampliada. A7 debe quedar detectada. |
+
+No hace falta otra revisión mía si se cumplen tres condiciones: la prueba existe, A7 se detecta con control positivo y Quality pasa.
+
+## 6. #189 · Política de bootstrap
+
+**Aprobado.**
+- **Statement nuevo:** las diez acciones de §9 sobre `<stack Foundation>-RestoreInventoryAccess*`. Para dev cubre su Foundation; para prod, certificación y producción. Evidence queda excluida.
+- **Nombres:** salen de las constantes de `deployment_names`, compartidas con `infra/app.py`.
+- **Prueba:** contrasta las políticas administradas sintetizadas sin nombre, el conjunto exacto de acciones y un identificador de control.
+- **Mutaciones:** B1–B4 detectadas.
+- **Vínculos:** el statement no concede vinculación ni desvinculación. El `iam:*` existente sobre los roles del despliegue viene de T0.4 y queda fuera de alcance.
+- **Desviación documentada correctamente.** La escritura IAM en dev se hizo sin una autorización que la nombrara. Regla para adelante: toda escritura IAM requiere una autorización que nombre el rol, la política y las acciones.
+- **Orden de sustitución:** se mantiene el de §9 (después del cierre de la recuperación y con la autorización específica).
+
+## 7. Requisitos pendientes
+
+**Para cerrar la recuperación:**
+1. Traza de §3, clasificada, sin categoría (e).
+2. Ventana o ventanas con el procedimiento de §4 hasta terminar el lote.
+3. Todos los criterios de éxito de §11 de la segunda revisión, incluidos:
+   - `closedAt` y `countsAreFinal`;
+   - series cerradas sin hueco;
+   - feed contiguo;
+   - las 12 colas a cero en tres lecturas;
+   - las alarmas en OK;
+   - la retención del anchor y la decisión ≥ `closedAt + 90 días`;
+   - la primera ejecución del barrido, todavía sin observar;
+   - el costo con el modelo de H7.
+4. DLQ:
+   - `issue-bulk-dlq`: su intención es DONE; se mueve al cierre y debe resolverse como ALREADY_DONE;
+   - `reconciler-dlq`: §7 de la segunda revisión, con su autorización.
+5. La tasa de republicaciones del reconciliador por recepción, registrada.
+
+**Para validar el segundo despliegue:**
+1. Mi dictamen de cierre de la recuperación.
+2. #188 con F-A1 fusionado.
+3. #189 fusionado y la política aplicada en dev con su autorización.
+4. Despliegue desde el merge de #188. Diff solo en Stage 2 de dev:
+   - AdmissionSweepFailure, AdmissionSweepErrors y BulkBacklog nuevas;
+   - BulkPressure y FeedWriteConflict modificadas;
+   - código de las funciones.
+5. Todas las alarmas en OK.
+
+**Para la escalera:**
+- mi validación del segundo despliegue;
+- A4 implementado si la tasa de republicaciones superó el 5 %.
+
+P-15 sigue requiriendo ventana exclusiva y autorización de Francisco.
+
+## Hallazgos
+
+| # | Severidad | Archivo:línea | Problema | Corrección exacta | Prueba que debe demostrarlo |
+|---|---|---|---|---|---|
+| H-R6 | Mayor (propio de la revisión) | Esta revisión, segunda revisión §6 y §11.5 | La liveness del despacho depende de `ReconcileDue`, y el procedimiento la mantenía apagada mientras exigía avance de cada serie a los 20 minutos. | §4 de esta revisión: `ReconcileDue` desde T0 y nueva vigilancia por serie. | Evidencia de la siguiente ventana: ninguna cabeza con `dueAt` vencido más de 5 minutos. |
+| H-R7 | Pendiente de traza | `outbox_publisher.py` `_defer_effect`/`_publish`; `intent_batch.py` `_apply` | Punto exacto donde se cortó la cadena de la cabeza 374. | §3: traza y clasificación. Categoría (e), o cabeza sin `dueAt`, abren una corrección de producto bloqueante. | Si procede, una prueba de intercalación con `FaultInjector`: dos cabezas compiten por el espacio, con copia duplicada y despertar concurrente. Sin reconciliador, cada intención PUBLISHED conserva un mensaje vivo o un `dueAt` futuro. |
+| F-A1 | Menor | §5 | Transacción mixta sin probar. | §5 | §5 |
+| O-R1 | Observación | Ciclo por serie | El ritmo fiscal de unas 7 recepciones por minuto no lo explica el SOAP. | Medir en la ventana y en la escalera. | Tiempo por serie entre recepciones. |
+
+## Autorización que necesita Francisco
+
+Una sola, para la siguiente ventana: «Autorizo la ventana de recuperación de dev con el procedimiento de la tercera revisión de stage-4-dev-recovery.md», con la sesión SSO renovada.
+
+Las autorizaciones de `reconciler-dlq` y de IAM siguen pendientes de sus momentos, como indica la segunda revisión, §12.
