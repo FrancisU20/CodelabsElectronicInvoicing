@@ -19,6 +19,8 @@ BATCH_WINDOW_SECONDS = 0
 DISPATCH_RESERVED_INTERACTIVE = 4
 DISPATCH_RESERVED_BULK = 2
 MAINTENANCE_TIMEOUT = 60
+RECONCILER_FANOUT = 4
+RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
@@ -42,7 +44,7 @@ WORKERS = (
     WorkerSpec("email-events-ingress", "mail.events_handler", 28),
     WorkerSpec("brevo-reconciler", "brevo_reconcile.handler", 10),
     WorkerSpec("reactivate-issuer-mail", "reactivate_issuer_mail.handler", 10),
-    WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, 4),
+    WorkerSpec("reconciler", "reconcile.handler", MAINTENANCE_TIMEOUT, RECONCILER_RESERVED),
     WorkerSpec("admission-activator", "admission.handler", 25),
 )
 

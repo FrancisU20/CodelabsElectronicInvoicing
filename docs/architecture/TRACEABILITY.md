@@ -410,3 +410,7 @@
 | §8, §11 | Presión, rezago y saturación por carril | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure`, `test_bulk_backlog_alarm_tracks_depth_level`, `test_bulk_saturation_does_not_raise_the_interactive_alarm` |
 | §6.1, §11 | Conflictos por escritura confirmada | `test_feed_writes_are_counted_only_after_commit`, `test_feed_conflict_alarm_uses_conflicts_per_write` |
 | §1.2, §9 | Política de inventario de Foundation por cuenta, sin permisos de vinculación | `test_execution_policy_covers_foundation_managed_policies` |
+| §7.1, §8 | Cobertura y rotación de WORK y WATCH | `test_round_groups_cover_every_position_exactly_once`, `test_round_rotates_so_deferred_positions_run_first_next_minute` |
+| §7.1, §8 | Plazo de grupo, cursor y liberación del lease | `test_round_defers_positions_after_the_deadline`, `test_window_stops_between_pages_at_the_deadline_and_releases_the_lease` |
+| §7.1, §10.4 | Aislamiento de posiciones y eventos en vuelo | `test_round_isolates_a_failing_position_and_continues`, `test_legacy_position_event_reconciles_its_position` |
+| §8, §11 | Concurrencia y alarmas del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency`, `test_reconciler_throttles_and_event_age_are_alarmed` |

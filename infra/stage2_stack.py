@@ -22,6 +22,7 @@ from infra.stage2_alarms import create_alarms, monitor_staging
 from infra.stage2_functions import (
     ADMISSION_SWEEPER,
     BATCH_IMPORTER,
+    RECONCILER_FANOUT,
     create_codelabs_mapper,
     create_functions,
     create_ride_generator,
@@ -35,6 +36,7 @@ from infra.storage_kind import StorageKind
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
@@ -228,6 +230,7 @@ class Stage2Stack(Stack):
         self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
     ) -> None:
         reconciler = functions["reconciler"]
+        reconciler.add_environment(FANOUT_SETTING, str(RECONCILER_FANOUT))
         activator = functions["admission-activator"]
         activator.grant_invoke(reconciler)
         reconciler.add_to_role_policy(
