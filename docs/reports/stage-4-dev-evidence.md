@@ -331,3 +331,54 @@ Las cuatro cabezas registraron missedDeliveries igual a uno. Una quinta intenci�
 La verificación posterior confirmó 10.000 filas y sus documentos con las mismas posiciones, claves existentes y secuenciales. Siguen 470 AUTHORIZED, 9.526 ORDER_HOLD, tres SUBMITTING y un NUMBER_CLAIMED. Se observaron 471 recepciones únicas sin duplicados. lastSeq permaneció en 22.819 y las series en 153, 94, 104 y 123. Cinco republicaciones observadas, cero nuevas recepciones. La tasa por recepción y los intervalos medios por serie son indeterminados. La ventana duró 65 segundos, insuficientes para evaluar el umbral de 60 minutos de A4.
 
 Quedan pendientes la revisión de la concurrencia del reconciliador y otra ventana autorizada. No se acreditan closedAt, countsAreFinal, cierre de series, feed final, vaciado de las doce colas ni alarmas en OK. Tampoco se acredita la retención hasta 90 días tras el cierre, la primera ejecución del barrido ni el costo por mil de H7. Ninguna prueba local demuestra capacidad en AWS.
+
+### Ventana de la cuarta revisión · 16/12/2026 · cierre pendiente
+
+Procedimiento de la [cuarta revisión, §§5 y 7](../reviews/stage-4-dev-recovery.md). Horas UTC. Identidad de dev comprobada con STS. Código desplegado 4f88466. No se desplegaron los cambios del reconciliador incluidos en dev.
+
+**Antes de habilitar.** A las 14:17:40 había 470 AUTHORIZED, 9.526 ORDER_HOLD, una NUMBER_CLAIMED y tres SUBMITTING. El simulador registraba 471 recepciones únicas. Las series estaban en 153, 94, 104 y 123 y el feed en 22.819. De las doce colas había tres con mensajes. La masiva tenía 12 visibles, su DLQ uno y la del reconciliador 30. Ambas entradas estaban deshabilitadas.
+
+La consulta de checkpoints devolvió WORK y WATCH para los shards 02, 04, 07, 08, 09 y 10, ventana 29956690, versión 2, lease a cero y sin cursor. Coinciden con la predicción de §5. En las cinco INVOICE vencidas se leyó dueShard directamente. En las dos DELIVERY_AUTHORIZED ya DONE se reconstruyó el shard con due_shard, pues habían salido del índice.
+
+| Intención | Shard | Estado previo del documento o efecto | publishCount previo |
+|---|---|---|---|
+| b786876aa838 | 10 | AUTHORIZED | 18 |
+| ede7df5482cc | 04 | SUBMITTING | 18 |
+| 18e9a332e563 | 02 | SUBMITTING | 8 |
+| e1551282f22e | 02 | NUMBER_CLAIMED | 2 |
+| 4503bfb78fe3 | 07 | SUBMITTING | 2 |
+| f12ba7d89c9e | 08 | DONE | — |
+| 938e32a97438 | 09 | DONE | — |
+
+**Apertura.** ReconcileDue se habilitó a las 14:35:00. Las cinco INVOICE pasaron de una a dos entregas omitidas y la cola de 12 a 17 visibles. Tras el primer tick, los minutos 14:36 y 14:37 registraron 33 invocaciones cada uno, edades máximas de 189 y 76 ms, cero throttles, errores y descartes, sin ReconcileRecordFailure y con 30 mensajes en reconciler-dlq. A las 14:38:41 se habilitó issue-bulk con reserva y concurrencia máxima de dos. La intención b786876aa838 llegó a DONE y el simulador conservó una sola recepción para su documento.
+
+**Muestreo.** Métricas consolidadas por intervalos de cinco minutos, con extremo final excluido. Las profundidades son lecturas puntuales al final en orden visible, en vuelo y retrasada.
+
+| Desde | Invocaciones reconciliador | Throttles | Edad máx. ms | Duración máx. ms | Enviados / eliminados | Cola | AUTHORIZED | Feed | Avance fiscal |
+|---|---:|---:|---:|---:|---|---|---:|---:|---:|
+| 14:35 | 165 | 43 | 3421 | 3551,75 | 56 / 60 | 0 / 6 / 1 | 479 | 22.873 | 9 |
+| 14:40 | 165 | 0 | 188 | 2939,48 | 11 / 11 | 0 / 8 / 0 | 479 | 22.873 | 0 |
+
+| Desde | Republicaciones observadas | Recepciones por serie | Segundos medios entre recepciones por serie | Recepciones/min con profundidad inferior a 1.000 |
+|---|---:|---|---|---:|
+| 14:35 | 5 | 0 / 3 / 2 / 4 | — / 11,56 / 21,36 / 13,84 | 1,8 |
+| 14:40 | 0 | 0 / 0 / 0 / 0 | — / — / — / — | 0 |
+
+La primera ventana incluye el arranque con el consumidor apagado. Las republicaciones son incrementos observados de missedDeliveries en las cabezas y en la intención adicional. No se completaron los 60 minutos de A4. En los diez minutos hubo 33 invocaciones por minuto, los 43 throttles ocurrieron en el primero, sin Errors ni AsyncEventsDropped del reconciliador ni muestras de ReconcileRecordFailure o IntentConsumerFailure. Se registraron tres FeedWriteConflict y cero errores y throttles del consumidor. La lectura acumulada a los diez minutos fue de 275.291 unidades de lectura y 157.378 de escritura.
+
+**Detención obligatoria.** A las 14:45:14 issue-bulk-dlq pasó de uno a dos mensajes. Se solicitó detener el consumidor y la regla de inmediato. A las 14:45:23 ambos figuraban deshabilitados. A las 14:45:34 y 14:45:36 aún se registraron dos APPLIED. A las 14:46:47 la DLQ masiva tenía cuatro visibles, reconciler-dlq seguía en 30 y la cola masiva tenía cuatro visibles y uno en vuelo. Las nueve restantes estaban vacías. ReconcilerFailures, SoapLimiterSaturated y la alarma de la DLQ masiva continuaban en ALARM. Sin lectura de cuerpos, borrado, redrive ni retransmisión manual.
+
+Logs Insights registró 34 diferimientos por slot y uno por register. Entre 14:40:19 y 14:45:34 no se observó intent_processed del consumidor. La visibilidad configurada es de 360 s y maxReceiveCount es 5. Los registros disponibles no identifican qué mensajes llegaron a la DLQ ni prueban que el limitador haya causado el desvío.
+
+**Control posterior.** Lectura fuerte de 10.000 filas y 10.000 documentos concordantes, 2.500 por serie, sin cambios de secuencial ni sustitución de claves existentes. Se contaron 480 AUTHORIZED, 9.517 ORDER_HOLD y tres SUBMITTING. El simulador registró 481 recepciones únicas, una por clave observada. La recepción adicional corresponde a la segunda cabeza. Se verificó la presencia de objetos con HeadObject, sin interpretar el resultado como autorización.
+
+| Turno | Versión | Estado del intento fiscal | INVOICE PUBLISHED | Publicaciones | Solicitud / resultado | Recepciones |
+|---:|---:|---|---|---:|---|---:|
+| 154 | 307 | WAITING_SLOT | 69968f5ee564 | 17 | sí / no | 0 |
+| 96 | 191 | SENDING | e43939fc9f44 | 1 | sí / sí | 1 |
+| 107 | 212 | ORDER_HOLD sin intento fiscal | 123e84718dfb | 1 | — | 0 |
+| 127 | 253 | WAITING_SLOT | eac2d31745d3 | 17 | sí / no | 0 |
+
+El feed contenía 1.160 posiciones consecutivas de 21.719 a 22.878 sin ORDER_HOLD duplicados. Las cuatro INVOICE de la tabla eran las únicas intenciones de documento pendientes. Se observaron 18 checkpoints persistidos. Este recuento no acredita las 32 posiciones al cierre.
+
+**Pendiente de cierre.** No se acreditan closedAt, countsAreFinal, terminalidad ni códigos finales, liberación de las series, vaciado de colas, alarmas en OK, retención a 90 días del cierre ni costo H7. No se observó invocación del barrido en el intervalo consultado. Se requiere revisar los tres ingresos adicionales en la DLQ y la actuación ante la evidencia ya archivada en el turno 96 antes de otra ventana. Ninguna prueba local demuestra capacidad en AWS.
