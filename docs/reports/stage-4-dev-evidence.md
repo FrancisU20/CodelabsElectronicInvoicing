@@ -382,3 +382,40 @@ Logs Insights registró 34 diferimientos por slot y uno por register. Entre 14:4
 El feed contenía 1.160 posiciones consecutivas de 21.719 a 22.878 sin ORDER_HOLD duplicados. Las cuatro INVOICE de la tabla eran las únicas intenciones de documento pendientes. Se observaron 18 checkpoints persistidos. Este recuento no acredita las 32 posiciones al cierre.
 
 **Pendiente de cierre.** No se acreditan closedAt, countsAreFinal, terminalidad ni códigos finales, liberación de las series, vaciado de colas, alarmas en OK, retención a 90 días del cierre ni costo H7. No se observó invocación del barrido en el intervalo consultado. Se requiere revisar los tres ingresos adicionales en la DLQ y la actuación ante la evidencia ya archivada en el turno 96 antes de otra ventana. Ninguna prueba local demuestra capacidad en AWS.
+
+### Quinta revisión · Lecturas L1 a L6 del 16/12/2026
+
+[Procedimiento, §5](../reviews/stage-4-dev-recovery.md#5-lecturas-necesarias). Horas UTC. Identidad dev verificada por STS. Mapping masivo y ReconcileDue deshabilitados. Sin despliegue ni ventana.
+
+#### Hechos observados
+
+**L1.** RecursiveInvocationsDropped de AWS/Lambda por FunctionName, suma por minuto desde el 15/12 a las 16:30 hasta el 16/12 a las 17:25. En issue-bulk hubo 27 descartes en 12 minutos con muestra. Sin muestras en issue-interactive ni authorization-poller.
+
+| Día | Minutos UTC | Sumas respectivas |
+|---|---|---|
+| 15/12 | 16:30, 16:36, 16:42, 16:48, 16:54 | 1, 1, 1, 1, 1 |
+| 16/12 | 04:51, 04:57, 05:03, 05:09 | 3, 4, 4, 4 |
+| 16/12 | 14:39, 14:40, 14:45 | 4, 2, 1 |
+
+**L2.** GetFunctionRecursionConfig devolvió Terminate en issue-bulk, issue-interactive y authorization-poller. Devolvió Allow en reconciler, batch-importer y admission-sweeper.
+
+**L3.** Para e43939fc9f44, turno 96, intent_processed registró PUBLICATION_PENDING a las 14:39:35.517 en la recepción 1 con 2 s de visibilidad y RETRY a las 14:39:42.668 en la recepción 2 sin acortamiento. Sin dispatch_deferred correlacionado. FeedWriteConflict en el consumidor a las 14:39:26.063, 14:39:34.845 y 14:39:42.661. LastModified de result.json por HeadObject a las 14:39:43, con precisión de segundos. La lectura fuerte del intento dio sendLeaseUntil a las 14:41:11.764.
+
+**L4.** Entre 14:35 y 17:23, correlación por traza de los logs del consumidor. Cada huella tuvo 16 intent_processed RETRY en recepción 1 y 16 dispatch_deferred por slot. Última actividad de 69968f5ee564 a las 14:40:04.095 y de eac2d31745d3 a las 14:40:19.255.
+
+**L5 y L6.** Solo se recibió de issue-bulk-dlq con 60 s de visibilidad, sin borrar ni reencolar. El contador aproximado incluye la lectura. Se conservó solo la huella de la intención y los atributos indicados. Estado por lectura fuerte.
+
+| Huella | SentTimestamp UTC | Recepciones | Lineage presente | Estado |
+|---|---|---:|---|---|
+| 35f6ff5ac0fa | 15/12 16:30:22.734 | 7 | Sí | DONE |
+| b786876aa838 | 16/12 04:51:16.104 | 6 | Sí | DONE |
+| ede7df5482cc | 16/12 04:51:21.588 | 6 | Sí | DONE |
+| 269b4cae2e6a | 16/12 04:51:48.176 | 6 | Sí | DONE |
+
+#### Interpretación y límites
+
+H-R11 cumple el criterio de confirmación de L1 en las dos ventanas. La métrica agregada no identifica la intención de cada descarte. Los cuatro envíos preceden a las 14:38:41. SentTimestamp no fecha la entrada a la DLQ.
+
+El último conflicto precede al RETRY en 7 ms, compatible con un choque tras SOAP. La proximidad temporal por sí sola no prueba causalidad. **H-R12 no acortaría ese RETRY del turno 96**, porque PUBLICATION_PENDING ya consumió la primera recepción. Se requiere validar este límite antes del segundo despliegue. El lote sigue abierto. Ninguna prueba local demuestra capacidad en AWS.
+
+Al volver a consultar, la DLQ tenía cuatro visibles y cero en vuelo. El mapping y la regla seguían deshabilitados.
