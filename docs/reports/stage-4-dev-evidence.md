@@ -232,3 +232,73 @@ La nueva cabeza efc26f7aee3a (posición 374) tenía intento 6b08d365d7ab en WAIT
 - No se puede comprobar GetObjectRetention de las mismas versiones de anchor y decisión hasta closedAt más 90 días sin cierre. Desde las 03:55 hasta las 05:12 UTC no se observaron invocaciones del barrido. Pendientes su primera ejecución, errores, duración y recuento de objetos de más de 96 días.
 - [Modelo H7](../../tests/integration/load_cost.py). Al corte de métricas se observaron 100.660 unidades de lectura y 41.056 de escritura en la tabla en esta ventana. Al sumar las 84.158 y 113.592 previas se obtienen 184.818 y 154.648, por debajo de tres millones cada una. En issue-bulk se observaron 34.636 invocaciones y 683,19 s acumulados. Son consumos parciales. LoadCost.per_thousand rechaza una carga sin terminar. Faltan cierre, partidas completas y base ociosa comparable para expresar el costo por mil.
 - Recuperación parcial. Se solicita revisar la inmovilidad del turno 94 y su interacción con el momento de habilitar ReconcileDue antes de otra ventana. Sin despliegue de guardas, escalera ni P-15.
+
+## Traza del turno 94
+
+16 de diciembre de 2026, UTC. [Tercera revisión, §3](../reviews/stage-4-dev-recovery.md#3-corrección-de-producto-o-de-procedimiento). Consulta de solo lectura tras verificar STS en dev. Código de referencia `4f88466`. Sin reanudación, redrive ni despliegue.
+
+### Lecturas fuertes
+
+GetItem de los contadores, números y cabeceras y Query consistente de INTENT#. Serie 2, turno 94, documento efc26f7aee3a. Serie 4, turno 123, documento fcc0f32f9002. Ambos en SUBMITTING, revisión 1. Las horas se derivan de milisegundos de época. Un guion indica atributo ausente.
+
+| Turno | Intención | Operación | state | version | publishing | dueAt | resumeAt | missedDeliveries | publishCount | revision |
+|---:|---|---|---|---:|---|---|---|---:|---:|---:|
+| 94 | 3164df293050 | INVOICE | DONE | 24 | - | - | - | - | 9 | 1 |
+| 94 | aa3ff6f5f112 | INVOICE | DONE | 3 | - | - | - | - | 1 | 1 |
+| 94 | 6d441de4dfa1 | INVOICE | DONE | 3 | - | - | - | - | 1 | 1 |
+| 94 | df26cfcb66e2 | DELIVERY_INITIAL | DONE | 3 | - | - | - | - | 1 | 1 |
+| 94 | ede7df5482cc | INVOICE | PUBLISHED | 50 | - | 04:57:23.592 | 04:51:22.904 | 0 | 17 | 1 |
+| 123 | 20e31e4fbe41 | INVOICE | DONE | 18 | - | - | - | - | 7 | 1 |
+| 123 | dfdee8efc6c2 | INVOICE | DONE | 3 | - | - | - | - | 1 | 1 |
+| 123 | 73a32b80785b | INVOICE | DONE | 3 | - | - | - | - | 1 | 1 |
+| 123 | ddcb3ce18e61 | DELIVERY_INITIAL | DONE | 3 | - | - | - | - | 1 | 1 |
+| 123 | 18e9a332e563 | INVOICE | PUBLISHED | 20 | - | 05:17:16.664 | 05:11:16.449 | 0 | 7 | 1 |
+
+### Correlación de invocaciones
+
+CloudWatch Logs Insights en issue-bulk y outbox-publisher de 04:45 a 05:15. Se buscaron las diez huellas. Las 33 coincidencias de intent_processed pertenecen a issue-bulk. Los registros JSON de aplicación carecían de @requestId. Se recuperó cada par START/END del mismo flujo con GetLogEvents y se verificaron en Insights las 33 invocaciones por @requestId con START, END y REPORT. Se cruzaron los dispatch_deferred por flujo, intervalo y traza. No hubo intent_consumer_failure en los dos grupos. De 62 diferimientos en el intervalo, 22 corresponden a estas invocaciones. Se muestran huellas SHA-256 truncadas a 12 caracteres. Un guion indica campo o evento ausente.
+
+| UTC | intentIdHash | Petición | Mensaje | result | ApproximateReceiveCount | visibilityDelayS | reason | delayMs |
+|---|---|---|---|---|---:|---:|---|---:|
+| 04:50:32.096 | 20e31e4fbe41 | 2285a8c2f3a3 | bfba9fe775aa | APPLIED | 1 | - | - | - |
+| 04:50:33.350 | aa3ff6f5f112 | 289aa972ae24 | bf473ec30b88 | APPLIED | 1 | - | - | - |
+| 04:50:35.127 | 6d441de4dfa1 | 6f9549ebef53 | 039a3f2fbc12 | APPLIED | 1 | - | - | - |
+| 04:50:37.972 | ede7df5482cc | d25612acae51 | 67fa109c08ed | RETRY | 1 | - | slot | 1167 |
+| 04:50:40.474 | ede7df5482cc | e25467a0a43e | b7268368ba4c | RETRY | 1 | - | slot | 1077 |
+| 04:50:43.331 | ede7df5482cc | de6e17c581cc | 4a221da5e7f1 | RETRY | 1 | - | slot | 1896 |
+| 04:50:45.576 | ede7df5482cc | 6e2fd7c8138a | 43dae12d191a | RETRY | 1 | - | slot | 1122 |
+| 04:50:47.920 | ede7df5482cc | d7a2d3eb4456 | 91fc8953a74e | RETRY | 1 | - | slot | 1560 |
+| 04:50:50.286 | ede7df5482cc | f140c024b9e8 | 5ed28d82d8aa | RETRY | 1 | - | slot | 1722 |
+| 04:50:53.240 | ede7df5482cc | b08387622d3d | e8e65d39d4e9 | RETRY | 1 | - | slot | 1709 |
+| 04:50:56.258 | ede7df5482cc | 16f866395d4f | 329c0175a7e8 | RETRY | 1 | - | slot | 1624 |
+| 04:50:58.579 | ede7df5482cc | f85cefb72467 | a79e5dac68c2 | RETRY | 1 | - | slot | 1620 |
+| 04:51:01.041 | ede7df5482cc | 9d682dd5f48e | e1672b5878af | RETRY | 1 | - | slot | 1462 |
+| 04:51:04.939 | ede7df5482cc | 00702e4781de | 79322081f5db | RETRY | 1 | - | slot | 1983 |
+| 04:51:07.277 | ede7df5482cc | aa53f352863b | d0859c292bd2 | RETRY | 1 | - | slot | 1728 |
+| 04:51:09.517 | ede7df5482cc | edada566f3e2 | 50dabb5d5aa0 | RETRY | 1 | - | slot | 1848 |
+| 04:51:12.852 | ede7df5482cc | 5da837ec8104 | ff2a8b607480 | RETRY | 1 | - | slot | 1645 |
+| 04:51:16.855 | ede7df5482cc | 75a915ff22e3 | e3d215883392 | RETRY | 1 | - | slot | 1324 |
+| 04:51:21.615 | ede7df5482cc | 92dd72a54ced | fed6185d264a | RETRY | 1 | - | slot | 1355 |
+| 04:53:12.645 | 3164df293050 | 7df642aa1b51 | 00b0a73fd5c5 | ALREADY_DONE | 1 | - | - | - |
+| 04:56:55.405 | 20e31e4fbe41 | e67131aae3dd | e34203b5b5ea | ALREADY_DONE | 1 | - | - | - |
+| 04:59:36.225 | 3164df293050 | b00e793f046c | 970645ed445a | ALREADY_DONE | 1 | - | - | - |
+| 05:02:42.810 | 20e31e4fbe41 | 0686a14f5786 | 9510d1563b5e | ALREADY_DONE | 1 | - | - | - |
+| 05:06:05.191 | 3164df293050 | b5955a29a0db | 4385413fb664 | ALREADY_DONE | 1 | - | - | - |
+| 05:08:31.011 | 20e31e4fbe41 | 909347bd2c8f | fdbac78e3414 | ALREADY_DONE | 1 | - | - | - |
+| 05:11:02.657 | dfdee8efc6c2 | 2978fb3d8277 | c106b1fef81b | APPLIED | 1 | - | - | - |
+| 05:11:03.206 | 73a32b80785b | 62ae741f6fa2 | f7613b2b5002 | APPLIED | 1 | - | - | - |
+| 05:11:03.662 | 18e9a332e563 | c34ad61accdc | 3488661b9250 | RETRY | 1 | - | slot | 1962 |
+| 05:11:05.874 | 18e9a332e563 | 974a064ecf9d | 4c83a5747df9 | RETRY | 1 | - | slot | 1935 |
+| 05:11:08.105 | 18e9a332e563 | dad52e4760ec | d4ffaed4ba5d | RETRY | 1 | - | slot | 1888 |
+| 05:11:10.315 | 18e9a332e563 | 7b050555a96a | 05e6aa9674ac | RETRY | 1 | - | slot | 1772 |
+| 05:11:12.511 | 18e9a332e563 | 0a127bba7260 | 1a732018d8f3 | RETRY | 1 | - | slot | 1172 |
+| 05:11:14.687 | 18e9a332e563 | bd4a6bcc7cae | 106c4a640d12 | RETRY | 1 | - | slot | 1826 |
+
+### Clasificación de los dos finales
+
+- **Serie 2, turno 94, (d) en la ventana observada.** Para ede7df5482cc se registraron 16 RETRY por slot. El último fue a las 04:51:21.615 con 1.355 ms. La versión 50 conserva la publicación confirmada sin publishing, con resumeAt 04:51:22.904 y dueAt 04:57:23.592. No consta otra recepción del consumidor hasta las 05:15, incluso tras vencer dueAt. ReconcileDue estaba deshabilitada.
+- **Serie 4, turno 123, (d) en la ventana observada.** Para 18e9a332e563 hubo seis RETRY por slot. El último fue a las 05:11:14.687 con 1.826 ms. La versión 20 conserva resumeAt 05:11:16.449 y dueAt 05:17:16.664. El intervalo termina antes del vencimiento. Ocho registros de esta serie tienen hora posterior a la confirmación de la pausa de las 05:10:57. Se conserva esa diferencia entre fuentes. No se puede atribuir a una reactivación ni afirmar pérdida del mensaje.
+
+En [OutboxPublisher](../../src/invoicing/application/outbox/outbox_publisher.py), _finalize_publication incrementa publishCount, quita publishing y fija el plazo tras publicar. Con missedDeliveries en cero, los plazos observados corresponden a la demora más 360 s. Ambas cadenas terminan con publicación confirmada y sin otro intent_processed observado. La clasificación (d) describe ese límite de observación. Los registros no prueban que SQS nunca entregara el mensaje ni identifican su ubicación. El contador es acumulado. [El consumidor](../../src/invoicing/composition/intent_batch.py) puede confirmar RETRY al cambiar la versión, pero el log no indica el acuse. No se observó IGNORED ni quedó un lease de publicación abierto.
+
+Las dos cabezas tienen una intención recuperable con dueAt, de la misma revisión que su documento. A las 05:44 se observaron siete mensajes visibles en issue-bulk, uno en su DLQ y 30 en la del reconciliador. Sin mensajes en vuelo ni retrasados. Mapping y regla deshabilitados. Persisten 470 AUTHORIZED, 9.526 ORDER_HOLD, tres SUBMITTING y un NUMBER_CLAIMED. Feed 22.819. La traza permite preparar la ventana del §4 con autorización y SSO renovada. El cierre del lote sigue pendiente.
