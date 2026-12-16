@@ -6,9 +6,11 @@ from unittest.mock import Mock, call
 import pytest
 
 from infra.state_access import GET, UPDATE, WORKER_ACCESS, worker_access
+from invoicing.application.admission.admission_records import admission_state_key
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
 from invoicing.application.reconciliation_window import ReconciliationWindow
+from invoicing.composition.reconcile import _watch_admissions
 from invoicing.domain.batch_row import row_document_id
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_delete import StateDelete
@@ -184,3 +186,20 @@ def test_invalid_checkpoint_restarts_the_pass_without_operator_repair(
     assert repaired and repaired.attributes["version"] != stored.attributes["version"]
     assert broken == "version" or broken not in repaired.attributes
     assert window.run(visited.extend) == 0
+
+
+def test_watch_page_isolates_a_failing_admission(caplog: pytest.LogCaptureFixture) -> None:
+    keys = tuple(map(admission_state_key, ("alpha", "beta", "gamma")))
+    observer = RecordingTransitionObserver()
+    runtime = Mock(environment=ENVIRONMENT, observer=observer)
+    runtime.store.get_strong.side_effect = [None, ValueError("unreadable admission"), None]
+
+    _watch_admissions(runtime, keys)
+
+    assert runtime.store.get_strong.call_args_list == [call(key) for key in keys]
+    assert observer.metrics == ["ReconcileRecordFailure"]
+    (failure,) = caplog.records
+    assert failure.message == "reconcile_record_failure"
+    assert re.fullmatch("[a-f0-9]{12}", vars(failure)["keyHash"])
+    assert vars(failure)["error_type"] == "ValueError"
+    assert "unreadable admission" not in caplog.text and "beta" not in caplog.text
