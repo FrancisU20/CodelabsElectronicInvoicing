@@ -1052,3 +1052,60 @@ def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template)
         and sources[key]["Metric"]["MetricName"] == name
         for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
     )
+
+
+@pytest.mark.arch("§7.5 §9")
+def test_only_the_sweeper_deletes_admission_versions(stage2: Template) -> None:
+    role = stage2.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-admission-sweeper"}}
+    )
+    policies = [
+        resource["Properties"]
+        for kind in ("AWS::IAM::Policy", "AWS::IAM::ManagedPolicy")
+        for resource in stage2.find_resources(kind).values()
+    ]
+    inline = [
+        {**policy, "Roles": [{"Ref": name}]}
+        for name, definition in stage2.find_resources("AWS::IAM::Role").items()
+        for policy in definition["Properties"].get("Policies", [])
+    ]
+    grants = [
+        policy.get("Roles")
+        for policy in policies + inline
+        for statement in policy["PolicyDocument"]["Statement"]
+        if statement["Effect"] == "Allow"
+        and "s3:DeleteObjectVersion" in _actions(statement)
+        and "admissions/*" in dumps(statement["Resource"])
+    ]
+    assert grants == [[{"Ref": role}]]
+
+
+@pytest.mark.arch("§7.5 §12")
+def test_admission_sweep_alarms_notify_operations(stage2: Template) -> None:
+    alarms = stage2.get_resource_id(
+        "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-dev-alarms"}}
+    )
+    worker = stage2.get_resource_id(
+        "AWS::Lambda::Function", {"Properties": {"FunctionName": "invoicing-dev-admission-sweeper"}}
+    )
+    daily = {
+        "Period": 86400,
+        "EvaluationPeriods": 1,
+        "Statistic": "Sum",
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "AlarmActions": [{"Ref": alarms}],
+    }
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {**daily, "MetricName": "AdmissionSweepFailure", "Namespace": "Codelabs/Invoicing"},
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            **daily,
+            "MetricName": "Errors",
+            "Namespace": "AWS/Lambda",
+            "Dimensions": [{"Name": "FunctionName", "Value": {"Ref": worker}}],
+        },
+    )

@@ -182,10 +182,14 @@ class MemoryObjectStore:
             self.retention.pop(reference, None)
             self.created.pop(reference, None)
 
-    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> bool:
         with self._lock:
-            if reference in self._stored and reference.key.startswith("admissions/"):
-                self.retention.setdefault(reference, until)
-            if reference not in self.retention:
+            previous = self.retention.get(reference)
+            if previous is None and (
+                reference not in self._stored or not reference.key.startswith("admissions/")
+            ):
                 raise PreconditionFailed("Missing object retention")
-            self.retention[reference] = max(self.retention[reference], until)
+            if previous is not None and previous >= until:
+                return False
+            self.retention[reference] = until
+            return True

@@ -198,14 +198,14 @@ class S3ObjectStore:
             VersionId=reference.version_id,
         )
 
-    def extend_retention(self, reference: ObjectRef, until: datetime) -> None:
+    def extend_retention(self, reference: ObjectRef, until: datetime) -> bool:
         bucket = self._buckets.select(reference.key)
         try:
             protected = self.protected_until(reference)
             if protected is None and not reference.key.startswith("admissions/"):
                 raise ObjectUnavailable()
             if protected is not None and protected >= until:
-                return
+                return False
             self._client.put_object_retention(
                 Bucket=bucket,
                 Key=reference.key,
@@ -213,6 +213,7 @@ class S3ObjectStore:
                 Retention={"Mode": "GOVERNANCE", "RetainUntilDate": until},
                 ChecksumAlgorithm="SHA256",
             )
+            return True
         except (ClientError, BotoCoreError):
             raise ObjectUnavailable() from None
 
