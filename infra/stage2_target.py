@@ -14,6 +14,20 @@ class Stage2Target:
     settings: Stage2Settings
     simulator: SimulatorStack | None = None
 
+    def __post_init__(self) -> None:
+        if self.pilot and (
+            self.fiscal != FiscalEnvironment.CERTIFICATION or self.simulator is not None
+        ):
+            raise ValueError("The certification pilot requires Celcer")
+
+    @property
+    def pilot(self) -> bool:
+        return self.name == "certification" and self.settings.certification_pilot
+
+    @property
+    def interactive(self) -> bool:
+        return self.active or self.pilot
+
     @property
     def active(self) -> bool:
         return self.simulator is not None
