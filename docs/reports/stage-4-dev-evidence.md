@@ -302,3 +302,32 @@ CloudWatch Logs Insights en issue-bulk y outbox-publisher de 04:45 a 05:15. Se b
 En [OutboxPublisher](../../src/invoicing/application/outbox/outbox_publisher.py), _finalize_publication incrementa publishCount, quita publishing y fija el plazo tras publicar. Con missedDeliveries en cero, los plazos observados corresponden a la demora más 360 s. Ambas cadenas terminan con publicación confirmada y sin otro intent_processed observado. La clasificación (d) describe ese límite de observación. Los registros no prueban que SQS nunca entregara el mensaje ni identifican su ubicación. El contador es acumulado. [El consumidor](../../src/invoicing/composition/intent_batch.py) puede confirmar RETRY al cambiar la versión, pero el log no indica el acuse. No se observó IGNORED ni quedó un lease de publicación abierto.
 
 Las dos cabezas tienen una intención recuperable con dueAt, de la misma revisión que su documento. A las 05:44 se observaron siete mensajes visibles en issue-bulk, uno en su DLQ y 30 en la del reconciliador. Sin mensajes en vuelo ni retrasados. Mapping y regla deshabilitados. Persisten 470 AUTHORIZED, 9.526 ORDER_HOLD, tres SUBMITTING y un NUMBER_CLAIMED. Feed 22.819. La traza permite preparar la ventana del §4 con autorización y SSO renovada. El cierre del lote sigue pendiente.
+
+## Cierre del lote
+
+### Ventana del 16 de diciembre de 2026 · pausa antes de habilitar el consumidor
+
+**Cierre pendiente.** Se aplicó [la tercera revisión, §4](../reviews/stage-4-dev-recovery.md#4-condiciones-de-la-siguiente-ventana) sobre el código desplegado `4f88466`. Horas UTC. STS confirmó dev. Sin despliegue, retransmisión manual ni cambios en datos, perfiles o permisos.
+
+A las 05:51:48, ReconcileDue y el mapping de issue-bulk estaban deshabilitados. Los otros cuatro mappings estaban habilitados. De las 12 colas, nueve estaban vacías. Había siete mensajes visibles en issue-bulk, uno en su DLQ y 30 en la del reconciliador, sin mensajes en vuelo ni retrasados. La previsión de cero visibles difería de la fotografía. Los siete ya estaban visibles en la traza de §3. En DynamoDB constaban cinco INVOICE y dos DELIVERY_AUTHORIZED en PUBLISHED. La igualdad de cantidades no demuestra correspondencia individual. BulkPressure y las alarmas de las dos DLQ estaban en ALARM. Se repitieron los controles antes del inicio.
+
+Lecturas fuertes de las cabezas. Las horas de dueAt corresponden a la intención INVOICE viva. Las demás intenciones de cada cabeza estaban DONE y sin dueAt. La serie 3 carecía de intento en curso.
+
+| Serie y turno | Documento | Intento y fase | INVOICE viva | dueAt previo | publishCount antes → después |
+|---|---|---|---|---|---|
+| 1 · 153 | f898f295b9dc | 67a83587fcfc SENDING | 4503bfb78fe3 | 05:16:35.792 | 1 → 2 |
+| 2 · 94 | efc26f7aee3a | 6b08d365d7ab WAITING_SLOT | ede7df5482cc | 04:57:23.592 | 17 → 18 |
+| 3 · 104 | a4e474aff6b9 | NUMBER_CLAIMED | e1551282f22e | 05:15:12.451 | 1 → 2 |
+| 4 · 123 | fcc0f32f9002 | a7c348d332de WAITING_SLOT | 18e9a332e563 | 05:17:16.664 | 7 → 8 |
+
+A las 06:10:00 se habilitó únicamente ReconcileDue. A las 06:11:05 el control detectó 15 Throttles con 11 invocaciones visibles y ordenó la pausa. A las 06:11:17 se verificaron la regla DISABLED y el mapping Disabled. Nunca se habilitó issue-bulk. No se cumplieron dos pasadas limpias.
+
+Los datos consolidados del minuto 06:10 sustituyen a la muestra temprana. CloudWatch registró 33 invocaciones, 40 Throttles, 33 eventos asíncronos recibidos, cero Errors, cero AsyncEventsDropped y ninguna muestra de ReconcileRecordFailure. Los 40 throttles cuentan intentos de ejecución, no documentos perdidos. Logs Insights devolvió 33 REPORT entre 06:10:43.579 y 06:10:45.891. La duración máxima fue 3.899,75 ms.
+
+El [handler](../../src/invoicing/composition/reconcile.py) programa dos invocaciones asíncronas por cada uno de los 16 shards sobre la misma función. El máximo concurrente observado fue cuatro, igual a la reserva consultada y [configurada](../../infra/stage2_functions.py). El máximo regional de la cuenta fue seis frente a un límite de 1.000. La evidencia apunta a saturación de la reserva durante la ráfaga. Las 12 posiciones persistidas estaban en versión 2 y sin cursor ni lease activo. [ReconciliationWindow](../../src/invoicing/application/reconciliation_window.py) puede retornar sin persistir posiciones vacías. No se usa ese recuento como prueba de dos pasadas completas.
+
+Las cuatro cabezas registraron missedDeliveries igual a uno. Una quinta intención INVOICE, b786876aa838, corresponde a un documento ya AUTHORIZED y también sigue PUBLISHED con missedDeliveries igual a uno. Los cinco dueAt quedaron entre 06:22:43.724 y 06:22:45.338. La cola masiva pasó de siete a doce visibles y las dos DELIVERY_AUTHORIZED pasaron a DONE. Las DLQ conservaron sus profundidades. No se movieron ni eliminaron mensajes.
+
+La verificación posterior confirmó 10.000 filas y sus documentos con las mismas posiciones, claves existentes y secuenciales. Siguen 470 AUTHORIZED, 9.526 ORDER_HOLD, tres SUBMITTING y un NUMBER_CLAIMED. Se observaron 471 recepciones únicas sin duplicados. lastSeq permaneció en 22.819 y las series en 153, 94, 104 y 123. Cinco republicaciones observadas, cero nuevas recepciones. La tasa por recepción y los intervalos medios por serie son indeterminados. La ventana duró 65 segundos, insuficientes para evaluar el umbral de 60 minutos de A4.
+
+Quedan pendientes la revisión de la concurrencia del reconciliador y otra ventana autorizada. No se acreditan closedAt, countsAreFinal, cierre de series, feed final, vaciado de las doce colas ni alarmas en OK. Tampoco se acredita la retención hasta 90 días tras el cierre, la primera ejecución del barrido ni el costo por mil de H7. Ninguna prueba local demuestra capacidad en AWS.
