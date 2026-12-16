@@ -39,3 +39,18 @@ Ruff y formato correctos. Mypy estricto sin errores en 684 archivos. Pytest con 
 ## Preguntas para el arquitecto
 
 ¿Es suficiente el aislamiento por grupo y la evidencia de operaciones confirmadas para cerrar E1–E5 antes del ensayo de etapa 5?
+
+## F1 y F2 · Operaciones confirmadas
+
+Se ampliaron las pruebas del adaptador y del barrido según el [dictamen de retención](../reviews/stage-5-retention-guards.md#hallazgos). El producto y la infraestructura se mantienen sin cambios en esta corrección.
+
+Cada mutación se aplicó por separado a una copia limpia del árbol de Git. Se fijó `PYTHONPATH` a `src` y la raíz de esa copia, se comprobó la ruta de importación del módulo y se ejecutó el mismo archivo de pruebas antes y después, sin caché de pytest ni bytecode.
+
+| Caso | Control previo | Mutación detectada |
+| --- | --- | --- |
+| F1 · Y2 | 17 pruebas aprobadas | `test_extend_retention_guards_version_without_governance_bypass_or_shortening` falló al devolver `True` con la fecha ya cubierta. La prueba también exige `True` al ampliar la retención. |
+| F2 · Y7 | 12 pruebas aprobadas | `test_admission_sweep_counts_only_confirmed_deletions` detectó dos borrados contabilizados frente a uno confirmado cuando falló el de la decisión. |
+
+En el control de F2 se registró una sola `AdmissionSweepFailure` y quedó únicamente `decision.json`. La siguiente pasada borró esa versión, contabilizó una eliminación y dejó el prefijo vacío. Estas pruebas locales no demuestran capacidad ni retención efectiva en AWS.
+
+Verificación tras F1 y F2 con Ruff y formato correctos, mypy estricto sin errores en 684 archivos, 1.279 pruebas aprobadas y 37 de integración excluidas. Síntesis local sin credenciales con destinos de ejemplo y sin consultas externas.

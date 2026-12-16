@@ -19,6 +19,8 @@ from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.composition import admission_sweep
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.objects.object_ref import ObjectRef
+from invoicing.ports.objects.object_unavailable import ObjectUnavailable
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_invoice_admission import SCOPE
@@ -169,3 +171,36 @@ def test_admission_sweep_reports_deleted_and_extended_versions() -> None:
         call("AdmissionVersionsDeleted", 0, MetricUnit.Count),
         call("AdmissionRetentionExtended", 0, MetricUnit.Count),
     ]
+
+
+def test_admission_sweep_counts_only_confirmed_deletions() -> None:
+    objects = MemoryObjectStore()
+    state = MemoryStateStore()
+    observer = RecordingTransitionObserver()
+    expiry = START + timedelta(days=97)
+    prefix = admission_prefix(SCOPE.target, OWNER)
+    objects.put_if_absent(prefix + "/anchor.json", b"{}", retain_until=expiry)
+    AdmissionJournal(objects, MemoryClock(START)).record(
+        SCOPE.target, OWNER, AdmissionDecision(DecisionOutcome.ABANDONED, decided_at=START)
+    )
+    delete = objects.delete_version
+
+    def fail_on_decision(reference: ObjectRef) -> None:
+        if reference.key == prefix + "/decision.json":
+            raise ObjectUnavailable()
+        delete(reference)
+
+    sweep = AdmissionSweep(objects, state, expiry, observer)
+    with patch.object(objects, "delete_version", side_effect=fail_on_decision):
+        assert sweep.scan(SCOPE.environment, "", lambda: True) is None
+    assert sweep.deleted == 1
+    assert observer.metrics == ["AdmissionSweepFailure"]
+    assert [version.reference.key for version in objects.versions(prefix)] == [
+        prefix + "/decision.json"
+    ]
+
+    retry = AdmissionSweep(objects, state, expiry, observer)
+    assert retry.scan(SCOPE.environment, "", lambda: True) is None
+    assert retry.deleted == 1
+    assert not tuple(objects.versions(prefix))
+    assert observer.metrics == ["AdmissionSweepFailure"]
