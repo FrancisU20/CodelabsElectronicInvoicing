@@ -414,3 +414,4 @@
 | §7.1, §8 | Plazo de grupo, cursor y liberación del lease | `test_round_defers_positions_after_the_deadline`, `test_window_stops_between_pages_at_the_deadline_and_releases_the_lease` |
 | §7.1, §10.4 | Aislamiento de posiciones y eventos en vuelo | `test_round_isolates_a_failing_position_and_continues`, `test_legacy_position_event_reconciles_its_position` |
 | §8, §11 | Concurrencia y alarmas del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency`, `test_reconciler_throttles_and_event_age_are_alarmed` |
+| §7.1, §8, §10.4 | Reserva, rotación de WATCH y plazo por modo | `test_round_keeps_watch_progress_under_sustained_work`, `test_round_defers_positions_after_the_deadline` |
