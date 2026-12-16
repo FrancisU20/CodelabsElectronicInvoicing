@@ -20,6 +20,7 @@ from invoicing.application.dispatch.rejection_monitor import RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import DUE_SHARDS, DUE_TIME, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
+from invoicing.application.reconcile_failure import isolate_record
 from invoicing.application.reconciliation_window import ReconciliationWindow
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
@@ -112,7 +113,10 @@ def _sample_control(runtime: Runtime) -> None:
 
 
 def _watch_admissions(runtime: Runtime, keys: tuple[StateKey, ...]) -> None:
-    tuple(map(lambda key: _watch_record(runtime, key), keys))
+    def visit(key: StateKey) -> None:
+        isolate_record(key, runtime.observer, lambda: _watch_record(runtime, key))
+
+    tuple(map(visit, keys))
 
 
 def _watch_record(runtime: Runtime, key: StateKey) -> None:

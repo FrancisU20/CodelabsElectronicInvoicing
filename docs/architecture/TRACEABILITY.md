@@ -406,3 +406,4 @@
 | §7.5, §9, §12 | Protección contra bypass, borrado exclusivo y réplica a 120 días | `test_admission_retention_cannot_be_bypassed`, `test_only_the_sweeper_deletes_admission_versions`, `test_replicated_admissions_outlive_object_lock_and_pitr` |
 | §7.4, §7.5, §13 | Versiones sin decisión, abandono, sustitución y propietario inactivo | `test_admission_sweep_preserves_the_final_window_and_deletes_versions` |
 | §4.1, §6.2, §7.4.3 | El escritor obsoleto conserva el avance ajeno | `test_stale_enumerator_cannot_advance_the_restore_cursor` |
+| §7.1, §8, §10.4 | WATCH continúa tras una admisión ilegible del mismo shard y registra un único fallo sanitizado | `test_watch_page_isolates_a_failing_admission` |
