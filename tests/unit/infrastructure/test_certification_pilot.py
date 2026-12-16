@@ -5,8 +5,10 @@ import pytest
 from aws_cdk.assertions import Template
 
 from infra.app import create_app
+from infra.pilot_api import API_ROUTES, CERTIFICATION_ROUTES
 from infra.settings import Targets
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
+from invoicing.handlers.m2m_route import READ, WRITE
 from tests.unit.infrastructure.test_stage2 import _template
 
 
@@ -53,6 +55,10 @@ def test_certification_pilot_isolates_interactive_issuance(monkeypatch: pytest.M
         for stage, name in other_stages
     )
     template = _template(pilot, "ProdStage", "certification")
+    assert all(
+        template.get_resource_id(kind) == disabled.get_resource_id(kind)
+        for kind in ("AWS::ApiGatewayV2::Api", "AWS::Cognito::UserPool")
+    )
     _check_access(template)
     _check_workers(template)
 
@@ -65,6 +71,12 @@ def _check_access(template: Template) -> None:
         "AWS::ApiGatewayV2::Authorizer", {"JwtConfiguration": {"Audience": [{"Ref": client}]}}
     )
     routes = template.find_resources("AWS::ApiGatewayV2::Route")
+    assert API_ROUTES.keys() >= CERTIFICATION_ROUTES
+    assert all(
+        route["Properties"]["AuthorizationScopes"]
+        == [READ if route["Properties"]["RouteKey"].startswith("GET ") else WRITE]
+        for route in routes.values()
+    )
     assert all(route["Properties"]["AuthorizationType"] == "JWT" for route in routes.values())
     assert {route["Properties"]["RouteKey"] for route in routes.values()} == {
         "GET /v1/documents/{documentId}",
@@ -101,10 +113,7 @@ def _check_workers(template: Template) -> None:
     }
     rules = template.find_resources("AWS::Events::Rule")
     assert [
-        name
-        for name, rule in rules.items()
-        if rule["Properties"].get("State") == "ENABLED"
-        and "ScheduleExpression" in rule["Properties"]
+        name for name, rule in rules.items() if rule["Properties"].get("State") != "DISABLED"
     ] == [
         template.get_resource_id(
             "AWS::Events::Rule", {"Properties": {"ScheduleExpression": "rate(1 minute)"}}
