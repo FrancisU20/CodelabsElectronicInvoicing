@@ -399,7 +399,7 @@ El feed contenía 1.160 posiciones consecutivas de 21.719 a 22.878 sin ORDER_HOL
 
 **L2.** GetFunctionRecursionConfig devolvió Terminate en issue-bulk, issue-interactive y authorization-poller. Devolvió Allow en reconciler, batch-importer y admission-sweeper.
 
-**L3.** Para e43939fc9f44, turno 96, intent_processed registró PUBLICATION_PENDING a las 14:39:35.517 en la recepción 1 con 2 s de visibilidad y RETRY a las 14:39:42.668 en la recepción 2 sin acortamiento. Sin dispatch_deferred correlacionado. FeedWriteConflict en el consumidor a las 14:39:26.063, 14:39:34.845 y 14:39:42.661. LastModified de result.json por HeadObject a las 14:39:43, con precisión de segundos. La lectura fuerte del intento dio sendLeaseUntil a las 14:41:11.764.
+**L3.** Para e43939fc9f44, turno 96, intent_processed registró PUBLICATION_PENDING a las 14:39:35.517 en la recepción 1 con 2 s de visibilidad y RETRY a las 14:39:42.668 en la recepción 2 sin acortamiento. Sin dispatch_deferred correlacionado. FeedWriteConflict en el consumidor a las 14:39:26.063, 14:39:34.845 y 14:39:42.661. En el mismo flujo de logs, el tercer conflicto y el RETRY están entre el mismo inicio de invocación a las 14:39:41.512 y su fin a las 14:39:42.670. El siguiente dispatch_deferred pertenece a otra invocación. LastModified de result.json por HeadObject a las 14:39:43, con precisión de segundos. La lectura fuerte del intento dio sendLeaseUntil a las 14:41:11.764.
 
 **L4.** Entre 14:35 y 17:23, correlación por traza de los logs del consumidor. Cada huella tuvo 16 intent_processed RETRY en recepción 1 y 16 dispatch_deferred por slot. Última actividad de 69968f5ee564 a las 14:40:04.095 y de eac2d31745d3 a las 14:40:19.255.
 
