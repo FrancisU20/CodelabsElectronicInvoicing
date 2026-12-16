@@ -89,8 +89,10 @@ def _group(
 ) -> None:
     deadline = runtime.clock.now() + RECONCILE_GROUP_BUDGET
 
-    def execute(shard: int, monitor: bool) -> int:
-        return _position(runtime, reconciler, ReconcileCursor(shard, monitor=monitor), deadline)
+    def execute(shard: int, monitor: bool, mode_deadline: datetime) -> int:
+        return _position(
+            runtime, reconciler, ReconcileCursor(shard, monitor=monitor), mode_deadline
+        )
 
     visited, deferred, failed, pages = worker.run(event.group, deadline, execute)
     if deferred:

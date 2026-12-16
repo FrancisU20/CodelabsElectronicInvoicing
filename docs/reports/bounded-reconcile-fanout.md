@@ -38,3 +38,17 @@ La reversión requiere pausar y drenar los eventos de grupo antes de volver al c
 ## Preguntas para el arquitecto
 
 Verificar el corte entre páginas, el aislamiento y la prioridad de WORK si WATCH queda diferido. Antes del segundo despliegue corresponde revisar el cambio y cerrar la recuperación. Tras desplegar se requieren 60 minutos con cinco invocaciones y 32 posiciones visitadas por minuto, edad máxima menor a 60 s, sin throttles, descartes, errores, fallos de registro, posiciones diferidas ni mensajes nuevos en la DLQ. Ninguna prueba local demuestra capacidad en AWS.
+
+## Correcciones F-1 a F-3
+
+[Dictamen de #195](../reviews/issue-195.md#hallazgos). Base `ed6753b`. El grupo deja de iniciar WORK a los 30 s y permite iniciar WATCH hasta los 40 s. Cada ventana recibe el plazo de su modo. Una página en curso puede sobrepasar el corte. Con el reloj sintético, WORK visitó 0 y 4 durante el primer minuto y WATCH avanzó con su propio plazo. El segundo minuto WATCH comenzó por 4.
+
+Cada mutación usó una copia independiente de git archive, PYTHONPATH local, origen de importación verificado, sin bytecode ni caché y con control positivo previo.
+
+| Mutación | Prueba | Control | Fallos del mutante |
+|---|---|---:|---:|
+| F-1 · WORK sin reserva | `test_round_keeps_watch_progress_under_sustained_work` | 1 | 1 |
+| X1 · WATCH sin rotación | `test_round_keeps_watch_progress_under_sustained_work` | 1 | 1 |
+| X12 · deadline=None | `test_round_defers_positions_after_the_deadline` | 2 | 2 |
+
+Ruff sin hallazgos, formato conforme en 856 archivos, mypy estricto sin errores en 687, pytest sin integración con 1.300 aprobadas y 37 excluidas. Guard sin hallazgos. Síntesis con destinos de ejemplo, sin credenciales ni lookups. Frente a dev solo cambiaron Code y el metadato de paquete de 17 funciones en cada una de las tres Stage 2. Las otras siete plantillas son idénticas. Sin despliegue. Ninguna prueba local demuestra capacidad en AWS.
