@@ -140,3 +140,38 @@ A las 03:44:28 UTC, RestoreInventoryAccess falló con HTTP 403 AccessDenied en i
 A las 03:47:16 UTC Foundation terminó en UPDATE_ROLLBACK_COMPLETE. Tras la reversión, los recursos de las cuatro plantillas coincidieron de nuevo con la síntesis de 1e21bdd. Los UUID y estados de los mappings se conservaron, ReconcileDue siguió deshabilitada y las alarmas mantuvieron sus estados. Las versiones del anchor y de la decisión seguían siendo las mismas. Tras vencer la visibilidad de las lecturas, las colas afectadas mantenían 42.626, 1 y 30 mensajes visibles respectivamente, sin mensajes en vuelo ni retrasados.
 
 No se desplegó Stage 2 ni se reanudó el consumo masivo. Quedan pendientes el drenaje y la conciliación por clave, serie, feed e intención, el cierre y la verificación de retención hasta closedAt más 90 días, las DLQ, las alarmas, el consumo y la primera ejecución del barrido en las 24 horas siguientes a su despliegue. No se inició el segundo despliegue, la escalera ni P-15. Esta evidencia documenta el bloqueo y no acredita capacidad ni retención efectiva.
+
+### Reintento de recuperación · 16 de diciembre de 2026 UTC
+
+Autorización del 15 de diciembre, hora de Ecuador. STS confirmó el perfil de dev. Se mantuvo el worktree limpio y separado en `4f88466`. El diff de las cuatro stacks coincidió byte a byte con el del intento anterior. Se reutilizó el mismo ensamblado, sin variable de corte, sin los cambios de #182 y #183. Las huellas de las versiones del anchor y la decisión coincidieron con las iniciales. Cero versiones de admissions/ con más de 96 días. Correo OPEN.
+
+Se agregó al rol de ejecución de CloudFormation de dev la política en línea `InvoicingDevFoundationRestoreInventoryLifecycle`, limitada al nombre físico generado de RestoreInventoryAccess de Foundation, con el sufijo variable de doce caracteres. Incluye creación, consulta, eliminación, gestión de versiones y etiquetas. La simulación del rol permitió las diez acciones sobre ese patrón y las denegó sobre el recurso de control. AttachRolePolicy quedó denegada en ambos. Se verificó que la política de inventario creada no tiene adjuntos. El ajuste se hizo en el rol de dev y no está incorporado en el generador local de bootstrap.
+
+Se repitieron las lecturas fuertes antes del reintento. Coincidieron las 10.000 filas, los estados de sus documentos, el feed, las cuatro series y las 9.716 intenciones INVOICE en PUBLISHED. Las 288 claves autorizadas tenían una recepción cada una. Las profundidades, los estados de los mappings y las alarmas coincidían con la fotografía anterior. Edades en segundos de la cola masiva y las DLQ masiva y del reconciliador, respectivamente, 38.148, 39.051 y 37.856. Cero en las otras nueve colas.
+
+Foundation y Stage 2 terminaron en UPDATE_COMPLETE en ese orden. Sus recursos de plantilla coincidieron con los sintetizados. Los mappings conservaron sus UUID y estados. ReconcileDue permaneció deshabilitada. A las 03:58:16 UTC se solicitó habilitar únicamente issue-bulk con concurrencia máxima 2. BulkPressure ya estaba en ALARM desde las 03:56:47 UTC.
+
+### Detención por presión sostenida
+
+Muestras en UTC. Profundidades aproximadas de issue-bulk en orden visible, en vuelo y retrasada. Los pares de las cuatro series representan nextToDispatch y turnVersion.
+
+| Hora | Cola | Series | lastSeq | AUTHORIZED |
+| --- | --- | --- | ---: | ---: |
+| 03:58:12 | 42.626 / 0 / 0 | 70/139, 74/146, 74/147, 74/147 | 21.719 | 288 |
+| 04:03:16 | 39.912 / 23 / 2 | 86/170, 77/153, 74/147, 74/147 | 21.834 | 307 |
+| 04:08:16 | 36.472 / 42 / 1 | 124/247, 77/153, 74/147, 77/152 | 22.075 | 345 |
+| 04:11:44 | 34.518 / 41 / 1 | 132/263, 92/183, 74/147, 85/169 | 22.264 | 375 |
+
+A las 04:11:48 UTC BulkPressure superó 15 minutos continuos en ALARM. Se solicitó la pausa inmediata y se confirmó issue-bulk Disabled y ReconcileDue DISABLED. La cola no llegó al umbral para habilitar la regla. En infra/stage2_queues.py la profundidad máxima superior a 20.000 basta por sí sola para activar la alarma aunque haya progreso. La reducción de mensajes no alcanzó ese límite. No se modificó la alarma ni se reinició su ventana.
+
+CloudWatch, consulta a las 04:12:58 UTC con inicio a las 03:58:16 y periodos de un minuto. Valores disponibles, sujetos a retraso de publicación y redondeo temporal de la consulta.
+
+- Cola masiva con 306 enviados, 8.739 recibidos y 8.659 eliminados. Lambda issue-bulk con 8.739 invocaciones, 799.694 ms de duración acumulada, cero Errors y un Throttle.
+- Tabla de dev con 84.158 unidades de lectura y 113.592 de escritura. Incluye observación y actividad concurrente. No es coste exclusivo del lote.
+- BulkFiscalProgress 91, FeedWriteConflict 16, sin fallos observados de IntentConsumerFailure ni ReconcileRecordFailure.
+- Se observaron en ALARM BulkPressure, FeedWriteConflict, SoapLimiterSaturated, issue-bulk por throttling y las dos alarmas previas de DLQ. No se cumple require_alarms_ok.
+- Tras la pausa, 34.222 visibles, 28 en vuelo y 2 retrasados en issue-bulk, cuatro en vuelo en authorization-poller. Las DLQ de issue-bulk y reconciler conservaban 1 y 30 visibles, sin nuevos mensajes observados. Las otras ocho colas estaban vacías. No se movieron ni eliminaron mensajes de DLQ.
+
+Dos comprobaciones posteriores a la pausa encontraron 10.000 filas y documentos correspondientes, sin discrepancias de estado, sin cambios de secuencial ni sustitución de claves existentes. De las 380 claves recibidas por el simulador, todas con una única recepción, 375 estaban AUTHORIZED, cuatro AUTH_PENDING y una SUBMITTING. Esta última requiere conciliación de su resultado antes de considerar cualquier retransmisión. Las demás filas eran 9.616 ORDER_HOLD, tres NUMBER_CLAIMED y una ACCEPTED. Se observaron 1.820 intenciones INVOICE en PUBLISHED y cuatro series con intento en vuelo. La tercera serie conservó el cursor inicial. El avance de lastSeq no acredita por sí solo la continuidad del feed.
+
+**Recuperación pendiente.** No hay closedAt. Las versiones del anchor y la decisión se conservan, pero falta probar su retención hasta 90 días después del cierre. La regla diaria del barrido quedó habilitada sin invocación observada al corte. Su primera ejecución y el resto de los criterios operativos siguen pendientes. Antes de otra ventana se requiere una estrategia de drenaje compatible con la parada de 15 minutos de [4d](../reviews/block-4d.md#condiciones-exactas-para-recuperar-el-incidente-de-dev). No se ejecutó el despliegue de guardas, la escalera ni P-15.
