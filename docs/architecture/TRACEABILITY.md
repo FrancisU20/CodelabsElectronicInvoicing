@@ -407,4 +407,6 @@
 | §7.4, §7.5, §13 | Versiones sin decisión, abandono, sustitución y propietario inactivo | `test_admission_sweep_preserves_the_final_window_and_deletes_versions` |
 | §4.1, §6.2, §7.4.3 | El escritor obsoleto conserva el avance ajeno | `test_stale_enumerator_cannot_advance_the_restore_cursor` |
 | §7.1, §8, §10.4 | WATCH continúa tras una admisión ilegible del mismo shard y registra un único fallo sanitizado | `test_watch_page_isolates_a_failing_admission` |
+| §8, §11 | Presión, rezago y saturación por carril | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure`, `test_bulk_backlog_alarm_tracks_depth_level`, `test_bulk_saturation_does_not_raise_the_interactive_alarm` |
+| §6.1, §11 | Conflictos por escritura confirmada | `test_feed_writes_are_counted_only_after_commit`, `test_feed_conflict_alarm_uses_conflicts_per_write` |
 | §1.2, §9 | Política de inventario de Foundation por cuenta, sin permisos de vinculación | `test_execution_policy_covers_foundation_managed_policies` |

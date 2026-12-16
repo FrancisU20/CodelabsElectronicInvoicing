@@ -133,18 +133,19 @@ def _monitor_bulk(scope: Construct, deployment: str, queue: sqs.Queue, topic: sn
         period=window,
         statistic="Sum",
     )
+    depth = queue.metric_approximate_number_of_messages_visible(statistic="Maximum", period=window)
+    backlog_limit = 2 * MANIFEST_MAX_ROWS
+    _monitor_backlog(scope, depth, backlog_limit, topic)
     pressure = cloudwatch.MathExpression(
-        expression=f"IF((depth > {2 * MANIFEST_MAX_ROWS}) OR "
-        "((sent > 3 * deleted) AND (depth > 1000)) OR "
+        expression=f"IF(((depth > {backlog_limit}) AND (FILL(deleted, 0) < 2 * FILL(sent, 0))) OR "
+        "((FILL(sent, 0) > 3 * FILL(deleted, 0)) AND (depth > 1000)) OR "
         f"((depth > 0) AND (age >= {PUBLICATION_SECONDS}) "
         "AND (FILL(progress, 0) < 1)), 1, 0)",
         using_metrics={
             "age": queue.metric_approximate_age_of_oldest_message(
                 statistic="Maximum", period=window
             ),
-            "depth": queue.metric_approximate_number_of_messages_visible(
-                statistic="Maximum", period=window
-            ),
+            "depth": depth,
             "progress": progress,
             "sent": queue.metric_number_of_messages_sent(statistic="Sum", period=window),
             "deleted": queue.metric_number_of_messages_deleted(statistic="Sum", period=window),
@@ -161,3 +162,18 @@ def _monitor_bulk(scope: Construct, deployment: str, queue: sqs.Queue, topic: sn
         treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
     )
     alarm.add_alarm_action(actions.SnsAction(topic))
+
+
+def _monitor_backlog(
+    scope: Construct, depth: cloudwatch.Metric, backlog_limit: int, topic: sns.ITopic
+) -> None:
+    backlog = cloudwatch.Alarm(
+        scope,
+        "BulkBacklog",
+        metric=depth,
+        threshold=backlog_limit,
+        evaluation_periods=3,
+        comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_THRESHOLD,
+        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+    )
+    backlog.add_alarm_action(actions.SnsAction(topic))

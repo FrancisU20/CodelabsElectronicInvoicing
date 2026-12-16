@@ -268,3 +268,23 @@ def test_single_issuer_slot_keeps_bulk_progress() -> None:
     assert rig.limiter.acquire(checkout) is None
     rig.limiter.release(bulk, lease)
     assert rig.limiter.acquire(checkout)
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("lane", "metric"),
+    [
+        (DispatchLane.INTERACTIVE, "SoapLimiterSaturated"),
+        (DispatchLane.BULK, "BulkSoapLimiterSaturated"),
+    ],
+)
+def test_bulk_saturation_does_not_raise_the_interactive_alarm(
+    lane: DispatchLane, metric: str
+) -> None:
+    settings = DispatchSettings(2, 1, 0, 2, 2, 0, 1)
+    rig = LimiterRig(settings)
+    observer = RecordingTransitionObserver()
+    limiter = SoapLimiter(rig.state, rig.clock, settings, observer)
+    assert limiter.acquire(rig.ready("holder", ISSUERS[0], lane)) is not None
+    assert limiter.acquire(rig.ready("waiting", ISSUERS[0], lane)) is None
+    assert observer.metrics == [metric]

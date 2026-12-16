@@ -29,7 +29,6 @@ STATE_ALARMS = (
     "SigningBlocked",
     "UNCERTAIN",
     "DEFERRED_QUOTA",
-    "FeedWriteConflict",
     ISSUER_EMAIL_SUSPENDED,
     BrevoBalanceUnavailable.INVALID,
 )
@@ -44,6 +43,7 @@ def create_alarms(
     brevo_capacity: int,
 ) -> None:
     alarms = (
+        _feed_conflicts(scope, deployment),
         *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
         _alarm(
             scope,
@@ -73,6 +73,21 @@ def create_alarms(
     )
     action = actions.SnsAction(alarm_topic)
     tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))
+
+
+def _feed_conflicts(scope: Construct, deployment: str) -> cw.Alarm:
+    conflicts = "FeedWriteConflict"
+    pressure = cw.MathExpression(
+        expression=(
+            "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
+        ),
+        using_metrics={
+            "conflicts": _metric(deployment, conflicts),
+            "writes": _metric(deployment, "FeedWrite"),
+        },
+        period=Duration.minutes(5),
+    )
+    return _alarm(scope, conflicts, pressure, 1, periods=3)
 
 
 def monitor_staging(scope: Construct, bucket: str, topic: sns.ITopic) -> None:
@@ -133,7 +148,7 @@ def _metric(deployment: str, metric: str, *, statistic: str = "Sum") -> cw.Metri
 def _alarm(
     scope: Construct,
     name: str,
-    metric: cw.Metric,
+    metric: cw.IMetric,
     threshold: float,
     *,
     periods: int = 1,
