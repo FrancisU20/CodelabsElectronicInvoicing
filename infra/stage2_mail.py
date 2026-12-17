@@ -150,6 +150,7 @@ def wire_brevo_reconciliation(
     events.Rule(
         scope,
         "ReconcileBrevoCredits",
+        rule_name=target.rule_name("reconcile-brevo-credits"),
         enabled=target.name == "dev",
         schedule=events.Schedule.rate(Duration.hours(1)),
         targets=[

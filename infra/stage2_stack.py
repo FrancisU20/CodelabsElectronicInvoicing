@@ -203,6 +203,7 @@ class Stage2Stack(Stack):
         rule = events.Rule(
             self,
             "AdmissionSweep",
+            rule_name=target.rule_name("admission-sweep"),
             enabled=target.active,
             schedule=events.Schedule.rate(Duration.days(1)),
         )
@@ -255,6 +256,7 @@ class Stage2Stack(Stack):
         events.Rule(
             self,
             "ReconcileDue",
+            rule_name=target.rule_name("reconcile-due"),
             enabled=target.interactive,
             schedule=events.Schedule.rate(Duration.minutes(1)),
             targets=[

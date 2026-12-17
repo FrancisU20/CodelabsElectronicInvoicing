@@ -1,7 +1,7 @@
 from infra.certification_grants import Grant, allow, document
 from infra.certification_scope import (
     ENVIRONMENT,
-    FOUNDATION_OWNER,
+    KEY_SCOPE,
     PREFIX,
     READER,
     READER_LIMIT,
@@ -48,8 +48,8 @@ def _workers(scope: CertificationScope) -> Grant:
         allow("ssm:GetParameter", scope.regional("ssm", f"parameter/invoicing/{ENVIRONMENT}/*")),
         allow(
             "kms:Decrypt kms:Encrypt kms:GenerateDataKey",
-            scope.regional("kms", "key/*"),
-            FOUNDATION_OWNER,
+            scope.key(),
+            KEY_SCOPE,
         ),
         allow("lambda:InvokeFunction", scope.regional("lambda", f"function:{PREFIX}-*")),
         allow(
@@ -77,7 +77,7 @@ def _reader(scope: CertificationScope) -> Grant:
     return document(
         allow("s3:GetObject", f"{scope.bucket(StorageKind.CERTIFICATES)}/{path}"),
         allow("ssm:GetParameter", scope.regional("ssm", parameter)),
-        allow("kms:Decrypt", scope.regional("kms", "key/*"), FOUNDATION_OWNER),
+        allow("kms:Decrypt", scope.key(certificate=True), KEY_SCOPE),
     )
 
 
@@ -93,6 +93,6 @@ def _replication(scope: CertificationScope) -> Grant:
         ),
         allow("s3:GetBucketVersioning", destination),
         allow(" ".join(REPLICA_WRITES), [f"{bucket}/*" for bucket in destination]),
-        allow("kms:Decrypt", scope.regional("kms", "key/*"), FOUNDATION_OWNER),
+        allow("kms:Decrypt", scope.key(), KEY_SCOPE),
         allow("kms:Encrypt kms:Decrypt", scope.targets.certification_key_arn),
     )

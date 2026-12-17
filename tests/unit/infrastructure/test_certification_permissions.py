@@ -31,7 +31,11 @@ pytestmark = pytest.mark.arch("§1.1 §1.2")
 @pytest.fixture
 def scope(monkeypatch: pytest.MonkeyPatch) -> CertificationScope:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    return CertificationScope(Targets.from_environment())
+    return CertificationScope(
+        Targets.from_environment(),
+        "00000000-0000-4000-8000-000000000001",
+        "00000000-0000-4000-8000-000000000002",
+    )
 
 
 def _grants(policy: Grant, action: str) -> list[CertificationStatement]:
@@ -93,6 +97,7 @@ def test_roles_require_their_own_boundary_and_limited_delegation(
             for resource in ("Route", "Authorizer", "Integration", "Stage")
         )
     _check_coverage(stage, certification_foundation)
+    _check_rule_scope(scope, stage)
 
     roles = [
         role["Properties"]
@@ -239,3 +244,79 @@ RESOURCE_TYPES = {
         "AWS::SQS::QueuePolicy",
     },
 }
+
+
+def test_imported_keys_restrict_each_role_to_its_purpose(
+    scope: CertificationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def inventory(target: CertificationScope, operation: list[str]) -> str:
+        if operation[0] == "sts":
+            return target.account
+        assert operation[3] == "invoicing-certification-foundation"
+        return (
+            f"CertificateKeyF39219A0\t{scope.certificate_key_id}\n"
+            f"DataKey17AFBB84\t{scope.data_key_id}"
+        )
+
+    monkeypatch.setattr(certification_policy, "_read", inventory)
+    receipts = [scope.key(), scope.key(certificate=True)]
+    verified = certification_policy.imported_keys(CertificationScope(scope.targets), receipts)
+    bundle = policies(verified, None)
+    foundation = bundle["CertificationFoundation"]
+    assert not _grants(foundation, "kms:CreateKey")
+    assert not _grants(foundation, "kms:TagResource")
+    assert not _grants(foundation, "kms:PutKeyPolicy")
+    (metadata,) = _grants(foundation, "kms:DescribeKey")
+    assert metadata["Resource"] == receipts
+    assert metadata["Condition"] == {
+        "StringEquals": {"aws:ResourceTag/InvoicingScope": "invoicing-certification"}
+    }
+    assert _grants(bundle[WORKER_LIMIT], "kms:Decrypt")[0]["Resource"] == [scope.key()]
+    assert _grants(bundle[READER_LIMIT], "kms:Decrypt")[0]["Resource"] == [
+        scope.key(certificate=True)
+    ]
+    assert {
+        path
+        for grant in _grants(bundle[REPLICA_LIMIT], "kms:Decrypt")
+        for path in grant["Resource"]
+    } == {scope.key(), scope.targets.certification_key_arn}
+
+
+@pytest.mark.parametrize("identifier", ["", "*", "00000000-0000-4000-8000-000000000001"])
+def test_invalid_or_reused_key_cannot_generate_permissions(
+    scope: CertificationScope, identifier: str
+) -> None:
+    with pytest.raises(ValueError):
+        policies(replace(scope, certificate_key_id=identifier), None)
+
+
+def test_swapped_key_receipts_cannot_authorize_the_stack(
+    scope: CertificationScope, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inventory = iter(
+        [
+            scope.account,
+            f"DataKey17AFBB84 {scope.data_key_id}\n"
+            f"CertificateKeyF39219A0 {scope.certificate_key_id}",
+        ]
+    )
+    monkeypatch.setattr(certification_policy, "_read", lambda *_arguments: next(inventory))
+    with pytest.raises(ValueError, match="provisioning records"):
+        certification_policy.imported_keys(scope, [scope.key(certificate=True), scope.key()])
+
+
+def _check_rule_scope(scope: CertificationScope, stage: Template) -> None:
+    processing = policies(scope, None)["CertificationProcessing"]
+    (grant,) = _grants(processing, "events:DescribeRule")
+    names = {
+        rule["Properties"]["Name"] for rule in stage.find_resources("AWS::Events::Rule").values()
+    }
+    assert len(names) == 3
+    assert all(
+        len(name) <= 64
+        and any(
+            fnmatchcase(scope.regional("events", f"rule/{name}"), pattern)
+            for pattern in grant["Resource"]
+        )
+        for name in names
+    )
