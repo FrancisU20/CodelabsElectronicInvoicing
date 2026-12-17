@@ -1,8 +1,8 @@
-from infra.bootstrap_policy import KEY_MANAGEMENT_ACTIONS, RESTORE_POLICY_ACTIONS
+from infra.bootstrap_policy import RESTORE_POLICY_ACTIONS
 from infra.certification_grants import Grant, allow, document
 from infra.certification_scope import (
-    FOUNDATION_OWNER,
     FUNCTIONS,
+    KEY_SCOPE,
     PREFIX,
     READER,
     READER_LIMIT,
@@ -109,27 +109,10 @@ def foundation(scope: CertificationScope) -> Grant:
             scope.regional("dynamodb", f"table/{PREFIX}"),
         ),
         allow(
-            "kms:CreateKey",
-            "*",
-            {
-                "StringEquals": {
-                    "aws:RequestedRegion": scope.region,
-                    "aws:RequestTag/InvoicingScope": PREFIX,
-                }
-            },
+            "kms:DescribeKey kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListResourceTags",
+            [scope.key(), scope.key(certificate=True)],
+            KEY_SCOPE,
         ),
-        allow(
-            "kms:TagResource",
-            "*",
-            {
-                "StringEquals": {
-                    "aws:RequestTag/aws:cloudformation:stack-name": CERTIFICATION_FOUNDATION,
-                    "aws:RequestTag/InvoicingScope": PREFIX,
-                    "aws:RequestedRegion": scope.region,
-                }
-            },
-        ),
-        allow(" ".join(KEY_MANAGEMENT_ACTIONS), scope.regional("kms", "key/*"), FOUNDATION_OWNER),
     )
 
 
