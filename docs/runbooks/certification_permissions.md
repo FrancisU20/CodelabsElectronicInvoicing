@@ -24,7 +24,7 @@ policy_directory=$(mktemp -d)
 uv run --locked python -m infra.certification_policy initial < "$key_inventory" > "$policy_directory/initial.json"
 ```
 
-El JSON agrupa siete documentos independientes por nombre. Revisar cada documento con IAM Access Analyzer antes de instalarlo. Extraer cada valor por separado. Ante error de validación o discrepancia con el inventario, detenerse.
+El JSON agrupa siete documentos independientes por nombre. Revisar cada documento con IAM Access Analyzer antes de instalarlo. Extraer cada valor por separado. Ante una discrepancia con el inventario o un error de validación, detenerse. La única excepción autorizada para el piloto de #77 corresponde al hallazgo INVALID_ACTION de Access Analyzer para `apigateway:TagResource` en CertificationAccess del modo deployed. Se aplica solo después de revisión independiente. Comprobar que el único recurso de la sentencia es la colección de etapas de la API física verificada, que la región está condicionada y que no hay comodines. Comprobar que el documento sin esa sentencia coincide con la versión revisada anterior y pasa la validación. Si hay otro hallazgo, detenerse. La excepción termina cuando el validador reconozca la acción.
 
 | Aplicación | Documentos |
 |---|---|

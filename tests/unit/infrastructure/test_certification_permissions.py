@@ -320,3 +320,14 @@ def _check_rule_scope(scope: CertificationScope, stage: Template) -> None:
         )
         for name in names
     )
+
+
+def test_stage_tagging_requires_the_verified_collection_and_region(
+    scope: CertificationScope,
+) -> None:
+    action = "apigateway:TagResource"
+    assert not _grants(access(scope, None), action)
+    (grant,) = _grants(access(scope, "abcdefghij"), action)
+    assert grant["Resource"] == [f"arn:aws:apigateway:{scope.region}::/apis/abcdefghij/stages"]
+    assert grant["Condition"] == {"StringEquals": {"aws:RequestedRegion": scope.region}}
+    assert grant["Action"] == [action]
