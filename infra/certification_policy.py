@@ -1,17 +1,21 @@
 from collections.abc import Sequence
+from dataclasses import replace
 from json import dumps
 from re import fullmatch
 from subprocess import run
-from sys import argv
+from sys import argv, stdin
 
 from infra.certification_boundaries import boundaries
 from infra.certification_execution import foundation, identities, processing
 from infra.certification_grants import Grant, allow, document
 from infra.certification_scope import PREFIX, STAGE, STAGE_OWNER, CertificationScope
 from infra.certification_statement import CertificationStatement
+from infra.deployment_names import CERTIFICATION_FOUNDATION
 from infra.settings import Targets
 
 PROFILE = "codelabs-invoicing-prod"
+DATA_KEY = "DataKey17AFBB84"
+CERTIFICATE_KEY = "CertificateKeyF39219A0"
 POOL_ACTIONS = (
     "cognito-idp:DescribeUserPool cognito-idp:UpdateUserPool cognito-idp:DeleteUserPool "
     "cognito-idp:CreateUserPoolClient cognito-idp:DescribeUserPoolClient "
@@ -140,10 +144,41 @@ def _read(scope: CertificationScope, operation: Sequence[str]) -> str:
     return completed.stdout.strip()
 
 
-def deployed_api(scope: CertificationScope) -> str:
+def _verify_account(scope: CertificationScope) -> None:
     account = _read(scope, ["sts", "get-caller-identity", "--query", "Account"])
     if account != scope.account:
         raise ValueError("Unexpected certification account")
+
+
+def imported_keys(scope: CertificationScope, receipts: Sequence[str]) -> CertificationScope:
+    _verify_account(scope)
+    inventory = _read(
+        scope,
+        [
+            "cloudformation",
+            "list-stack-resources",
+            "--stack-name",
+            CERTIFICATION_FOUNDATION,
+            "--query",
+            "StackResourceSummaries[?ResourceType=='AWS::KMS::Key' && "
+            "contains(['IMPORT_COMPLETE','UPDATE_COMPLETE'],ResourceStatus)]."
+            "[LogicalResourceId,PhysicalResourceId]",
+        ],
+    )
+    entries = [line.split() for line in inventory.splitlines()]
+    if len(entries) != 2 or any(len(entry) != 2 for entry in entries):
+        raise ValueError("Unexpected certification key inventory")
+    keys = {name: physical for name, physical in entries}
+    if keys.keys() != {DATA_KEY, CERTIFICATE_KEY}:
+        raise ValueError("Unexpected certification logical keys")
+    verified = replace(scope, data_key_id=keys[DATA_KEY], certificate_key_id=keys[CERTIFICATE_KEY])
+    if list(receipts) != [verified.key(), verified.key(certificate=True)]:
+        raise ValueError("Certification keys do not match provisioning records")
+    return verified
+
+
+def deployed_api(scope: CertificationScope) -> str:
+    _verify_account(scope)
     return _read(
         scope,
         [
@@ -172,7 +207,9 @@ def policies(scope: CertificationScope, api_id: str | None) -> dict[str, Grant]:
 def main(arguments: Sequence[str]) -> None:
     if list(arguments) not in (["initial"], ["deployed"]):
         raise SystemExit("Usage: python -m infra.certification_policy <initial|deployed>")
-    scope = CertificationScope(Targets.from_environment())
+    if stdin.isatty():
+        raise SystemExit("Provide the private key inventory on standard input")
+    scope = imported_keys(CertificationScope(Targets.from_environment()), stdin.read().splitlines())
     api_id = deployed_api(scope) if arguments[0] == "deployed" else None
     print(dumps(policies(scope, api_id), separators=(",", ":")))
 
