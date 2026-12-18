@@ -421,3 +421,4 @@
 | §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
 | §7.3, §8 | Reaplicar el resultado tras un conflicto y liberar ambos espacios sin repetir SOAP | `test_feed_conflict_after_reception_resumes_without_resending` |
 | §7.3, §8 | Publicación pendiente, conflicto en la segunda recepción y finalización en la tercera sin repetir SOAP | `test_feed_conflict_after_pending_publication_resumes_without_resending` |
+| §4.1, §7.5 | Reanudación del barrido de admisiones y paginación de versiones de S3 con ambos marcadores | `test_versions_resumes_admissions_and_follows_both_pagination_markers` |
