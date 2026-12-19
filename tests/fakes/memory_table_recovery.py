@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from datetime import datetime
 
+from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
@@ -14,7 +15,19 @@ class MemoryTableRecovery:
         self.origin = MemoryStateStore()
         self.restored = MemoryStateStore()
         self.origin.transact(tuple(map(StatePut, snapshot)))
+        self.binding: tuple[ObjectStore, str, int, datetime] | None = None
         self.cut: tuple[str, datetime] | None = None
+
+    def require_context(
+        self, objects: ObjectStore, prefix: str, generation: int, point: datetime
+    ) -> None:
+        binding = (objects, prefix, generation, point)
+        if self.binding is not None and self.binding != binding:
+            raise ValueError("Conflicting PITR context")
+        self.binding = binding
+
+    def verify_origin(self, source: str, destination: str, point: datetime) -> None:
+        self.validate(source, destination, point)
 
     def restore(self, source: str, destination: str, point: datetime) -> None:
         if source != self.source or source == destination:

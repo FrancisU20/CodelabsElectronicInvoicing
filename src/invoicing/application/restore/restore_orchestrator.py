@@ -8,10 +8,11 @@ from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.restore.freeze_proof import FreezeProof
 from invoicing.application.restore.ingress_cutover import INGRESS_DRAIN, IngressCutover
 from invoicing.application.restore.mail_reopening import MailReopening
+from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
-from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
+from invoicing.domain.hashing.canonical_json import canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
@@ -29,6 +30,7 @@ class RestoreOrchestrator:
     ) -> None:
         self.run = run
         self._objects = objects
+        self.evidence = RestoreEvidence(run, objects)
         self._controls = controls
         self._clock = clock
 
@@ -53,7 +55,15 @@ class RestoreOrchestrator:
     def _bind_table(self, recovery: TableRestore) -> None:
         if recovery.run != self.run or self._count(RestoreStep.FREEZE) is None:
             raise ValueError("Expected a frozen restore run")
-        self._bind("table/target", {"digest": sha256(recovery.destination.encode()).hexdigest()})
+        recovery.tables.require_context(
+            self._objects, self.run.prefix, self.run.generation, self.run.point
+        )
+        self.evidence.bind(
+            "table/target", {"digest": sha256(recovery.destination.encode()).hexdigest()}
+        )
+
+        if self._count(RestoreStep.TABLE) is not None:
+            recovery.tables.verify_origin(recovery.source, recovery.destination, self.run.point)
 
     def cutover(self, ingress: IngressCutover) -> int:
         self._bind_table(ingress.recovery)
@@ -74,7 +84,9 @@ class RestoreOrchestrator:
             if totals.enumerated != totals.applied:
                 raise ValueError("Incomplete C1 suppression replay")
             ingress.require_sealed(self._controls)
-            self._bind("cutover/c1", {"enumerated": totals.enumerated, "applied": totals.applied})
+            self.evidence.bind(
+                "cutover/c1", {"enumerated": totals.enumerated, "applied": totals.applied}
+            )
             return totals.applied
 
         return self._execute(step, apply, "")
@@ -88,7 +100,7 @@ class RestoreOrchestrator:
             self._check_enabled(current)
             total = mail.clean_pass(self._objects)
             if not self._objects.get(f"{self.run.prefix}{step}/c2.json"):
-                self._bind(f"{step}/c2", {"enumerated": total, "applied": total})
+                self.evidence.bind(f"{step}/c2", {"enumerated": total, "applied": total})
             ready = mail.ready(self._objects, self._controls, self._clock)
             tuple(map(lambda provider: self._record(step, provider, ready[provider]), ready))
             if current != mail.require_control(self._controls):
@@ -136,7 +148,7 @@ class RestoreOrchestrator:
         if any(self._count(required) is None for required in DEPENDENCIES[step]):
             raise ValueError("Incomplete restore prerequisites")
         if step in MANUAL:
-            self._bind(f"{step}/approval", {"digest": approval})
+            self.evidence.bind(f"{step}/approval", {"digest": approval})
         completed = self._count(step)
         if completed is not None:
             return completed
@@ -161,17 +173,9 @@ class RestoreOrchestrator:
             raise ValueError("Restore pause unavailable")
 
     def _bind_run(self) -> None:
-        self._bind("run", {"point": self.run.point.isoformat(), "generation": self.run.generation})
-
-    def _bind(self, suffix: str, fields: dict[str, JsonValue]) -> None:
-        key = f"{self.run.prefix}{suffix}.json"
-        content = canonical_json_bytes(fields)
-        try:
-            self._objects.put_if_absent(key, content)
-        except PreconditionFailed:
-            previous = self._objects.get(key)
-            if not previous or previous.content != content:
-                raise ValueError("Conflicting restore evidence") from None
+        self.evidence.bind(
+            "run", {"point": self.run.point.isoformat(), "generation": self.run.generation}
+        )
 
     def _record(self, step: RestoreStep, phase: str, count: int) -> None:
         key = f"{self.run.prefix}{step}/{phase}.json"

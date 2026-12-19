@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §7.4 · Procedencia PITR | [#225](../reports/issue-225.md), RestoreEvidence y DynamoTableRecovery | `test_restore_reuses_creation_proof_after_summary_disappears`, `test_validate_rejects_unproven_or_replaced_destination` | #225 |
 | §4.1 §6.1 §7.3 §7.4 §9 P-11 | [A5](decisions/feed_sequencing.md), `stage_events`, `FeedProjector`, `TableRestore` | `test_feed_sequencer.py`, `test_restore_table.py`, `test_stage2.py` | #175 |
 | §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
 | §2.2 | `access_key.AccessKey.encode` | `tests/unit/test_access_key.py` | T0.2 |
