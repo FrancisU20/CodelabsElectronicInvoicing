@@ -8,8 +8,10 @@ from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_journal import AdmissionJournal, admission_prefix
 from invoicing.application.admission.admission_records import (
     admission_state_key,
+    batch_header_key,
     batch_reference_key,
     business_key,
+    document_header_key,
 )
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
@@ -37,6 +39,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.restore.plan_line import PlanLine
 from invoicing.application.restore.restore_action import confirmed_action, restore_action
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
@@ -135,6 +138,10 @@ class RestoreAdmissions:
     def _pending(
         self, target: AdmissionTarget, anchor: AdmissionAnchor, reservation: BusinessReservation
     ) -> bool:
+        key = batch_header_key if anchor.operation == BATCH_OPERATION else document_header_key
+        header = self._store.get_strong(key(anchor.document_id))
+        if header is None or CustodyPolicy.read(header.attributes) != anchor.custody:
+            raise ValueError("Inconsistent restored custody")
         admission = self._store.get_strong(admission_state_key(reservation.owner))
         if not admission or (
             admission.attributes.get("resourceId") != anchor.document_id
@@ -187,6 +194,7 @@ class RestoreAdmissions:
             target.environment,
             anchor.activation_generation,
             issuer.ruc,
+            anchor.custody,
         )
 
     def restore_reference(

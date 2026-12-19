@@ -169,3 +169,17 @@ def test_restore_rechecks_active_reservation_before_advancing_cursor(field: str)
         _recover(rig)
     assert rig.store.snapshot() == snapshot
     assert rig.objects.get(f"{RUN.prefix}{SCOPE.issuer_id}/cursor.json") is None
+
+
+@pytest.mark.parametrize("channel", ["invoice", "inline"])
+def test_restore_rejects_custody_different_from_the_committed_anchor(channel: str) -> None:
+    rig = ManifestRig()
+    identifier = _cut(rig, channel, True)
+    key = document_header_key(identifier) if channel == "invoice" else batch_header_key(identifier)
+    header = rig.store.get_strong(key)
+    assert header is not None
+    changed = {**header.attributes, "signingCustody": "CLIENT_MANAGED", "custodyVersion": 4}
+    rig.store.transact((StatePut(StateItem(key, changed)),))
+    with pytest.raises(ValueError, match="Inconsistent restored custody"):
+        _recover(rig)
+    assert rig.store.get_strong(key) == StateItem(key, changed)

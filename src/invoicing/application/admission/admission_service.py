@@ -160,6 +160,8 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return anchor, decision
+        if anchor.custody != request.scope.custody or not anchor.custody.managed:
+            raise AdmissionError(UNAVAILABLE)
         return anchor, self._claim(request, anchor, limit, resuming=resuming)
 
     def prepare_row(
@@ -178,6 +180,8 @@ class AdmissionService:
     def _create_anchor(
         self, request: AdmissionRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> tuple[AdmissionAnchor, NoteReservation | None]:
+        if not request.scope.custody.managed:
+            raise AdmissionError(UNAVAILABLE)
         limit = None
         if isinstance(request, InvoiceRequest):
             request, limit = self._prepare_invoice(request, before_anchor)

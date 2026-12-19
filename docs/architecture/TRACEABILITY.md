@@ -421,3 +421,7 @@
 | §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
 | §7.3, §8 | Reaplicar el resultado tras un conflicto y liberar ambos espacios sin repetir SOAP | `test_feed_conflict_after_reception_resumes_without_resending` |
 | §7.3, §8 | Publicación pendiente, conflicto en la segunda recepción y finalización en la tercera sin repetir SOAP | `test_feed_conflict_after_pending_publication_resumes_without_resending` |
+| §4.1, §9 | Custodia fijada al admitir, replay y bloqueo previo a la activación del conector | `test_admission_pins_managed_policy_and_replays_after_custody_change`, `test_admission_blocks_new_delegated_work_before_anchor_without_connector` |
+| §9 | Política del documento y del perfil antes de acceder al certificado. Verificación del contenido firmado contra el original | `test_signer_rejects_changed_or_invalid_custody_before_key_access`, `test_signed_invoice_requires_the_original_content_and_registered_certificate` |
+| §4.1, §7.1, §9 | Propagación de la versión admitida del lote a la fila | `test_import_keeps_the_admitted_custody_version_on_each_document` |
+| §7.4, §9 | Detención de la restauración ante divergencia de custodia entre el anchor y el encabezado | `test_restore_rejects_custody_different_from_the_committed_anchor` |

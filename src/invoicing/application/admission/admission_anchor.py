@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from invoicing.application.signing.custody_policy import CustodyPolicy
+
 
 @dataclass(frozen=True, slots=True)
 class AdmissionAnchor:
@@ -10,3 +12,4 @@ class AdmissionAnchor:
     business_reference: str | None
     operation: str | None = None
     base_revision: int | None = None
+    custody: CustodyPolicy = CustodyPolicy()

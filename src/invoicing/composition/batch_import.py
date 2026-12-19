@@ -22,6 +22,7 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.composition.import_halt import ImportHalt, restart_run
 from invoicing.composition.intent_batch import consume
@@ -91,9 +92,14 @@ def handler(event: JsonValue, context: LambdaContext) -> dict[str, JsonValue]:
         target = checkpoint.target
         issuer = read_invoice_issuer(load_issuer_profile(runtime.store, target))
         match header.attributes if header else {}:
-            case {"clientId": str(client), "activationGeneration": int(generation)}:
+            case {"clientId": str(client), "activationGeneration": int(generation)} as fields:
                 scope = AdmissionScope(
-                    target.issuer_id, client, target.environment, generation, issuer.ruc
+                    target.issuer_id,
+                    client,
+                    target.environment,
+                    generation,
+                    issuer.ruc,
+                    CustodyPolicy.read(fields),
                 )
                 return BatchMaterializer(service, scope)
         raise ValueError("Missing batch scope")

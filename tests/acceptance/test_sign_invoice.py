@@ -5,9 +5,11 @@ from gzip import compress, decompress
 from unittest.mock import Mock
 
 import pytest
+from cryptography.hazmat.primitives.serialization import pkcs12
 
 from invoicing.adapters.signing.scoped_xml_signer import CERTIFICATE_CACHE_TTL, ScopedXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
+from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
@@ -33,6 +35,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES, SeriesTestRig
 from tests.fakes.memory_certificate_store import MemoryCertificateStore
@@ -579,3 +582,41 @@ def test_signer_reuses_certificate_material_while_the_profile_is_unchanged(
     rig.series.clock.advance(CERTIFICATE_CACHE_TTL + timedelta(seconds=1))
     assert rig.signer.sign(request)
     assert rig.certificates.accesses == [CERTIFICATE, CERTIFICATE]
+
+
+@pytest.mark.arch("§9")
+@pytest.mark.parametrize(
+    "policy",
+    [
+        {"signingCustody": "CLIENT_MANAGED", "custodyVersion": 1},
+        {"signingCustody": "CODELABS_MANAGED", "custodyVersion": 2},
+        {"signingCustody": "CODELABS_MANAGED"},
+        {"signingCustody": "INVALID", "custodyVersion": 1},
+        {"signingCustody": "CODELABS_MANAGED", "custodyVersion": True},
+    ],
+)
+def test_signer_rejects_changed_or_invalid_custody_before_key_access(
+    rig: SigningTestRig, policy: dict[str, StateValue]
+) -> None:
+    document, _pending = rig.adjudicate()
+    rig.patch_profile(StateChanges(assign=policy))
+    with pytest.raises(SigningError, match=SigningErrorCode.SIGNING_SCOPE_MISMATCH):
+        rig.signer.sign(rig.request(document))
+    assert rig.certificates.accesses == []
+
+
+@pytest.mark.arch("§9")
+def test_signed_invoice_requires_the_original_content_and_registered_certificate(
+    rig: SigningTestRig,
+) -> None:
+    document, _pending = rig.adjudicate()
+    request = rig.request(document)
+    signed = rig.signer.sign(request)
+    material = rig.certificates.material[CERTIFICATE]
+    certificate = pkcs12.load_pkcs12(material.pkcs12, material.password).cert
+    assert certificate is not None
+    altered = request.unsigned_xml.replace(b"SERVICIO SINTETICO", b"OTRO SERVICIO")
+    with pytest.raises(SigningError, match=SigningErrorCode.INVALID_INVOICE):
+        verify_signature(signed, certificate.certificate, original=altered)
+    with pytest.raises(SigningError, match=SigningErrorCode.INVALID_INVOICE):
+        verify_signature(signed, original=request.unsigned_xml)

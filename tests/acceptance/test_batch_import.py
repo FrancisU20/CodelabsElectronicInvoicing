@@ -8,15 +8,17 @@ import pytest
 
 from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_journal import AdmissionJournal
-from invoicing.application.admission.admission_records import batch_header_key
+from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, BEFORE_CHECKPOINT
+from invoicing.application.batches.batch_materializer import BatchMaterializer
 from invoicing.application.batches.batch_source import BatchSource
 from invoicing.application.batches.row_contention import RowContention
 from invoicing.application.feed.feed_keys import feed_head
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.composition.batch_import import import_route
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.runtime import Runtime
@@ -37,7 +39,7 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_range import StateRange
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.fakes.batch_operations import import_intents, post_batch
-from tests.fakes.batch_rig import BATCH_BODY
+from tests.fakes.batch_rig import BATCH_BODY, BatchRig
 from tests.fakes.contended_rows import advance_feed, contended_rows
 from tests.fakes.import_rig import ImportRig
 from tests.fakes.manifest_rig import ManifestRig
@@ -328,3 +330,24 @@ def test_concurrent_importers_keep_a_contiguous_checkpoint() -> None:
     )
     _assert_complete_import(rig)
     assert rig.intent().state == IntentStatus.DONE and rig.intent().version == intent.next_version
+
+
+@pytest.mark.arch("§4.1 §7.1 §9")
+def test_import_keeps_the_admitted_custody_version_on_each_document() -> None:
+    rig = BatchRig()
+    service = rig.service()
+    scope = replace(SCOPE, custody=CustodyPolicy(version=7))
+    batch = json.loads(post_batch(service, scope=scope).body)["id"]
+    header = rig.store.get_strong(batch_header_key(batch))
+    assert header is not None
+    frozen = replace(SCOPE, custody=CustodyPolicy.read(header.attributes))
+    source = BatchSource(rig.store, rig.objects)
+    (stored,) = import_intents(rig, batch)
+    intent = OutboxIntent.read(stored, SCOPE.environment)
+    assert intent is not None
+    checkpoint = source.open(intent, SCOPE.target)
+    assert checkpoint is not None
+    row = next(source.entries(checkpoint))
+    source.materialize(row, BatchMaterializer(service, frozen).effects)
+    document = rig.store.get_strong(document_header_key(row.document_id))
+    assert document is not None and CustodyPolicy.read(document.attributes) == scope.custody
