@@ -3,7 +3,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.recovery.stage2_package import TABLE
+from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, TABLE
+from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
 
@@ -23,6 +24,9 @@ class Stage2Topology:
     def verify(
         self, package: SwitchPackage, source: str, inventory: SwitchInventory, generation_key: str
     ) -> None:
+        package.require_source(source, generation_key)
+        if (self.prefix == REHEARSAL_PREFIX) != (package.binding is not None):
+            raise ValueError("Unexpected rehearsal prefix")
         table = inventory.require_target(inventory.ingress_generation)
         stream = package.require_routes(inventory)
         stack_functions = self.stack_functions()
@@ -36,8 +40,10 @@ class Stage2Topology:
             or Counter(stack_functions) != Counter(self.prefix + name for name in expected)
         ):
             raise ValueError("Unexpected stack inventory")
-        publisher = self._require_functions(source, inventory, stack_functions, generation_key)
-        self._require_mapping(stream, publisher)
+        functions = self._require_functions(source, inventory, generation_key, package)
+        publisher = functions[self.prefix + PUBLISHER]
+        consumers = tuple(functions[name] for name in stack_functions) if package.binding else ()
+        self._require_mapping(stream, publisher, consumers)
 
     def _revisions(self, names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         revisions = tuple(
@@ -71,9 +77,10 @@ class Stage2Topology:
         self,
         source: str,
         inventory: SwitchInventory,
-        names: tuple[str, ...],
         generation_key: str,
-    ) -> str:
+        package: SwitchPackage,
+    ) -> dict[str, str]:
+        names = tuple(self.prefix + name for name in package.workers | package.stateless)
         workers = {self.prefix + name: str(epoch) for name, _, epoch in inventory.routes}
         destination = inventory.routes[0][1]
 
@@ -87,6 +94,10 @@ class Stage2Topology:
                 raise ValueError("Unstable Lambda configuration")
             variables = function.get("Environment", {}).get("Variables", {})
             target = variables.get(TABLE, "")
+            if package.binding and name in names:
+                if version != LATEST:
+                    raise ValueError("Unexpected rehearsal function version")
+                package.binding.require_worker(name.removeprefix(self.prefix), variables)
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
@@ -96,17 +107,23 @@ class Stage2Topology:
                 raise ValueError("Unexpected table consumer")
             return name, function["FunctionArn"]
 
-        functions = dict(map(configuration, self._revisions(names)))
-        return functions[self.prefix + PUBLISHER]
+        return dict(map(configuration, self._revisions(names)))
 
-    def _require_mapping(self, stream: str, publisher: str) -> None:
+    def _require_mapping(self, stream: str, publisher: str, consumers: tuple[str, ...]) -> None:
+        watched = consumers or (publisher,)
+        qualified = tuple(consumer + ":" for consumer in watched)
         matches = [
-            (entry.get("EventSourceArn"), entry.get("FunctionArn"), entry.get("State"))
+            (
+                entry.get("EventSourceArn"),
+                entry.get("FunctionArn"),
+                entry.get("State"),
+                not consumers or entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES],
+            )
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]
             if entry.get("EventSourceArn") == stream
-            or entry.get("FunctionArn") == publisher
-            or entry.get("FunctionArn", "").startswith(publisher + ":")
+            or entry.get("FunctionArn") in watched
+            or entry.get("FunctionArn", "").startswith(qualified)
         ]
-        if matches != [(stream, publisher, "Enabled")]:
+        if matches != [(stream, publisher, "Enabled", True)]:
             raise ValueError("Unexpected live stream mapping")

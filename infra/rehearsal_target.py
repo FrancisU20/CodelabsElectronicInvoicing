@@ -6,8 +6,10 @@ from uuid import UUID
 from infra.deployment_names import storage_name
 from infra.rehearsal_foundation import NAMESPACE
 from infra.settings import Targets
+from infra.stage2_functions import CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.storage_kind import StorageKind
 from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
+from invoicing.application.restore.rehearsal_binding import RehearsalBinding
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
@@ -16,6 +18,21 @@ class RehearsalTarget:
     source: UUID
     writer: RehearsalWriter
     stream: str
+
+    def switch_binding(self, targets: Targets) -> RehearsalBinding:
+        settings = self.variables(targets)
+        return RehearsalBinding(
+            source=f"invoicing-{NAMESPACE}-restore-{self.source.hex}",
+            run=self.writer.run_id,
+            identity=self.writer.identity,
+            generation=self.writer.generation,
+            stream=self.stream,
+            settings=tuple(settings.items()),
+            staging=storage_name(
+                NAMESPACE, StorageKind.STAGING, targets.dev_account, targets.write_region
+            ),
+            workers=frozenset(spec.component for spec in (*WORKERS, CUSTODY, TEMPLATE_PUBLISHER)),
+        )
 
     def variables(self, targets: Targets) -> dict[str, str]:
         account = targets.dev_account

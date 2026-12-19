@@ -463,3 +463,7 @@
 §1.2 y §7.4 · `test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package` y `test_simulator_execution_rejects_invalid_rehearsal_asset` cubren el activo exacto, la autorización de URL del SRI simulado y los límites del rol de despliegue aislado.
 
 §7.4 · `test_rehearsal_workers.py` comprueba la separación de las 18 funciones vinculadas y dos sin tabla, roles sin escritura, asignación única apagada, rechazo de una ruta de otra cuenta, región u origen, y rechazo del ensamblado pasivo como evidencia de SWITCH.
+
+§7.4 · `test_switch_package_requires_the_independently_bound_copy`, `test_live_worker_must_match_the_copy_even_after_rebinding` y `test_recovery_stream_rejects_replacement_under_the_same_name` comprueban el vínculo de la copia aislada, la generación de trabajadores, el stream, la identidad efectiva y la sustitución de una tabla conservando el nombre. La plantilla pasiva sigue excluida de SWITCH.
+
+§7.4 · `test_replacement_revokes_writers_before_switch_on_resume_and_return` recorre el orquestador con una recuperación sintética. Rechaza una clave de generación distinta, comprueba la identidad antes de registrar la aprobación, alcanza el cambio con el destino correcto y rechaza la reanudación y el retorno tras sustituirlo. Comprueba además la revocación de la referencia de escritura.
