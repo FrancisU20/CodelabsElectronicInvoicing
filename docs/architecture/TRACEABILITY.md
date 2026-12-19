@@ -459,3 +459,5 @@
 §7.4 y §12 · [Base pasiva de recuperación](decisions/rehearsal_foundation.md). `test_rehearsal_foundation.py` limita el inventario a almacenamiento cifrado sin tráfico. `test_rehearsal_writer.py` verifica las escrituras de aplicación y catálogo en origen y copia, la separación de ambientes, el rechazo de un destino cualificado sin identidad y el bloqueo del identificador heredado. La prueba del servicio ordinario conserva el presupuesto de escritura sin condición adicional.
 
 §1.1 y §7.4 · `test_rehearsal_simulators_are_disconnected_and_partitioned` verifica dos simuladores con concurrencia cero, URL protegida, recursos propios y restricciones de partición diferenciadas. La evidencia del origen vacío y la separación de la preparación frente a las compuertas constan en [T5.15](../reports/T5.15.md).
+
+§1.2 y §7.4 · `test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package` y `test_simulator_execution_rejects_invalid_rehearsal_asset` cubren el activo exacto, la autorización de URL del SRI simulado y los límites del rol de despliegue aislado.

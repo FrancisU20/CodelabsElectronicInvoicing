@@ -1,4 +1,5 @@
 from json import dumps
+from re import fullmatch
 from sys import argv
 
 from infra.deployment_names import (
@@ -11,38 +12,103 @@ from infra.deployment_names import (
 from infra.settings import ACCOUNT_ID, AWS_REGION
 
 
-def simulator_execution_policy(account: str, region: str) -> dict[str, object]:
+def simulator_execution_policy(
+    account: str, region: str, *, rehearsal_asset: str | None = None
+) -> dict[str, object]:
     if not ACCOUNT_ID.fullmatch(account) or not AWS_REGION.fullmatch(region):
         raise ValueError("Expected a valid dev account and region")
+    if rehearsal_asset is not None and not fullmatch(r"[a-f0-9]{64}\.zip", rehearsal_asset):
+        raise ValueError("Invalid rehearsal package")
+    rehearsal = rehearsal_asset is not None
     asset_bucket = f"arn:aws:s3:::{bootstrap_bucket_name(account, region)}"
-    return {
-        "Version": "2012-10-17",
-        "Statement": [
-            *_simulator_statements(account, region),
-            _receipt_bucket_policy(account, region),
-            {
-                "Effect": "Allow",
-                "Action": ["s3:GetObject", "s3:GetObjectVersion"],
-                "Resource": [f"{asset_bucket}/*"],
-            },
+    statements = [
+        *_simulator_statements(account, region, rehearsal),
+        _receipt_bucket_policy(account, region, rehearsal),
+        {
+            "Effect": "Allow",
+            "Action": ["s3:GetObject", "s3:GetObjectVersion"],
+            "Resource": [f"{asset_bucket}/{rehearsal_asset or '*'}"],
+        },
+    ]
+    if not rehearsal:
+        statements.append(
             {
                 "Effect": "Allow",
                 "Action": ["ssm:GetParameter", "ssm:GetParameters"],
                 "Resource": [bootstrap_version_arn(account, region)],
+            }
+        )
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def _simulator_statements(account: str, region: str, rehearsal: bool) -> list[dict[str, object]]:
+    names = (
+        ("invoicing-rehearsal-sri-simulator", "invoicing-rehearsal-email-simulator")
+        if rehearsal
+        else DEV_SIMULATOR_FUNCTIONS
+    )
+    table = "invoicing-rehearsal-simulators" if rehearsal else DEV_SIMULATORS
+    functions = [f"arn:aws:lambda:{region}:{account}:function:{name}" for name in names]
+    groups = [f"arn:aws:logs:{region}:{account}:log-group:/aws/lambda/{name}" for name in names]
+    roles = [f"arn:aws:iam::{account}:role/{name}" for name in names]
+    return [
+        *_functions(functions, rehearsal),
+        *_logs(groups, region, rehearsal),
+        *_roles(roles, rehearsal),
+        {
+            "Effect": "Allow",
+            "Resource": [f"arn:aws:dynamodb:{region}:{account}:table/{table}"],
+            "Action": [
+                "dynamodb:CreateTable",
+                "dynamodb:DescribeTable",
+                "dynamodb:DescribeContinuousBackups",
+                "dynamodb:DescribeTimeToLive",
+                "dynamodb:UpdateTimeToLive",
+                "dynamodb:ListTagsOfResource",
+                "dynamodb:TagResource",
+                "dynamodb:DescribeContributorInsights",
+                "dynamodb:DescribeKinesisStreamingDestination",
+                "dynamodb:DescribeTableReplicaAutoScaling",
+                "dynamodb:GetResourcePolicy",
+            ]
+            if rehearsal
+            else ["dynamodb:*"],
+        },
+    ]
+
+
+def _functions(functions: list[str], rehearsal: bool) -> list[dict[str, object]]:
+    if rehearsal:
+        return [
+            {
+                "Effect": "Allow",
+                "Resource": functions,
+                "Action": [
+                    "lambda:CreateFunction",
+                    "lambda:GetFunction",
+                    "lambda:GetFunctionConfiguration",
+                    "lambda:GetFunctionCodeSigningConfig",
+                    "lambda:GetFunctionRecursionConfig",
+                    "lambda:GetFunctionScalingConfig",
+                    "lambda:GetRuntimeManagementConfig",
+                    "lambda:TagResource",
+                    "lambda:ListTags",
+                    "lambda:PutFunctionConcurrency",
+                    "lambda:GetFunctionConcurrency",
+                ],
             },
-        ],
-    }
-
-
-def _simulator_statements(account: str, region: str) -> list[dict[str, object]]:
-    functions = [
-        f"arn:aws:lambda:{region}:{account}:function:{name}" for name in DEV_SIMULATOR_FUNCTIONS
-    ]
-    groups = [
-        f"arn:aws:logs:{region}:{account}:log-group:/aws/lambda/{name}"
-        for name in DEV_SIMULATOR_FUNCTIONS
-    ]
-    roles = [f"arn:aws:iam::{account}:role/{name}" for name in DEV_SIMULATOR_FUNCTIONS]
+            {
+                "Effect": "Allow",
+                "Resource": [functions[0]],
+                "Action": ["lambda:CreateFunctionUrlConfig"],
+                "Condition": {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}},
+            },
+            {
+                "Effect": "Allow",
+                "Resource": [functions[0]],
+                "Action": ["lambda:GetFunctionUrlConfig"],
+            },
+        ]
     return [
         {
             "Effect": "Allow",
@@ -67,10 +133,25 @@ def _simulator_statements(account: str, region: str) -> list[dict[str, object]]:
                 "lambda:DeleteFunctionUrlConfig",
             ],
         },
+    ]
+
+
+def _logs(groups: list[str], region: str, rehearsal: bool) -> list[dict[str, object]]:
+    return [
         {
             "Effect": "Allow",
             "Resource": groups + [f"{group}:*" for group in groups],
             "Action": [
+                "logs:CreateLogGroup",
+                "logs:PutRetentionPolicy",
+                "logs:TagResource",
+                "logs:ListTagsForResource",
+                "logs:TagLogGroup",
+                "logs:ListTagsLogGroup",
+                "logs:GetDataProtectionPolicy",
+            ]
+            if rehearsal
+            else [
                 "logs:CreateLogGroup",
                 "logs:DeleteLogGroup",
                 "logs:PutRetentionPolicy",
@@ -95,10 +176,25 @@ def _simulator_statements(account: str, region: str) -> list[dict[str, object]]:
             ],
             "Condition": {"StringEquals": {"aws:RequestedRegion": region}},
         },
+    ]
+
+
+def _roles(roles: list[str], rehearsal: bool) -> list[dict[str, object]]:
+    return [
         {
             "Effect": "Allow",
             "Resource": roles,
             "Action": [
+                "iam:CreateRole",
+                "iam:GetRole",
+                "iam:TagRole",
+                "iam:PutRolePolicy",
+                "iam:GetRolePolicy",
+                "iam:ListRolePolicies",
+                "iam:ListAttachedRolePolicies",
+            ]
+            if rehearsal
+            else [
                 "iam:CreateRole",
                 "iam:DeleteRole",
                 "iam:GetRole",
@@ -118,19 +214,27 @@ def _simulator_statements(account: str, region: str) -> list[dict[str, object]]:
             "Action": ["iam:PassRole"],
             "Condition": {"StringEquals": {"iam:PassedToService": "lambda.amazonaws.com"}},
         },
-        {
-            "Effect": "Allow",
-            "Resource": [f"arn:aws:dynamodb:{region}:{account}:table/{DEV_SIMULATORS}"],
-            "Action": ["dynamodb:*"],
-        },
     ]
 
 
-def _receipt_bucket_policy(account: str, region: str) -> dict[str, object]:
-    name = storage_name("dev", "sri-receipts", account, region)
+def _receipt_bucket_policy(account: str, region: str, rehearsal: bool) -> dict[str, object]:
+    name = storage_name("rehearsal" if rehearsal else "dev", "sri-receipts", account, region)
     return {
         "Effect": "Allow",
         "Action": [
+            "s3:CreateBucket",
+            "s3:GetBucket*",
+            "s3:GetEncryptionConfiguration",
+            "s3:PutEncryptionConfiguration",
+            "s3:PutBucketPolicy",
+            "s3:PutBucketVersioning",
+            "s3:PutBucketPublicAccessBlock",
+            "s3:PutBucketTagging",
+            "s3:GetLifecycleConfiguration",
+            "s3:PutLifecycleConfiguration",
+        ]
+        if rehearsal
+        else [
             "s3:CreateBucket",
             "s3:DeleteBucket",
             "s3:GetBucket*",
