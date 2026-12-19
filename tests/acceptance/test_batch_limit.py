@@ -51,3 +51,15 @@ def test_historical_manifest_replays_after_restore_with_either_key() -> None:
         and loads(replay.body)["id"] == loads(original.body)["id"]
         for replay in (same, fresh)
     )
+
+
+def test_historical_losing_anchor_replays_the_committed_owner() -> None:
+    batch = ManifestRig(manifest(LOAD, 501))
+    with patch(LIMIT, 10_000):
+        with pytest.raises(InjectedFault):
+            post_batch(batch.service(AFTER_ANCHOR), body=batch.body)
+        winner = post_batch(batch.service(), "winner", batch.body)
+    replay = post_batch(batch.service(), body=batch.body)
+    assert winner.status_code == replay.status_code == 202
+    assert replay.headers["Idempotent-Replay"] == "true"
+    assert loads(replay.body)["id"] == loads(winner.body)["id"]

@@ -161,8 +161,6 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return anchor, decision
-        if resuming:
-            _require_batch_limit(request)
         if anchor.custody != request.scope.custody:
             raise AdmissionError(UNAVAILABLE)
         return anchor, self._claim(request, anchor, limit, resuming=resuming)
@@ -242,6 +240,8 @@ class AdmissionService:
         resuming: bool,
     ) -> BusinessReservation | AdmissionDecision:
         reservation = self._state.reservation_for(request.reservation_key)
+        if resuming and (reservation is None or reservation.owner == request.admission_key):
+            _require_batch_limit(request)
         if reservation is None:
             if resuming and isinstance(request, InvoiceRequest) and request.correction is not None:
                 prepare_correction(self._source, request, self._clock.now())
