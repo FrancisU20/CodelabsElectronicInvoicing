@@ -4,6 +4,9 @@
 
 ## Estado de dev
 
+- Las dos copias PITR y la tabla activa coincidieron en los 4.155 eventos y las 520 cabeceras del ensayo. El control de origen rechazó ambas copias sin constancia previa, como exige [T5.15](T5.15.md).
+- Se verificaron el enrutamiento al simulador y la repetición de reentrega, solicitud de anulación y resultado por API. Hubo una referencia por operación y un intento fiscal.
+
 - La API respetó el orden entre un lote y caja en la misma serie. Se autorizó una operación de control en otra serie. Al reutilizar ese número en una operación nueva, la API admitió el lote y devolvió el conflicto al consultar el documento. Una lectura fuerte de DynamoDB confirmó los dos eventos del historial. La alarma volvió a OK sin intervención.
 - La [matriz actualizada](T5.16.md) distingue lo observado por API, lo ejecutado sobre DynamoDB y S3 temporales y lo que requiere recuperación integral. Se comprobaron el bloqueo con una URL real de prueba y la continuidad de admisión con saldo de correo cero.
 - Para cerrar dev siguen pendientes las comprobaciones desplegadas de la matriz, las constancias independientes de custodia, el ensayo formal de restauración, la conciliación de costos y la revisión del candidato. Se mantienen sin cambios los criterios de entrada a certificación y producción.
@@ -20,7 +23,7 @@
 
 | Orden | Trabajo y referencia | Evidencia actual | Condición para terminar |
 |---|---|---|---|
-| 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Completar el recorrido desplegado de correcciones, anulaciones, reentregas y aislamiento según la [matriz](T5.16.md) |
+| 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Completar el recorrido desplegado de correcciones, fallos de proveedor y aislamiento según la [matriz](T5.16.md) |
 | 1.2 | Lotes y operación · #83, #115, #148, #158–160 | [100 y 500 completados y 500 repetidos sin pausa](stage-4-dev-evidence.md). Corte retirado. Reintentos automáticos comprobados | Conciliar el costo comparable y revisar los resultados de carga del candidato |
 | 1.3 | Recuperación · #124, #225 | [Dos restauraciones técnicas](T5.15.md). Se identificó pérdida del resumen de procedencia en ACTIVE | Verificar la [corrección de #225](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) en una ejecución nueva. Ensayar congelación, recuperación, supresión, conciliación, reversión y medición de RPO y RTO sin riesgo para el origen |
 | 1.4 | Firma · #215 | [Aislamiento y rechazos comprobados](issue-215.md) | Acreditar alta, rotación, firma, drenaje y cambio de modalidad con constancias independientes y material sintético |
