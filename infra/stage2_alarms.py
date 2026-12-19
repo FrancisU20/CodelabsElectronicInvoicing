@@ -70,7 +70,37 @@ def create_alarms(
             scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
         ),
         *_function_alarms(scope, functions),
-        *((_brevo_freshness(scope, deployment),) if brevo_capacity > 0 else ()),
+        *(
+            _alarm(scope, metric, _metric(deployment, metric).with_(period=Duration.minutes(5)), 1)
+            for metric in ("SigningOverdue", "CertificateExpiring")
+            if "custody" in functions
+        ),
+        *(
+            (
+                _freshness(
+                    scope,
+                    deployment,
+                    "CustodyMonitorOverdue",
+                    "CustodyMonitorSucceeded",
+                    Duration.minutes(5),
+                ),
+            )
+            if "custody" in functions
+            else ()
+        ),
+        *(
+            (
+                _freshness(
+                    scope,
+                    deployment,
+                    "BrevoReconciliationOverdue",
+                    BREVO_RECONCILE_SUCCEEDED,
+                    Duration.hours(1),
+                ),
+            )
+            if brevo_capacity > 0
+            else ()
+        ),
         *(_ses_reputation(scope) if deployment != "certification" else ()),
     )
     action = actions.SnsAction(alarm_topic)
@@ -201,11 +231,13 @@ def _ses_reputation(scope: Construct) -> tuple[cw.Alarm, ...]:
     )
 
 
-def _brevo_freshness(scope: Construct, deployment: str) -> cw.Alarm:
+def _freshness(
+    scope: Construct, deployment: str, name: str, metric: str, period: Duration
+) -> cw.Alarm:
     return cw.Alarm(
         scope,
-        "BrevoReconciliationOverdue",
-        metric=_metric(deployment, BREVO_RECONCILE_SUCCEEDED).with_(period=Duration.hours(1)),
+        name,
+        metric=_metric(deployment, metric).with_(period=period),
         threshold=1,
         evaluation_periods=3,
         datapoints_to_alarm=3,

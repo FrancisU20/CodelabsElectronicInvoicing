@@ -36,6 +36,7 @@ from invoicing.application.admission.credit_invoice_snapshot import credit_invoi
 from invoicing.application.admission.credit_note_limit import (
     NoteReservation,
 )
+from invoicing.application.admission.custody_guard import custody_guard
 from invoicing.application.admission.invoice_request import (
     InvoiceRequest,
 )
@@ -122,6 +123,8 @@ class AdmissionState:
             reference,
             self._reserve_header(request, anchor, credit_limit),
         )
+        if request.scope.enforce_profile:
+            operations += (custody_guard(self._store, request.scope, int(at.timestamp())),)
         if credit_limit is not None:
             operations += (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
         self._store.transact(operations)
