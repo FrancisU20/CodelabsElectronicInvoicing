@@ -16,14 +16,14 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 
 | Punto | Resultado | Evidencia y condición pendiente |
 |---|---|---|
-| 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [contrato de cambio y retorno](issue-232.md) probado en memoria. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
-| 2. Custodia de firma | Parcial | [Aislamiento y rechazos](issue-215.md). Faltan constancias independientes de representación y drenaje para comprobar alta, rotación y cambio de modalidad por API |
+| 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [verificador de cambio y retorno](issue-232.md) probado en memoria. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
+| 2. Custodia de firma | Parcial | [Alta, renovación y cambio de custodia](issue-215.md) comprobados por API con prueba de posesión. Falta firma de un comprobante en ambas modalidades |
 | 3. Indisponibilidad prolongada | Comprobada con simulador | Dos horas reales de respuestas demoradas. Una recepción y recuperación automática. NO_MATCHES se comprobó por separado con reloj controlado |
 | 4. Alerta a los 60 minutos | Comprobada en dev | Alerta a los 3.624,799 segundos. Acción de CloudWatch correcta y entrega registrada por SNS |
 | 5. Corrección por API | Comprobada en dev | Revisión 2 autorizada con la misma clave fiscal. Repetición idempotente y perfil restituido |
 | 6. Fallo de correo y cuota | Comprobados en dos recorridos | Reentrega ambigua y resolución por evento en la aplicación desplegada. Agotamiento y recarga en almacenamiento aislado. El simulador de dev no consulta el saldo de Brevo. [P-13](T5.16.md) cubierto para dev |
 | 7. Bloqueo y expiración | Comprobados en dev | El cliente bloqueado no pudo emitir otro enlace. El anterior expiró en S3. Se verificó la recuperación del acceso |
-| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Se midió también la duración facturable de Lambda. Falta conciliar consumos atribuibles y tarifas aplicables |
+| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Se midió también la duración facturable de Lambda. Cost Explorer solo entregó datos diarios estimados. Falta conciliar consumo atribuible y tarifas aplicables |
 | 9. Aceptación integral | Abierta | [Revisión técnica](T5.16.md) con evidencia suficiente para 9 de 15 casos. Cinco requieren recuperación física y uno costo integral. Falta el dictamen del candidato |
 
 ## Evidencia anterior
@@ -41,7 +41,7 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 | 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Revisar la corrección, la reentrega tras fallo del proveedor y el bloqueo comprobados en la [matriz](T5.16.md) |
 | 1.2 | Lotes y operación · #83, #115, #148, #158–160 | [100 y 500 completados y 500 repetidos sin pausa](stage-4-dev-evidence.md). Corte retirado. Reintentos automáticos comprobados | Conciliar el costo comparable y revisar los resultados de carga del candidato |
 | 1.3 | Recuperación · #124, #225, #232 | [Dos restauraciones técnicas](T5.15.md). Se identificó pérdida del resumen de procedencia en ACTIVE | Verificar la [corrección de #225](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) en una ejecución nueva. Ensayar congelación, recuperación, supresión, conciliación, reversión y medición de RPO y RTO sin riesgo para el origen |
-| 1.4 | Firma · #215 | [Aislamiento y rechazos comprobados](issue-215.md) | Acreditar alta, rotación, firma, drenaje y cambio de modalidad con constancias independientes y material sintético |
+| 1.4 | Firma · #215 | [Alta, renovación, drenaje y cambio de modalidad comprobados](issue-215.md) | Verificar la firma completa por las dos modalidades con material sintético |
 | 1.5 | Aceptación de dev · T5.16 | [P-01 a P-15](T5.16.md) parciales | Registrar evidencia y dictamen para cada caso, versión desplegada y resultado de regresión. Conciliar incidencias abiertas con los cambios ya integrados |
 
 Cada trabajo se contabiliza una sola vez. Los ensayos de recuperación que cubren varios casos se enlazan desde la matriz. Los incidentes se registran bajo el bloque correspondiente. El [límite vigente](../architecture/decisions/batch_limit.md) es 500 por lote nuevo. El lote cancelado de 10.000 permanece aislado y no se reutiliza. La marca de cierre de un lote no cierra P-15.
