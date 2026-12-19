@@ -522,3 +522,13 @@ Además se confirmó retrospectivamente una condición de parada de §11.6. A la
 **Control posterior.** A las 19:49:50 había 1.213 autorizadas. Tras completarse trabajo en vuelo se verificaron 1.215 AUTHORIZED, 8.782 ORDER_HOLD, dos SIGNED y una SUBMITTING. Aumento neto de 735 autorizaciones. Las 10.000 filas concordaban con sus documentos, sin cambios de secuencial ni sustitución de claves existentes. Se comprobaron 1.216 recepciones únicas y 5.568 posiciones consecutivas de feed entre 21.719 y 27.286, sin ORDER_HOLD duplicados. Los cursores y versiones quedaron en 364/727, 171/340, 318/635 y 366/731. La cola masiva tenía dos visibles y cero en vuelo o retrasados, las DLQ masiva y del reconciliador cinco y 30 visibles respectivamente, las otras nueve colas vacías.
 
 **Pendiente.** Revisar la interrupción de la vigilancia y el WriteConflict de correo antes de otra ventana. El lote sigue abierto con 8.785 pendientes. No se acredita el cierre, la retención, el primer barrido ni el costo H7. Sin cambios de IAM, redrive, borrado, escalera ni P-15.
+
+### Cancelación y aislamiento del ensayo anterior en dev
+
+La decisión posterior del propietario cancela la reanudación de esta carga y sustituye el requisito de cierre para limpiar sus mensajes por una verificación de aislamiento. La prueba quedó incompleta y no acredita P-15. Las cuatro series son de uso exclusivo del ensayo cancelado.
+
+Se verificaron 10.000 filas y sus encabezados, con 2.500 documentos por serie. Una transacción condicional archivó las 14 intenciones pendientes (cuatro de emisión y diez de entrega), retiró sus claves activas y congeló las cuatro series. Se cotejaron las 14 copias con los originales. Se conservaron turnos, secuenciales, retención y estado fiscal. La segunda lectura confirmó 1.215 AUTHORIZED, 8.782 ORDER_HOLD, dos SIGNED y una SUBMITTING. El encabezado del lote se conserva sin simular un cierre.
+
+Se retiraron individualmente dos mensajes de intenciones aisladas, cinco de intenciones ya concluidas de la DLQ masiva y 30 recorridos caducados de la DLQ de reconciliación. La pasada de sustitución cubrió las 32 posiciones sin fallos ni aplazamientos. Las doce colas quedaron sin mensajes visibles, en vuelo ni retrasados. Las alarmas de las colas y de presión volvieron a OK. Sin purga ni redrive. La autorización de retirada quedó agotada.
+
+Al finalizar el aislamiento, el consumidor masivo y ReconcileDue permanecían deshabilitados. Para otra campaña se necesitan series nuevas y comprobar primero que el lote aislado no recupere intenciones activas. Si una restauración toma un punto anterior a la cuarentena, detener la reapertura hasta acreditar de nuevo el aislamiento. La supervisión de otra ventana debe sobrevivir a la suspensión del equipo local.
