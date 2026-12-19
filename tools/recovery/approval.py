@@ -9,8 +9,8 @@ from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from tools.recovery.gate import Gate
+from tools.recovery.owner_signature import NAMESPACE
 
-NAMESPACE = "invoicing-rehearsal-dev-v1"
 DIGEST = r"[a-f0-9]{64}"
 
 

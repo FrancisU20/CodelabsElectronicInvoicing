@@ -3,7 +3,8 @@ from pathlib import Path
 from subprocess import DEVNULL, run
 from tempfile import TemporaryDirectory
 
-from tools.recovery.approval import NAMESPACE
+NAMESPACE = "invoicing-rehearsal-dev-v1"
+ENROLLMENT = "invoicing-rehearsal-enrollment-v1"
 
 OWNER = "rehearsal-owner"
 KEYGEN = "/usr/bin/ssh-keygen"
@@ -15,6 +16,12 @@ class OwnerSignature:
     revoked: Path
 
     def verify(self, manifest: bytes, signature: bytes) -> None:
+        self._verify(manifest, signature, NAMESPACE)
+
+    def verify_enrollment(self, challenge: bytes, signature: bytes) -> None:
+        self._verify(challenge, signature, ENROLLMENT)
+
+    def _verify(self, manifest: bytes, signature: bytes, namespace: str) -> None:
         if not all(path.is_absolute() and path.is_file() for path in (self.signers, self.revoked)):
             raise PermissionError("Missing custodian trust files")
         with TemporaryDirectory() as directory:
@@ -29,7 +36,7 @@ class OwnerSignature:
                 "-I",
                 OWNER,
                 "-n",
-                NAMESPACE,
+                namespace,
                 "-r",
                 str(self.revoked),
                 "-s",

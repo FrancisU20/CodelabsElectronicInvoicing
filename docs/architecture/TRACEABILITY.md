@@ -477,3 +477,5 @@
 §7.4 · `test_premature_freeze_does_not_reserve_authorization` y el caso `missing_table` de validación comprueban que una solicitud prematura deja libre la reserva. `test_return_orders_checks_before_single_effect` exige verificar el retorno antes de su único efecto, incluso ante una interrupción al registrar el cierre.
 
 §1.1 y §7.4 · `test_same_cut_simulators_separate_state_receipts_and_writers` contrasta dos ejecuciones del mismo origen y `test_rehearsal_rejects_missing_or_reused_simulator_identity` exige identificadores distintos y no nulos. Alcance limitado a síntesis pasiva.
+
+§7.4 · `test_custodian_enrollment.py` verifica la huella independiente, la vigencia, el rechazo de archivos inseguros, la publicación única de firmantes y constancia y la reproducción del instalador. La prueba de posesión no acredita permisos de operación.
