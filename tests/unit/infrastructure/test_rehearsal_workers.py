@@ -216,6 +216,7 @@ def _live_functions(
     names: tuple[str, ...], stream: str, variables: dict[str, str], staging: str
 ) -> Mock:
     client = Mock()
+    client.get_function_concurrency.return_value = {"ReservedConcurrentExecutions": 0}
     workers = Mock()
     workers.paginate.return_value = [
         {"Functions": [{"FunctionName": name, "Version": "$LATEST"} for name in names]}
@@ -229,6 +230,7 @@ def _live_functions(
                     "FunctionArn": PREFIX + PUBLISHER,
                     "State": "Enabled",
                     "FunctionResponseTypes": ["ReportBatchItemFailures"],
+                    "StartingPosition": "TRIM_HORIZON",
                 }
             ]
         }

@@ -40,9 +40,11 @@ class RehearsalBinding:
             if variables:
                 raise ValueError("Unexpected stateless configuration")
             return
+        expected = dict(self.settings)
+        if name == "api":
+            expected["STAGING_BUCKET"] = self.staging
         if (
-            any(variables.get(key) != value for key, value in self.settings)
-            or variables.get("STAGING_BUCKET") != (self.staging if name == "api" else None)
+            variables != expected
             or variables.get("STATE_TABLE") != self.table
             or variables.get("REHEARSAL_IDENTITY") != self.identity
             or variables.get("REHEARSAL_RUN") != self.run.hex

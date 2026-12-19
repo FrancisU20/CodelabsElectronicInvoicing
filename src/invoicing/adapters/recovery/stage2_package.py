@@ -9,6 +9,7 @@ FUNCTION = "AWS::Lambda::Function"
 MAPPING = "AWS::Lambda::EventSourceMapping"
 STATELESS = frozenset({"ride-generator", "client-codelabs"})
 TABLE = "STATE_TABLE"
+STREAM_START = "TRIM_HORIZON"
 PARTIAL_FAILURES = "ReportBatchItemFailures"
 
 
@@ -66,6 +67,9 @@ def _function(
     variables = _mapping(environment.get("Variables", {}))
     component = name.removeprefix(prefix)
     if binding:
+        reserved = properties.get("ReservedConcurrentExecutions")
+        if type(reserved) is not int or reserved != 0:
+            raise ValueError("Expected a stopped rehearsal worker")
         binding.require_worker(component, variables)
     return component, bool(variables.get(TABLE))
 
@@ -75,6 +79,7 @@ def _stream(mapping: dict[str, JsonValue], binding: RehearsalBinding | None) -> 
     if binding:
         if (
             reference != binding.stream
+            or mapping.get("StartingPosition") != STREAM_START
             or mapping.get("Enabled") is not True
             or mapping.get("FunctionResponseTypes") != [PARTIAL_FAILURES]
         ):

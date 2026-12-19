@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, TABLE
+from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
 from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
@@ -73,6 +73,14 @@ class Stage2Topology:
             raise ValueError("Unreadable Lambda configuration")
         return function
 
+    def _require_stopped(self, name: str, version: str) -> None:
+        if version != LATEST:
+            raise ValueError("Unexpected rehearsal function version")
+        limit = self.functions.get_function_concurrency(FunctionName=name)
+        reserved = limit.get("ReservedConcurrentExecutions")
+        if type(reserved) is not int or reserved != 0:
+            raise ValueError("Expected a stopped rehearsal worker")
+
     def _require_functions(
         self,
         source: str,
@@ -95,8 +103,7 @@ class Stage2Topology:
             variables = function.get("Environment", {}).get("Variables", {})
             target = variables.get(TABLE, "")
             if package.binding and name in names:
-                if version != LATEST:
-                    raise ValueError("Unexpected rehearsal function version")
+                self._require_stopped(name, version)
                 package.binding.require_worker(name.removeprefix(self.prefix), variables)
             if name in workers:
                 if version != LATEST or target != destination:
@@ -117,7 +124,11 @@ class Stage2Topology:
                 entry.get("EventSourceArn"),
                 entry.get("FunctionArn"),
                 entry.get("State"),
-                not consumers or entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES],
+                not consumers
+                or (
+                    entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
+                    and entry.get("StartingPosition") == STREAM_START
+                ),
             )
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]

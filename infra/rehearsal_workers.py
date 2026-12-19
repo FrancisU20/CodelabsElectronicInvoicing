@@ -8,13 +8,23 @@ from infra.rehearsal_target import RehearsalTarget
 from infra.settings import Targets
 from infra.stage2_functions import create_functions
 from infra.storage_kind import StorageKind
+from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START
+from invoicing.application.restore.rehearsal_binding import RehearsalBinding
 from invoicing.application.restore.switch_package import PUBLISHER
 
 
 class RehearsalWorkers(Stack):
     def __init__(
-        self, app: App, targets: Targets, target: RehearsalTarget, code: lambda_.Code
+        self,
+        app: App,
+        targets: Targets,
+        target: RehearsalTarget,
+        code: lambda_.Code,
+        *,
+        binding: RehearsalBinding | None = None,
     ) -> None:
+        if binding is not None and binding != target.switch_binding(targets):
+            raise ValueError("Unexpected switch binding")
         variables = target.variables(targets)
         super().__init__(
             app,
@@ -28,9 +38,9 @@ class RehearsalWorkers(Stack):
             "STAGING_BUCKET",
             storage_name(NAMESPACE, StorageKind.STAGING, self.account, self.region),
         )
-        self._bind_publisher(functions[PUBLISHER], target.stream)
+        self._bind_publisher(functions[PUBLISHER], target.stream, binding is not None)
 
-    def _bind_publisher(self, publisher: lambda_.Function, stream: str) -> None:
+    def _bind_publisher(self, publisher: lambda_.Function, stream: str, contained: bool) -> None:
         publisher.add_to_role_policy(
             iam.PolicyStatement(
                 actions=[
@@ -46,7 +56,8 @@ class RehearsalWorkers(Stack):
             "RehearsalStream",
             function_name=publisher.function_name,
             event_source_arn=stream,
-            enabled=False,
-            starting_position="TRIM_HORIZON",
+            enabled=contained,
+            starting_position=STREAM_START,
+            function_response_types=[PARTIAL_FAILURES] if contained else None,
         )
         mapping.node.add_dependency(publisher)
