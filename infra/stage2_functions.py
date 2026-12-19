@@ -34,6 +34,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
+CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
     WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
     WorkerSpec(BATCH_IMPORTER, "batch_import.handler", IMPORT_TIMEOUT, IMPORT_RESERVED),
@@ -62,6 +63,15 @@ WORKERS = (
 def create_functions(
     scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
 ) -> dict[str, lambda_.Function]:
+    if deployment == "rehearsal":
+        return {
+            spec.component: _function(scope, deployment, code, binding, spec=spec)
+            for specs, binding in (
+                ((*WORKERS, CUSTODY, TEMPLATE_PUBLISHER), variables),
+                ((CODELABS_MAPPER, RIDE_WORKER), {}),
+            )
+            for spec in specs
+        }
     functions = {
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
@@ -70,9 +80,7 @@ def create_functions(
     if custody not in (None, "dev"):
         raise ValueError("Signing custody requires an independently provisioned environment")
     if custody == deployment:
-        functions["custody"] = _function(
-            scope, deployment, code, variables, spec=WorkerSpec("custody", "custody.handler", 28)
-        )
+        functions["custody"] = _function(scope, deployment, code, variables, spec=CUSTODY)
     run = scope.node.try_get_context("invoicing:loadRestartRun")
     if deployment == "dev" and run is not None:
         if not isinstance(run, str) or not fullmatch("[a-f0-9]{16}", run):
@@ -135,7 +143,7 @@ def _function(
         timeout=Duration.seconds(spec.timeout),
         memory_size=512,
         log_group=log,
-        reserved_concurrent_executions=spec.reserved,
+        reserved_concurrent_executions=0 if deployment == "rehearsal" else spec.reserved,
         environment=dict(variables),
         recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component in SELF_REDRIVING else None,
     )
