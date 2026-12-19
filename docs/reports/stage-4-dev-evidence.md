@@ -584,3 +584,19 @@ A las 05:04:14 UTC el control pausó ambos recursos. El cálculo inicial usó so
 El mapping conservó su UUID y quedó Disabled, con ReconcileDue DISABLED. Sin nuevos fallos del consumidor, descartes recursivos, fallos de registros de reconciliación ni mensajes observados en DLQ. El cotejo fuerte de las 500 filas con cabeceras y último estado publicado dio 485 ORDER_HOLD, 4 SUBMITTING y 11 AUTHORIZED. El simulador registró 12 recepciones distintas sin repetición. El feed de los 520 documentos, incluida caja, tenía 1.232 eventos contiguos y cero discrepancias.
 
 La contención sobre HEAD es la hipótesis que se ensayará con [A5](../architecture/decisions/feed_sequencing.md). Los ensayos previos de 100 fueron en línea. Queda repetir por manifiesto 100 y después 500 en condiciones continuas, tras resolver el lote pausado. Este corte no acredita P-15 ni capacidad del SRI real.
+
+### Activación de A5 en dev · 19 de diciembre de 2026
+
+Se fusionó [#222](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/222) con Quality verde. Desde el árbol limpio de `ff77b3ede5ebfc4205848e8b6ca458888b8d0ad8` se sintetizó con custodia y publicación diferida en dev. La plantilla coincidió byte a byte con la revisada. STS confirmó dev. La plantilla viva anterior coincidió con la base de comparación. Se verificaron 14 intenciones aisladas, cero originales activos y cuatro series congeladas del lote cancelado.
+
+Un mensaje en vuelo del importador impidió el primer intento de bloqueo de entrada. SQS registró una recepción y una eliminación por el consumidor a las 05:21 UTC, tras la visibilidad de 1.800 segundos. El importador quedó vacío y los conteos del lote se mantuvieron. Se bloqueó temporalmente la API con reserva cero. Antes del cambio solo se observaron cinco mensajes visibles en issue-bulk, con su mapping y ReconcileDue deshabilitados.
+
+Se desplegó exclusivamente Stage 2 de dev. La actualización comenzó a las 05:23:42 UTC. CDK finalizó correctamente y CloudFormation registró UPDATE_COMPLETE. El conjunto de cambios enumeró también dependencias indirectas. Los eventos efectivos de actualización se limitaron a 20 funciones, nueve políticas y un alias, con creación y retirada de una versión del mapper. La plantilla final coincidió con la síntesis. Sin cambios de colas, mappings, reglas ni tablas.
+
+Se comprobaron directamente nueve funciones activas con actualización exitosa y DEFERRED_FEED habilitado. Las políticas instaladas permiten lectura y escritura de pendientes en su ámbito. Solo los dos proyectores de esas nueve funciones pueden consultarlos por rango, retirarlos y escribir el historial. Esta inspección de políticas no sustituye una prueba de ejecución. Se retiró la reserva temporal de la API y se verificó su estado original sin reserva.
+
+El mapping conservó el UUID y quedó Disabled, con ReconcileDue DISABLED. El último corte registró cinco mensajes visibles en issue-bulk y cero en las demás colas observadas, incluidas las DLQ. Siguen 500 filas importadas, 11 AUTHORIZED, 4 SUBMITTING y 485 ORDER_HOLD. No se reabrió ni reenvió el lote. Quedan por medir la convergencia, la latencia del historial y los conflictos de la proyección con tráfico. La activación no acredita P-15.
+
+La API volvió a estar disponible para clientes autorizados sin otra barrera de entrada comprobada. Se restableció antes de ensayar la proyección y la reparación en AWS, desviación del orden previsto en el ADR. Streams está configurado, pero con ReconcileDue detenido un aviso perdido puede dejar el historial atrasado hasta la reanudación. No iniciar cargas nuevas en este estado.
+
+Las seis funciones de autopublicación conservaron Allow. El reconciliador mantuvo reserva 6 y fanout 4. BulkPressure entró en ALARM a las 05:21:40 UTC, antes del despliegue. La expresión registró tres puntos de presión en 05:04, 05:09 y 05:14. La cola pausada con mensajes antiguos y sin progreso es compatible con esa condición. No se silenciaron alarmas.
