@@ -23,6 +23,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_restore_orchestrator import APPROVAL, CONTROL, POINT, PROOF, RUN
+from tests.acceptance.test_series_turn import SERIES
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_control_params import MemoryControlParams
 from tests.fakes.memory_object_store import MemoryObjectStore
@@ -332,3 +333,194 @@ def test_completed_validation_rechecks_without_repairing_drift(
     with pytest.raises(ValueError, match="Repeat table validation"):
         coordinator.execute(RestoreStep.REFERENCES, lambda: 1)
     assert tables.restored.snapshot() == before
+
+
+def _protected_destination(client: Mock, objects: MemoryObjectStore) -> DynamoTableRecovery:
+    tables = DynamoTableRecovery(
+        client, lambda table, stream: True, RestoreEvidence(RUN, objects), worker_generation=8
+    )
+    tables.restore(SOURCE, DESTINATION, POINT)
+    return tables
+
+
+def test_validated_rehearsal_writes_only_to_the_bound_destination() -> None:
+    client = _client("")
+    objects = MemoryObjectStore()
+    recovery = _protected_destination(client, objects)
+    with pytest.raises(PermissionError):
+        recovery.state(DESTINATION)
+    recovery.validate(SOURCE, DESTINATION, POINT)
+    with pytest.raises(PermissionError):
+        recovery.state(SOURCE).transact((StatePut(SNAPSHOT),))
+    with pytest.raises(PermissionError):
+        recovery.state("foreign")
+    client.transact_write_items.assert_not_called()
+    destination = recovery.state(DESTINATION)
+    assert destination.transaction_limit == 99 and destination.deferred_feed
+    destination.transact((StatePut(SNAPSHOT),))
+    write, check = client.transact_write_items.call_args.kwargs["TransactItems"]
+    assert write["Put"]["TableName"] == check["ConditionCheck"]["TableName"] == DESTINATION
+    condition = check["ConditionCheck"]
+    assert {"N": "8"} in condition["ExpressionAttributeValues"].values()
+    assert {"S": RUN.run_id.hex} in condition["ExpressionAttributeValues"].values()
+
+
+@pytest.mark.parametrize("generation", [None, 8])
+def test_failed_validation_revokes_existing_rehearsal_writer(generation: int | None) -> None:
+    client = _client("")
+    recovery = DynamoTableRecovery(
+        client,
+        lambda table, stream: True,
+        RestoreEvidence(RUN, MemoryObjectStore()),
+        worker_generation=generation,
+    )
+    recovery.restore(SOURCE, DESTINATION, POINT)
+    recovery.validate(SOURCE, DESTINATION, POINT)
+    writer = recovery.state(DESTINATION)
+    client.describe_table.side_effect = [{"Table": ORIGIN}, {"Table": _table("")}] * 3
+    recovery.validate(SOURCE, RUN.table_name(SOURCE), POINT)
+    writer.transact((StatePut(SNAPSHOT),))
+    client.describe_time_to_live.return_value = {
+        "TimeToLiveDescription": {"TimeToLiveStatus": "DISABLED"}
+    }
+    with pytest.raises(ValueError, match="TTL"):
+        recovery.validate(SOURCE, DESTINATION, POINT)
+    with pytest.raises(PermissionError):
+        writer.transact((StatePut(SNAPSHOT),))
+    client.describe_time_to_live.return_value = _client("").describe_time_to_live.return_value
+    recovery.validate(SOURCE, DESTINATION, POINT)
+    with pytest.raises(PermissionError):
+        writer.transact((StatePut(SNAPSHOT),))
+    client.transact_write_items.assert_called_once()
+
+
+@pytest.mark.parametrize("generation", [None, RUN.generation, 9])
+def test_rehearsal_restart_cannot_drop_or_replace_worker_generation(generation: int | None) -> None:
+    client = _client("")
+    objects = MemoryObjectStore()
+    _protected_destination(client, objects)
+    changed = DynamoTableRecovery(
+        client,
+        lambda table, stream: True,
+        RestoreEvidence(RUN, objects),
+        worker_generation=generation,
+    )
+    with pytest.raises(ValueError, match="PITR"):
+        changed.validate(SOURCE, DESTINATION, POINT)
+    with pytest.raises(PermissionError):
+        changed.state(DESTINATION)
+
+
+def test_interrupted_protected_restore_cannot_resume_without_worker_generation() -> None:
+    client = _client("")
+    objects = MemoryObjectStore()
+    client.restore_table_to_point_in_time.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        _protected_destination(client, objects)
+    client.restore_table_to_point_in_time.side_effect = FileExistsError
+    client.describe_table.side_effect = [{"Table": ORIGIN}]
+    with pytest.raises(ValueError, match="Conflicting"):
+        _restart(client, objects).restore(SOURCE, DESTINATION, POINT)
+    client.restore_table_to_point_in_time.assert_called_once()
+    client.transact_write_items.assert_not_called()
+
+
+@pytest.mark.parametrize("resuming", [False, True])
+def test_rejected_inventory_revokes_every_writer_until_fresh_validation(resuming: bool) -> None:
+    client = _client("")
+    tables = _protected_destination(client, MemoryObjectStore())
+    tables.validate(SOURCE, DESTINATION, POINT)
+    writer = tables.state(DESTINATION)
+    client.describe_table.side_effect = [{"Table": ORIGIN}, {"Table": _table("")}] * 2
+    header = {"PK": {"S": "DOC#test"}, "SK": {"S": "HEADER"}, "expiresAt": {"N": "7"}}
+    client.get_paginator.return_value.paginate.return_value = [{"Items": [header]}]
+    recovery = TableRestore(tables, SOURCE, RUN)
+    with pytest.raises(ValueError, match="TTL"):
+        if resuming:
+            recovery.recheck(1)
+        else:
+            recovery.validate()
+    with pytest.raises(PermissionError):
+        writer.transact((StatePut(SNAPSHOT),))
+    with pytest.raises(PermissionError):
+        tables.state(DESTINATION)
+    tables.validate(SOURCE, DESTINATION, POINT)
+    with pytest.raises(PermissionError):
+        writer.transact((StatePut(SNAPSHOT),))
+    client.transact_write_items.assert_not_called()
+
+
+def test_failed_series_validation_revokes_writers_after_feed_checks(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    coordinator.validate_table(recovery, APPROVAL)
+    prior = tables.state(DESTINATION)
+    counter = StateItem(SERIES.counter, {})
+    tables.restored.transact((StatePut(counter),))
+    with pytest.raises(ValueError, match="Mismatched recovery series"):
+        coordinator.validate_table(recovery, APPROVAL)
+    with pytest.raises(PermissionError):
+        prior.transact((StatePut(SNAPSHOT),))
+    with pytest.raises(PermissionError):
+        tables.state(DESTINATION)
+
+
+def test_failed_approval_revokes_the_rechecked_destination(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    coordinator.validate_table(recovery, APPROVAL)
+    prior = tables.state(DESTINATION)
+    with pytest.raises(ValueError, match="Conflicting"):
+        coordinator.validate_table(recovery, "b" * 64)
+    with pytest.raises(PermissionError):
+        prior.transact((StatePut(SNAPSHOT),))
+    with pytest.raises(PermissionError):
+        tables.state(DESTINATION)
+    assert coordinator.validate_table(recovery, APPROVAL) == 1
+    with pytest.raises(PermissionError):
+        prior.transact((StatePut(SNAPSHOT),))
+
+
+@pytest.mark.parametrize("missing", ["table/target", "validate/completed"])
+def test_lost_binding_revokes_writers_before_replay(
+    coordinator: RestoreOrchestrator, missing: str
+) -> None:
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    coordinator.validate_table(recovery, APPROVAL)
+    prior = tables.state(DESTINATION)
+    objects = coordinator.evidence.objects
+    assert isinstance(objects, MemoryObjectStore)
+    objects.mark_deleted(f"{RUN.prefix}{missing}.json")
+    apply = Mock()
+    with pytest.raises(ValueError, match="Missing"):
+        coordinator.execute(RestoreStep.ADMISSIONS, apply)
+    apply.assert_not_called()
+    with pytest.raises(PermissionError):
+        prior.transact((StatePut(SNAPSHOT),))
+    with pytest.raises(PermissionError):
+        tables.state(DESTINATION)
+
+
+def test_replay_store_requires_current_validation_evidence(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    coordinator.validate_table(recovery, APPROVAL)
+    prior = coordinator.replay_store(tables.restored)
+    objects = coordinator.evidence.objects
+    assert isinstance(objects, MemoryObjectStore)
+    objects.mark_deleted(RUN.prefix + "validate/completed.json")
+    with pytest.raises(ValueError, match="Missing validated recovery target"):
+        coordinator.replay_store(tables.restored)
+    with pytest.raises(PermissionError):
+        prior.transact((StatePut(SNAPSHOT),))

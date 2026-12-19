@@ -22,10 +22,8 @@ from invoicing.ports.write_conflict import WriteConflict
 LEASE = "WRITER"
 LEASE_DURATION = timedelta(seconds=15)
 TOKEN_BYTES = 16
-MAX_ACTIONS = 100
 HEAD_AND_LEASE = 2
 SINGLE_GROUP_COST = 3
-MAX_GROUPS = (MAX_ACTIONS - HEAD_AND_LEASE) // SINGLE_GROUP_COST
 
 
 class FeedProjector:
@@ -64,9 +62,11 @@ class FeedProjector:
         return len(events)
 
     def _batch(self, partition: str) -> list[PendingGroup]:
-        page = self._store.query_strong(StateRange(partition, GROUP, GROUP + "~"), limit=MAX_GROUPS)
+        remaining = self._store.transaction_limit - HEAD_AND_LEASE
+        page = self._store.query_strong(
+            StateRange(partition, GROUP, GROUP + "~"), limit=remaining // SINGLE_GROUP_COST
+        )
         consumed: set[str] = set()
-        remaining = MAX_ACTIONS - HEAD_AND_LEASE
 
         def include(group: PendingGroup) -> bool:
             nonlocal remaining

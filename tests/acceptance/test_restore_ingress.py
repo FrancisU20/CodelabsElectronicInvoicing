@@ -48,7 +48,7 @@ class IngressRig:
         self.clock = MemoryClock(POINT + timedelta(minutes=1))
         self.objects = MemoryObjectStore()
         self.controls = MemoryControlParams(CONTROL)
-        self.tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+        self.tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,), worker_generation=8)
         table = TableRestore(self.tables, SOURCE, RUN)
         self.cut = IngressCutover(table, cipher(), lambda name: name == table.destination)
         self.suppressions = SuppressionStore(self.tables.restored, self.cut.cipher)

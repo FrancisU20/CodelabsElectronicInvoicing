@@ -8,6 +8,11 @@ from invoicing.ports.state.state_store import StateStore
 
 
 class TableRecovery(Protocol):
+    @property
+    def worker_generation(self) -> int | None: ...
+
+    def revoke(self) -> None: ...
+
     def require_context(
         self, objects: ObjectStore, prefix: str, generation: int, point: datetime
     ) -> None: ...

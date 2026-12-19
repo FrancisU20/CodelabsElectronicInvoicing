@@ -1,4 +1,5 @@
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from hashlib import sha256
 from json import loads
@@ -50,21 +51,31 @@ class RestoreOrchestrator:
             raise ValueError("Recovery point or cache drain not reached")
         self._execute(RestoreStep.FREEZE, lambda: 0, approval_digest)
 
+    @contextmanager
+    def _validation(self, recovery: TableRestore) -> Iterator[None]:
+        previous = self._validated_table
+        if previous is not None and previous.tables is not recovery.tables:
+            previous.tables.revoke()
+        self._validated_table = None
+        with recovery.validation():
+            yield
+
     def restore_table(self, recovery: TableRestore) -> int:
-        self._bind_table(recovery)
+        self._bind_table(recovery, initial=True)
         return self._execute(RestoreStep.TABLE, recovery.restore, "")
 
     def validate_table(self, recovery: TableRestore, approval_digest: str) -> int:
-        self._bind_table(recovery)
+        with self._validation(recovery):
+            self._bind_table(recovery, initial=True)
 
-        def validate() -> int:
-            count = recovery.validate()
-            recovery.check_series(self.evidence, None, initial=True)
+            def validate() -> int:
+                count = recovery.validate()
+                recovery.check_series(self.evidence, None, initial=True)
+                return count
+
+            count = self.execute(RestoreStep.VALIDATE, validate, approval_digest=approval_digest)
+            self._validated_table = recovery
             return count
-
-        count = self.execute(RestoreStep.VALIDATE, validate, approval_digest=approval_digest)
-        self._validated_table = recovery
-        return count
 
     def _bind_target(self, target: dict[str, JsonValue]) -> None:
         if (
@@ -76,21 +87,23 @@ class RestoreOrchestrator:
             return
         self.evidence.bind(TABLE_TARGET, target)
 
-    def _bind_table(self, recovery: TableRestore) -> None:
-        self._validated_table = None
-        if recovery.run != self.run or self._count(RestoreStep.FREEZE) is None:
-            raise ValueError("Expected a frozen restore run")
-        recovery.tables.require_context(
-            self._objects, self.run.prefix, self.run.generation, self.run.point
-        )
-        self._bind_target({"digest": sha256(recovery.destination.encode()).hexdigest()})
+    def _bind_table(self, recovery: TableRestore, *, initial: bool = False) -> None:
+        with self._validation(recovery):
+            if recovery.run != self.run or self._count(RestoreStep.FREEZE) is None:
+                raise ValueError("Expected a frozen restore run")
+            recovery.tables.require_context(
+                self._objects, self.run.prefix, self.run.generation, self.run.point
+            )
+            self._bind_target({"digest": sha256(recovery.destination.encode()).hexdigest()})
 
-        if self._count(RestoreStep.TABLE) is not None:
-            recovery.tables.verify_origin(recovery.source, recovery.destination, self.run.point)
-        validated = self._count(RestoreStep.VALIDATE)
-        if validated is not None:
-            recovery.recheck(validated)
-            recovery.check_series(self.evidence, self._count(RestoreStep.SERIES))
+            if self._count(RestoreStep.TABLE) is not None:
+                recovery.tables.verify_origin(recovery.source, recovery.destination, self.run.point)
+            validated = self._count(RestoreStep.VALIDATE)
+            if validated is None and not initial:
+                raise ValueError("Missing validation prerequisites")
+            if validated is not None:
+                recovery.recheck(validated)
+                recovery.check_series(self.evidence, self._count(RestoreStep.SERIES))
 
     def cutover(self, ingress: IngressCutover) -> int:
         self._bind_table(ingress.recovery)
@@ -165,20 +178,23 @@ class RestoreOrchestrator:
         *,
         approval_digest: str,
     ) -> int:
-        table = plan.expected.require_target(self.run.generation + 1)
-        if table != recovery.destination or recovery.run != self.run:
-            raise ValueError("Wrong switch destination")
-        stream = plan.package.require_routes(plan.expected)
-        if self.evidence.read("switch/approval") is None:
-            recovery.tables.require_stream(table, stream)
-        digest = plan.expected.digest()
+        with self._validation(recovery):
+            table = plan.expected.require_target(self.run.generation + 1)
+            if table != recovery.destination or recovery.run != self.run:
+                raise ValueError("Wrong switch destination")
+            stream = plan.package.require_routes(plan.expected)
+            self._require_worker_generation(recovery, plan)
+            if self.evidence.read("switch/approval") is None:
+                self._bind_table(recovery)
+                recovery.tables.require_stream(table, stream)
+            digest = plan.expected.digest()
 
-        def verify() -> int:
-            count = self._observe_switch(recovery, plan, observe)
-            self.evidence.bind("switch/verified", {"digest": digest, "count": count})
-            return count
+            def verify() -> int:
+                count = self._observe_switch(recovery, plan, observe)
+                self.evidence.bind("switch/verified", {"digest": digest, "count": count})
+                return count
 
-        return self._execute(RestoreStep.SWITCH, verify, approval_digest, plan=plan)
+            return self._execute(RestoreStep.SWITCH, verify, approval_digest, plan=plan)
 
     def verify_return(
         self,
@@ -188,16 +204,18 @@ class RestoreOrchestrator:
         *,
         approval_digest: str,
     ) -> None:
-        if self._count(RestoreStep.SWITCH) is None:
-            raise ValueError("Missing completed switch")
-        if self.evidence.read("switch/approval") != canonical_json_bytes(
-            plan.fields(approval_digest)
-        ):
-            raise ValueError("Conflicting return plan")
-        if plan.require_target(self.run.generation + 1) != recovery.destination:
-            raise ValueError("Wrong return destination")
-        self._bind_run()
-        self._observe_switch(recovery, plan, observe, returning=True)
+        with self._validation(recovery):
+            if self._count(RestoreStep.SWITCH) is None:
+                raise ValueError("Missing completed switch")
+            if self.evidence.read("switch/approval") != canonical_json_bytes(
+                plan.fields(approval_digest)
+            ):
+                raise ValueError("Conflicting return plan")
+            if plan.require_target(self.run.generation + 1) != recovery.destination:
+                raise ValueError("Wrong return destination")
+            self._require_worker_generation(recovery, plan)
+            self._bind_run()
+            self._observe_switch(recovery, plan, observe, returning=True)
 
     def _observe_switch(
         self,
@@ -248,6 +266,14 @@ class RestoreOrchestrator:
             expected, committed=committed, writes=writes, unresolved_effects=effects
         )
 
+    @staticmethod
+    def _require_worker_generation(recovery: TableRestore, plan: SwitchPlan) -> None:
+        generation = recovery.tables.worker_generation
+        if type(generation) is not int or any(
+            epoch != generation for _, _, epoch in plan.expected.routes
+        ):
+            raise ValueError("Unexpected recovery worker generation")
+
     def _verify_destination(self, recovery: TableRestore, plan: SwitchPlan) -> None:
         if self._count(RestoreStep.TABLE) is None:
             raise ValueError("Missing table restore")
@@ -296,18 +322,30 @@ class RestoreOrchestrator:
         return self._execute(step, apply, approval_digest)
 
     def replay_store(self, unbound: StateStore) -> StateStore:
-        if unbound_replay(self.evidence):
-            return unbound
-        recovery = self._validated_table
+        recovery = self._replay_target()
         if recovery is None:
+            if unbound_replay(self.evidence):
+                return unbound
             raise ValueError("Repeat table validation before replay")
         return recovery.tables.state(recovery.destination)
 
-    def _require_validated_table(self) -> None:
-        if self._count(RestoreStep.VALIDATE) is None or unbound_replay(self.evidence):
-            return
+    def _replay_target(self) -> TableRestore | None:
         recovery = self._validated_table
         if recovery is None:
+            return None
+        with self._validation(recovery):
+            if self._count(RestoreStep.VALIDATE) is None or unbound_replay(self.evidence):
+                raise ValueError("Missing validated recovery target")
+            self._validated_table = recovery
+            return recovery
+
+    def _require_validated_table(self) -> None:
+        recovery = self._replay_target()
+        if recovery is None:
+            if self._count(RestoreStep.VALIDATE) is None:
+                raise ValueError("Missing validation prerequisites")
+            if unbound_replay(self.evidence):
+                return
             raise ValueError("Repeat table validation before replay")
         self._bind_table(recovery)
         self._validated_table = recovery

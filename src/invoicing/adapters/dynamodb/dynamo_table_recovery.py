@@ -4,6 +4,7 @@ from hashlib import sha256
 from typing import TYPE_CHECKING
 
 from invoicing.adapters.dynamodb.dynamo_state_store import DUE_INDEX, DynamoStateStore
+from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
 from invoicing.adapters.dynamodb.state_codec import read_key
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
 
 RECOVERY_DAYS = 35
 PROVENANCE = "table/provenance"
+REQUEST = "table/restore-request"
 
 
 class DynamoTableRecovery:
@@ -24,10 +26,25 @@ class DynamoTableRecovery:
         client: "DynamoDBClient",
         verify_isolated_access: Callable[[str, str], bool],
         evidence: RestoreEvidence,
+        *,
+        worker_generation: int | None = None,
     ) -> None:
+        if worker_generation is not None and (
+            type(worker_generation) is not int or worker_generation < 1
+        ):
+            raise ValueError("Invalid rehearsal generation")
+        self._generation = worker_generation
+        self._validated: tuple[str, RehearsalWriter | str] | None = None
         self._client = client
         self._evidence = evidence
         self._verify_isolated_access = verify_isolated_access
+
+    @property
+    def worker_generation(self) -> int | None:
+        return self._generation
+
+    def revoke(self) -> None:
+        self._validated = None
 
     def require_context(
         self, objects: ObjectStore, prefix: str, generation: int, point: datetime
@@ -38,21 +55,30 @@ class DynamoTableRecovery:
             run.generation,
             run.point,
         ):
+            self._validated = None
             raise ValueError("Conflicting PITR context")
 
     def verify_origin(self, source: str, destination: str, point: datetime) -> None:
+        previous = self._validated
+        self._validated = None
         origin = self._origin(source, destination, point)
         self._require_restored(origin, destination)
+        self._validated = previous
 
     def require_stream(self, destination: str, stream: str) -> None:
+        previous = self._validated
+        self._validated = None
         target = self._client.describe_table(TableName=destination)["Table"]
         if not stream or target.get("LatestStreamArn") != stream:
             raise ValueError("Wrong recovery stream")
         _require_streams(target)
+        self._validated = previous
 
     def restore(self, source: str, destination: str, point: datetime) -> None:
+        self._validated = None
         origin = self._origin(source, destination, point)
         if self._evidence.read(PROVENANCE) is None:
+            self._evidence.bind(REQUEST, self._request(origin, destination))
             try:
                 created = self._client.restore_table_to_point_in_time(
                     SourceTableName=source, TargetTableName=destination, RestoreDateTime=point
@@ -61,6 +87,16 @@ class DynamoTableRecovery:
                 created = self._client.describe_table(TableName=destination)["Table"]
             self._evidence.bind(PROVENANCE, self._proof(origin, created, capture=True))
         self._require_restored(origin, destination)
+
+    def _request(self, origin: "TableDescriptionTypeDef", destination: str) -> dict[str, JsonValue]:
+        run = self._evidence.run
+        return {
+            "source": _identity(origin),
+            "destination": sha256(destination.encode()).hexdigest(),
+            "point": run.point.isoformat(),
+            "workerGeneration": self._generation,
+            "run": run.run_id.hex,
+        }
 
     def _origin(self, source: str, destination: str, point: datetime) -> "TableDescriptionTypeDef":
         run = self._evidence.run
@@ -94,12 +130,18 @@ class DynamoTableRecovery:
             "destination": _identity(target),
             "point": run.point.isoformat(),
             "generation": run.generation,
+            **({"workerGeneration": self._generation} if self._generation is not None else {}),
         }
 
     def _require_restored(
         self, origin: "TableDescriptionTypeDef", destination: str
     ) -> "TableDescriptionTypeDef":
         target = self._client.describe_table(TableName=destination)["Table"]
+        request = self._evidence.read(REQUEST)
+        if (
+            self._generation is not None or request is not None
+        ) and request != canonical_json_bytes(self._request(origin, destination)):
+            raise ValueError("Conflicting PITR request")
         expected = self._proof(origin, target, capture=False)
         if target.get("TableStatus") != "ACTIVE" or self._evidence.read(
             PROVENANCE
@@ -108,6 +150,8 @@ class DynamoTableRecovery:
         return target
 
     def validate(self, source: str, destination: str, point: datetime) -> None:
+        previous = self._validated
+        self._validated = None
         origin = self._origin(source, destination, point)
         target = self._require_restored(origin, destination)
         _validate_indexes(target)
@@ -124,6 +168,13 @@ class DynamoTableRecovery:
             or recovery.get("RecoveryPeriodInDays") != RECOVERY_DAYS
         ):
             raise ValueError("Invalid recovery PITR")
+        writer: str | RehearsalWriter = destination
+        if self._generation is not None:
+            writer = RehearsalWriter(
+                destination, _identity(target), self._evidence.run.run_id, self._generation
+            )
+        binding = (source, writer)
+        self._validated = previous if previous == binding else binding
 
     def inventory(self, table: str) -> Iterator[tuple[StateKey, bool]]:
         pages = self._client.get_paginator("scan").paginate(
@@ -136,7 +187,16 @@ class DynamoTableRecovery:
         )
 
     def state(self, table: str) -> DynamoStateStore:
-        return DynamoStateStore(self._client, table)
+        validated = self._validated
+        if validated is None:
+            raise PermissionError("Missing physical recovery validation")
+        source, writer = validated
+        if table == source:
+            return DynamoStateStore.recovery(self._client, table, lambda: False)
+        destination = writer if isinstance(writer, str) else writer.table
+        if table != destination:
+            raise PermissionError("Unexpected recovery table")
+        return DynamoStateStore.recovery(self._client, writer, lambda: self._validated is validated)
 
 
 def _validate_indexes(table: "TableDescriptionTypeDef") -> None:

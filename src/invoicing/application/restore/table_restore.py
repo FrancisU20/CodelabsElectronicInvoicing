@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -36,27 +38,39 @@ class TableRestore:
         self.tables.restore(self.source, self.destination, self.run.point)
         return 1
 
+    @contextmanager
+    def validation(self) -> Iterator[None]:
+        passed = False
+        try:
+            yield
+            passed = True
+        finally:
+            if not passed:
+                self.tables.revoke()
+
     def validate(self) -> int:
-        return sum(map(self._rotate, self._validated_feeds()))
+        with self.validation():
+            return sum(map(self._rotate, self._validated_feeds()))
 
     def recheck(self, count: int) -> None:
-        keys = self._validated_feeds()
-        if len(keys) != count:
-            raise ValueError("Changed feed inventory")
-        destination = self.tables.state(self.destination)
-        origin = self.tables.state(self.source)
+        with self.validation():
+            keys = self._validated_feeds()
+            if len(keys) != count:
+                raise ValueError("Changed feed inventory")
+            destination = self.tables.state(self.destination)
+            origin = self.tables.state(self.source)
 
-        def rotated(key: StateKey) -> bool:
-            current = destination.get_strong(key)
-            return (
-                current is not None
-                and current.attributes.get(ROTATION) == self.run.run_id.hex
-                and FeedHead.read(current).generation
-                > FeedHead.read(origin.get_strong(key)).generation
-            )
+            def rotated(key: StateKey) -> bool:
+                current = destination.get_strong(key)
+                return (
+                    current is not None
+                    and current.attributes.get(ROTATION) == self.run.run_id.hex
+                    and FeedHead.read(current).generation
+                    > FeedHead.read(origin.get_strong(key)).generation
+                )
 
-        if not all(map(rotated, keys)):
-            raise ValueError("Missing restored feed rotation")
+            if not all(map(rotated, keys)):
+                raise ValueError("Missing restored feed rotation")
 
     def _validated_feeds(self) -> set[StateKey]:
         self.tables.validate(self.source, self.destination, self.run.point)
@@ -68,29 +82,30 @@ class TableRestore:
     def check_series(
         self, evidence: RestoreEvidence, completed: int | None, *, initial: bool = False
     ) -> None:
-        universe = self._series(self.destination)
-        if universe != self._series(self.source) or not self.excluded <= universe:
-            raise ValueError("Mismatched recovery series")
-        included = universe - self.excluded
-        fields = {
-            INVENTORY: series_digest(included),
-            "validate/excluded": series_digest(self.excluded),
-        }
-        if initial:
-            evidence.bind(INVENTORY, {"digest": fields[INVENTORY]})
-            evidence.bind("validate/excluded", {"digest": fields["validate/excluded"]})
-        elif any(
-            evidence.read(key) != canonical_json_bytes({"digest": digest})
-            for key, digest in fields.items()
-        ):
-            raise ValueError("Changed recovery series")
-        if completed is not None and (
-            completed != len(included) or (included and not evidence.read("series/ledger"))
-        ):
-            raise ValueError("Incomplete series reconciliation")
-        required = universe if completed is not None else self.excluded
-        if not all(self._frozen(series) for series in required):
-            raise ValueError("Unverified series freeze")
+        with self.validation():
+            universe = self._series(self.destination)
+            if universe != self._series(self.source) or not self.excluded <= universe:
+                raise ValueError("Mismatched recovery series")
+            included = universe - self.excluded
+            fields = {
+                INVENTORY: series_digest(included),
+                "validate/excluded": series_digest(self.excluded),
+            }
+            if initial:
+                evidence.bind(INVENTORY, {"digest": fields[INVENTORY]})
+                evidence.bind("validate/excluded", {"digest": fields["validate/excluded"]})
+            elif any(
+                evidence.read(key) != canonical_json_bytes({"digest": digest})
+                for key, digest in fields.items()
+            ):
+                raise ValueError("Changed recovery series")
+            if completed is not None and (
+                completed != len(included) or (included and not evidence.read("series/ledger"))
+            ):
+                raise ValueError("Incomplete series reconciliation")
+            required = universe if completed is not None else self.excluded
+            if not all(self._frozen(series) for series in required):
+                raise ValueError("Unverified series freeze")
 
     def _series(self, table: str) -> frozenset[SeriesIdentity]:
         series = frozenset(
