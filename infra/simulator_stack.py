@@ -23,17 +23,24 @@ from infra.deployment_names import (
     DEV_SRI_SIMULATOR,
     storage_name,
 )
+from infra.simulator_names import SimulatorNames
 
 
 class SimulatorStack(Stack):
     def __init__(
-        self, scope: Construct, env: Environment, *, namespace: Literal["dev", "rehearsal"] = "dev"
+        self,
+        scope: Construct,
+        env: Environment,
+        *,
+        namespace: Literal["dev", "rehearsal"] | SimulatorNames = "dev",
     ) -> None:
-        if namespace not in ("dev", "rehearsal"):
+        if not isinstance(namespace, SimulatorNames) and namespace not in ("dev", "rehearsal"):
             raise ValueError("Unexpected simulator namespace")
-        self._rehearsal = namespace == "rehearsal"
+        self._rehearsal = namespace != "dev"
         self._namespace = namespace
         name = "invoicing-rehearsal-simulators" if self._rehearsal else DEV_SIMULATORS
+        if isinstance(namespace, SimulatorNames):
+            name = namespace.stack
         super().__init__(
             scope,
             name,
@@ -74,7 +81,9 @@ class SimulatorStack(Stack):
         bucket = s3.Bucket(
             self,
             "SyntheticReceipts",
-            bucket_name=storage_name(self._namespace, "sri-receipts", self.account, self.region),
+            bucket_name=self._namespace.receipts
+            if isinstance(self._namespace, SimulatorNames)
+            else storage_name(self._namespace, "sri-receipts", self.account, self.region),
             versioned=True,
             encryption=s3.BucketEncryption.S3_MANAGED,
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
@@ -132,7 +141,9 @@ class SimulatorStack(Stack):
         self, channel: Literal["sri", "email"], table: dynamodb.ITable
     ) -> lambda_.Function:
         name = DEV_SRI_SIMULATOR if channel == "sri" else DEV_EMAIL_SIMULATOR
-        if self._rehearsal:
+        if isinstance(self._namespace, SimulatorNames):
+            name = self._namespace.function(channel)
+        elif self._rehearsal:
             name = f"invoicing-rehearsal-{channel}-simulator"
         role, log_group = self._execution(
             name, table, "ISSUER#00*" if channel == "sri" else "RUN#*"

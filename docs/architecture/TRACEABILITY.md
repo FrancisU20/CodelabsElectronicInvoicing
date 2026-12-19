@@ -475,3 +475,5 @@
 §7.4 · `test_concurrent_approvals_execute_freeze_once`, `test_interrupted_completion_never_repeats_the_effect`, `test_status_reads_claim_between_strong_reads`, `test_validation_requires_matching_freeze_and_destination` y `test_return_requires_its_own_authorization_and_completed_switch` cubren el consumo condicional, la reanudación y la secuencia de autorizaciones del custodio. `test_owner_signature.py` verifica el contrato local del verificador y la exigencia de revocaciones.
 
 §7.4 · `test_premature_freeze_does_not_reserve_authorization` y el caso `missing_table` de validación comprueban que una solicitud prematura deja libre la reserva. `test_return_orders_checks_before_single_effect` exige verificar el retorno antes de su único efecto, incluso ante una interrupción al registrar el cierre.
+
+§1.1 y §7.4 · `test_same_cut_simulators_separate_state_receipts_and_writers` contrasta dos ejecuciones del mismo origen y `test_rehearsal_rejects_missing_or_reused_simulator_identity` exige identificadores distintos y no nulos. Alcance limitado a síntesis pasiva.
