@@ -8,7 +8,7 @@
 - Se verificaron el enrutamiento al simulador y la repetición de reentrega, solicitud de anulación y resultado por API. Hubo una referencia por operación y un intento fiscal.
 - La API respetó el orden entre un lote y caja en la misma serie. Se autorizó una operación de control en otra serie. Al reutilizar ese número en una operación nueva, la API admitió el lote y devolvió el conflicto al consultar el documento. Una lectura fuerte de DynamoDB confirmó los dos eventos del historial. La alarma volvió a OK sin intervención.
 - La [matriz actualizada](T5.16.md) distingue lo observado por API, lo ejecutado sobre DynamoDB y S3 temporales y lo que requiere recuperación integral. Se comprobaron el bloqueo con una URL real de prueba y la continuidad de admisión con saldo de correo cero.
-- De los nueve trabajos, tienen evidencia técnica suficiente los puntos 3, 4, 5, 6 y 7. Siguen abiertos 1, 2, 8 y 9. Se mantienen sin cambios los criterios de entrada a certificación y producción.
+- De los nueve trabajos, tienen evidencia técnica suficiente los puntos 2, 3, 4, 5, 6 y 7. Siguen abiertos 1, 8 y 9. Se mantienen sin cambios los criterios de entrada a certificación y producción.
 
 ### Nueve puntos de cierre de dev
 
@@ -17,7 +17,7 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 | Punto | Resultado | Evidencia y condición pendiente |
 |---|---|---|
 | 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [verificador de cambio y retorno](issue-232.md) probado en memoria. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
-| 2. Custodia de firma | Parcial | [Alta, renovación y cambio de custodia](issue-215.md) comprobados por API con prueba de posesión. Falta firma de un comprobante en ambas modalidades |
+| 2. Custodia de firma | Comprobada en dev | [Alta, renovación, cambio y firma](issue-215.md). Dos facturas autorizadas por el simulador, una por modalidad. XML archivado y certificado verificados |
 | 3. Indisponibilidad prolongada | Comprobada con simulador | Dos horas reales de respuestas demoradas. Una recepción y recuperación automática. NO_MATCHES se comprobó por separado con reloj controlado |
 | 4. Alerta a los 60 minutos | Comprobada en dev | Alerta a los 3.624,799 segundos. Acción de CloudWatch correcta y entrega registrada por SNS |
 | 5. Corrección por API | Comprobada en dev | Revisión 2 autorizada con la misma clave fiscal. Repetición idempotente y perfil restituido |
@@ -30,7 +30,7 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 
 - Se verificaron seis familias por API. En la repetición continua, 500 facturas masivas y 20 de caja llegaron a AUTHORIZED con simuladores. El importador se recuperó del corte en 250 y los dos conflictos de entrega se resolvieron automáticamente.
 - Se integraron la [conservación del origen de restauración](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) y la [retención en las pruebas](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/228). Pasaron los 25 casos aislados en AWS dev. No quedaron tablas ni buckets temporales de esa suite. Se conservan las dos copias PITR facturables del ensayo técnico.
-- Dev sigue en validación. Falta cerrar la matriz operativa, especialmente recuperación formal, cambio de custodia y costos. No hubo envíos a Celcer ni cambios en producción durante este cierre.
+- Dev sigue en validación. Falta cerrar la matriz operativa, especialmente recuperación formal y costos. No hubo envíos a Celcer ni cambios en producción durante este cierre.
 
 ## 1. Dev con simuladores
 
@@ -41,7 +41,7 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 | 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Revisar la corrección, la reentrega tras fallo del proveedor y el bloqueo comprobados en la [matriz](T5.16.md) |
 | 1.2 | Lotes y operación · #83, #115, #148, #158–160 | [100 y 500 completados y 500 repetidos sin pausa](stage-4-dev-evidence.md). Corte retirado. Reintentos automáticos comprobados | Conciliar el costo comparable y revisar los resultados de carga del candidato |
 | 1.3 | Recuperación · #124, #225, #232 | [Dos restauraciones técnicas](T5.15.md). Se identificó pérdida del resumen de procedencia en ACTIVE | Verificar la [corrección de #225](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) en una ejecución nueva. Ensayar congelación, recuperación, supresión, conciliación, reversión y medición de RPO y RTO sin riesgo para el origen |
-| 1.4 | Firma · #215 | [Alta, renovación, drenaje y cambio de modalidad comprobados](issue-215.md) | Verificar la firma completa por las dos modalidades con material sintético |
+| 1.4 | Firma · #215 | [Alta, renovación, drenaje, cambio de modalidad y firma comprobados](issue-215.md) | Incluir en el dictamen de dev. El certificado real corresponde a certificación |
 | 1.5 | Aceptación de dev · T5.16 | [P-01 a P-15](T5.16.md) parciales | Registrar evidencia y dictamen para cada caso, versión desplegada y resultado de regresión. Conciliar incidencias abiertas con los cambios ya integrados |
 
 Cada trabajo se contabiliza una sola vez. Los ensayos de recuperación que cubren varios casos se enlazan desde la matriz. Los incidentes se registran bajo el bloque correspondiente. El [límite vigente](../architecture/decisions/batch_limit.md) es 500 por lote nuevo. El lote cancelado de 10.000 permanece aislado y no se reutiliza. La marca de cierre de un lote no cierra P-15.

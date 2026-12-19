@@ -74,4 +74,26 @@ Se verificaron antes de aprobar el drenaje y otra vez antes de registrar DRAIN l
 
 Los accesos de administración y conector se habilitaron por separado durante las operaciones correspondientes. Al terminar se comprobaron deshabilitados los dos perfiles técnicos y sus dos concesiones. Se conservan las dos versiones cifradas de ensayo en custodia de Codelabs. La clave privada del cliente se usó solo en memoria para responder al desafío y se descartó al cerrar el proceso. El perfil sintético quedó en modalidad cliente sin acceso de emisión. Para otro ensayo de firma se necesita renovar ese material.
 
-No se emitió una factura con ese perfil. El desafío acredita posesión de la clave y deja pendiente la prueba de firma de un comprobante completo por las dos modalidades en dev. No hubo cambios en IAM ni en los certificados de otros emisores.
+En la primera prueba de posesión no se emitió una factura con ese perfil. El desafío acredita posesión de la clave y se complementó con la prueba de firma de comprobantes que sigue. No hubo cambios en IAM ni en los certificados de otros emisores.
+
+## Dos facturas firmadas en dev · 19 de diciembre de 2026 UTC
+
+Se completó el perfil aislado con datos sintéticos y se inicializaron dos series sin posiciones anteriores. Se verificaron las rutas de los simuladores y la exclusión del emisor de los destinatarios habilitados para SES. La autorización del ensayo cubrió dos facturas. Se registraron dos constancias CERT por una hora tras la revisión de las nuevas huellas. Se concedió al cliente de prueba acceso al emisor aislado exclusivamente durante cada POST y se retiró con condición sobre la marca de esa concesión. Se mantuvieron separados el cliente de administración y el conector.
+
+| Control | Custodia del cliente | Custodia de Codelabs |
+|---|---|---|
+| Política en la primera revisión | CLIENT_MANAGED, versión 2 | CODELABS_MANAGED, versión 3 |
+| Admisión por API | 202 | 202 |
+| Firma | El conector descargó, comprobó y firmó el contenido con su clave en memoria | El firmante usó el material de la nueva versión gestionada |
+| Comprobación del archivo | XML y firma válidos para contenido y certificado esperados | XML y firma válidos para contenido y certificado esperados |
+| Simulador SRI | Una recepción RECIBIDA y una consulta AUTORIZADO | Una recepción RECIBIDA y una consulta AUTORIZADO |
+| Resultado de la aplicación | AUTHORIZED, revisión 1 y turno siguiente 2 | AUTHORIZED, revisión 1 y turno siguiente 2 |
+| Entrega | PHYSICAL_DELIVERY | PHYSICAL_DELIVERY |
+
+El conector rechazó la primera comparación local antes de firmar. El cálculo de referencia había renderizado el cuerpo de entrada directamente. Se aplicó [la normalización de admisión](../../src/invoicing/application/admission/invoice_request.py) al mismo contenido de origen y se exigió igualdad exacta con lo descargado antes de firmar. Se procesó la misma solicitud abierta sin repetir el POST fiscal.
+
+Antes del cambio a custodia de Codelabs se pausó el emisor y se cotejó una sola admisión COMMITTED y activa, con siete intenciones DONE. No había lotes, correcciones, solicitudes abiertas de firma ni grupos de eventos sin publicar. La posición TAIL del documento se conservaba como antecedente de orden. El responsable aprobó el drenaje para esa pausa. Se repitió la lectura y se vinculó DRAIN durante 15 minutos con condición sobre el perfil. La preparación, carga, registro de contraseña y activación gestionada devolvieron 200.
+
+Para ambas facturas se leyó el XML firmado archivado, se contrastó su SHA-256 con la revisión y se verificó la firma con el DER registrado y el XML original reconstruido desde la entrada normalizada. Se cotejó el único par de solicitud y resultado de recepción contra la identidad del documento, la clave de acceso y el registro del simulador. Al terminar se comprobaron 13 intenciones DONE, sin grupos de eventos pendientes, sin concesión de emisión y con los cuatro registros de acceso de custodia deshabilitados. El perfil aislado conserva la modalidad gestionada. Las versiones y evidencias se preservaron.
+
+Una lectura de profundidad dio cero y el control inmediato de drenaje no confirmó ese resultado. La siguiente comprobación completa, sin intervención, encontró las doce colas vacías, rutas habilitadas y 65 alarmas en OK. No se enviaron correos ni comprobantes a servicios fiscales reales. La prueba acredita el recorrido de ambas modalidades en dev con simuladores. No acredita el uso de un certificado fiscal real.
