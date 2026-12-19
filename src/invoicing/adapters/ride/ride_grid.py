@@ -71,3 +71,58 @@ def side_by_side(left: GridCell, right: Flowable, widths: list[int]) -> Table:
         )
     )
     return table
+
+
+def detail_grid(
+    rows: list[list[Paragraph]], widths: list[int], *, reference: list[Flowable] | None = None
+) -> Table:
+    header = 1 if reference else 0
+    prefix: list[list[GridCell]] = [[reference, *("" for width in widths[1:])]] if reference else []
+    table = Table(
+        [*prefix, *rows], colWidths=widths, repeatRows=header + 1, hAlign="LEFT", splitInRow=1
+    )
+    if reference:
+        table.setStyle(
+            TableStyle(
+                [
+                    ("SPAN", (0, 0), (-1, 0)),
+                    ("LEFTPADDING", (0, 0), (-1, 0), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, 0), 0),
+                ]
+            )
+        )
+    table.setStyle(
+        TableStyle(
+            [
+                ("ROWBACKGROUNDS", (0, header + 1), (-1, -1), [colors.white, ALTERNATE]),
+                ("BACKGROUND", (0, header), (-1, header), SURFACE),
+                ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                ("GRID", (0, 0), (-1, -1), 0.45, RULE),
+            ]
+        )
+    )
+    return table
+
+
+def totals_grid(heading: Paragraph, totals: list[tuple[str, str]], accent: colors.Color) -> Table:
+    rows: list[list[GridCell]] = [
+        [paragraph(label, LABEL), paragraph(value, AMOUNT)] for label, value in totals[:-1] if value
+    ]
+    label, value = totals[-1]
+    final_label = ParagraphStyle("RideTotalLabel", parent=LABEL, fontSize=8.5, textColor=accent)
+    final_amount = ParagraphStyle(
+        "RideTotalAmount", parent=TOTAL_AMOUNT, fontSize=13, leading=16, textColor=accent
+    )
+    rows.append([paragraph(label, final_label), paragraph(value, final_amount)])
+    table = section_grid(heading, rows, [135, 66])
+    table.setStyle(
+        TableStyle(
+            [
+                ("BACKGROUND", (0, -1), (-1, -1), SURFACE),
+                ("LINEABOVE", (0, -1), (-1, -1), 0.8, accent),
+                ("TOPPADDING", (0, -1), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+            ]
+        )
+    )
+    return table

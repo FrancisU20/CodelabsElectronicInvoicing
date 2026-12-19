@@ -12,6 +12,7 @@ from reportlab.platypus import Flowable, Paragraph, SimpleDocTemplate, Spacer, T
 from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
 from invoicing.adapters.ride.ride_fiscal_data import RideFiscalData
 from invoicing.adapters.ride.ride_line import RideLine
+from invoicing.adapters.ride.ride_rows import SUPPORT_NAMES, goods_rows, reason_rows, retention_row
 from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.domain.document_family import DocumentFamily
@@ -19,8 +20,6 @@ from invoicing.domain.document_family import DocumentFamily
 BLUE = colors.HexColor("#173851")
 LIGHT = colors.HexColor("#E8F0F5")
 BODY = getSampleStyleSheet()["Normal"]
-SUPPORT_NAMES = {"01": "Factura", "03": "Liquidación de compra"}
-TAX_NAMES = {"1": "Renta", "2": "IVA", "6": "ISD"}
 
 
 class InvoiceRide:
@@ -51,7 +50,7 @@ class InvoiceRide:
             invariant=1,
         )
         barcode = Code128(key, barHeight=28, humanReadable=True)
-        if self._layout is not None and profile.root == "factura":
+        if self._layout is not None:
             document.build(
                 self._layout.story(root, barcode, authorization_number, authorization_timestamp)
             )
@@ -159,14 +158,7 @@ def _guide_support(destination: etree._Element) -> tuple[Flowable, ...]:
 def _goods_table(destination: etree._Element) -> Table:
     rows = [
         ["Código", "Descripción", "Cantidad"],
-        *(
-            [
-                line.findtext("codigoInterno") or line.findtext("codigoAdicional") or "",
-                line.findtext("descripcion", ""),
-                line.findtext("cantidad", ""),
-            ]
-            for line in destination.findall("detalles/detalle")
-        ),
+        *goods_rows(destination),
     ]
     return _table(rows, [110, 290, 117], header_rows=1)
 
@@ -179,23 +171,12 @@ def _support_table(support: etree._Element) -> Table:
     rows = [
         [f"Sustento {name}   |   N.º {number}   |   Fecha de emisión {issued}", "", "", "", ""],
         ["Impuesto", "Código", "Base imponible", "Porcentaje (%)", "Valor retenido"],
-        *map(_retention_row, support.findall("retenciones/retencion")),
+        *map(retention_row, support.findall("retenciones/retencion")),
     ]
     table = _table(rows, [78, 80, 130, 110, 119], header_rows=2)
     table.setStyle(TableStyle([("SPAN", (0, 0), (-1, 0))]))
     table.spaceBefore = 8
     return table
-
-
-def _retention_row(entry: etree._Element) -> list[str]:
-    tax = entry.findtext("codigo", "")
-    return [
-        TAX_NAMES.get(tax, tax),
-        entry.findtext("codigoRetencion", ""),
-        entry.findtext("baseImponible", ""),
-        entry.findtext("porcentajeRetener", ""),
-        entry.findtext("valorRetenido", ""),
-    ]
 
 
 def _identity(
@@ -309,10 +290,7 @@ def _debit_sections(root: etree._Element, info: etree._Element) -> tuple[Flowabl
         _table(
             [
                 ["Motivo", "Valor"],
-                *[
-                    [reason.findtext("razon", ""), reason.findtext("valor", "")]
-                    for reason in root.findall("motivos/motivo")
-                ],
+                *reason_rows(root),
             ],
             [407, 110],
             header_rows=1,
