@@ -204,3 +204,32 @@ Exigir salida exitosa, reto vigente y consumo único. Registrar la prueba de pos
 ### Simuladores para repetir un corte
 
 Para preparar la plantilla local usar `create_rehearsal_simulators(targets, names=SimulatorNames(source, run))` con los UUID contrastados del expediente. Conservar el mismo par en reintentos y una ejecución distinta por copia. Comprobar contra el inventario que ningún identificador se reutiliza para otro origen. La variante sin parámetros conserva la pila pasiva inicial. No reutilizar los permisos de esa pila ni conectar el remitente ordinario a los recursos de ensayo. Antes de instalar se requiere revisar el diff, los permisos y las rutas por ejecución.
+
+### Instalador del alta del custodio
+
+El paquete ejecuta exclusivamente la prueba de posesión anterior. No incluye claves, configuración de nube ni el ejecutor de operaciones. Requiere un equipo POSIX de administración independiente, Python 3.12, OpenSSH en `/usr/bin/ssh-keygen` y almacenamiento local protegido con bloqueo de archivos y cambio de nombre atómico. No compartir el directorio de instalación ni replicarlo entre nodos. El custodio controla el reloj, los directorios superiores y el registro de revocaciones. Mantenerlos fuera del alcance del operador.
+
+Desde una revisión verificada, el custodio puede construir el archivo autónomo y comprobar su huella por un segundo canal. Usar un destino nuevo.
+
+```sh
+uv run --locked python -m tools.recovery.build_enrollment custodian.pyz
+shasum -a 256 custodian.pyz
+```
+
+El custodio recibe solo la clave pública Ed25519 o Ed25519 de dispositivo. Coteja la huella completa con el titular por otro canal. Fija en `OWNER_FINGERPRINT` ese valor independiente y en `REVOKED_KEYS` la ruta absoluta canónica de la lista vigente. El archivo debe ser regular, propiedad del custodio, sin escritura para terceros y dentro de un directorio privado. No crear un registro vacío para superar el control. Antes de emitir un reto el custodio comprueba manualmente la vigencia de la clave en su registro. Las actualizaciones del registro deben adquirir el mismo bloqueo exclusivo de archivo de `registry/lock` durante el cambio. El instalador verifica la firma contra una copia de la lista y contrasta su contenido otra vez al publicar la constancia. Ejecutar en una carpeta privada nueva del custodio, con el paquete verificado y la clave pública. Las rutas no deben contener enlaces simbólicos. Detenerse ante cualquier error.
+
+```sh
+umask 077
+python3.12 -I -S ./custodian.pyz install ./registry ./approval.pub "${OWNER_FINGERPRINT:?}" "${REVOKED_KEYS:?}"
+python3.12 -I -S ./registry/custodian.pyz challenge > ./challenge.txt
+```
+
+Transferir al titular únicamente `challenge.txt`. Aplicar el procedimiento de firma del reto en su dispositivo separado. El plazo de posesión es de diez minutos. El proceso conserva el original y bloquea otro reto vigente. Si vence, generar uno nuevo en otro archivo de salida. Conservar el archivo de salida original hasta completar la comprobación. Devolver únicamente la firma al custodio.
+
+```sh
+python3.12 -I -S ./registry/custodian.pyz confirm ./challenge.txt.sig
+```
+
+Tras un cierre correcto, `registry/enrolled` contiene juntos `receipt.json` y `signers`. Verificar la huella de los firmantes frente a la constancia. Archivar el reto y la firma por el canal protegido del custodio. Usar siempre el registro vigente de revocaciones al verificar cualquier operación posterior. Una segunda confirmación se bloquea. Ante interrupción inspeccionar el directorio y la constancia antes de decidir cómo proceder. No reinstalar encima ni eliminar el registro.
+
+La prueba local usa una clave sintética, dos directorios del mismo equipo y procesos independientes. Solo el custodio externo puede acreditar la instalación definitiva y la separación de administración. Mantener cerrados FREEZE, VALIDATE, SWITCH y RETURN.
