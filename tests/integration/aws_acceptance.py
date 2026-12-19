@@ -1,6 +1,7 @@
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from os import environ
+from re import fullmatch
 from threading import Event
 from time import monotonic
 from typing import TYPE_CHECKING
@@ -80,7 +81,15 @@ def _create_table(client: "DynamoDBClient", table: str) -> None:
 
 
 def _create_bucket(client: "S3Client", name: str, account: str, cleanup: ExitStack) -> None:
-    client.create_bucket(Bucket=name)
+    _require_disposable(name, account)
+    try:
+        client.head_bucket(Bucket=name)
+    except ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+            raise
+    else:
+        raise ValueError("Expected an unused acceptance bucket")
+    client.create_bucket(Bucket=name, ObjectLockEnabledForBucket=True)
     cleanup.callback(_remove_bucket, client, name, account)
     client.put_public_access_block(
         Bucket=name,
@@ -140,6 +149,7 @@ def _remove_table(client: "DynamoDBClient", name: str) -> None:
 
 
 def _remove_bucket(client: "S3Client", name: str, account: str) -> None:
+    _require_disposable(name, account)
     pages = client.get_paginator("list_object_versions").paginate(
         Bucket=name, ExpectedBucketOwner=account
     )
@@ -163,9 +173,20 @@ def _remove_bucket(client: "S3Client", name: str, account: str) -> None:
 def _delete_versions(
     client: "S3Client", name: str, account: str, versions: "list[ObjectIdentifierTypeDef]"
 ) -> None:
+    _require_disposable(name, account)
     if versions:
         deletion = client.delete_objects(
-            Bucket=name, ExpectedBucketOwner=account, Delete={"Objects": versions, "Quiet": True}
+            Bucket=name,
+            ExpectedBucketOwner=account,
+            BypassGovernanceRetention=True,
+            Delete={"Objects": versions, "Quiet": True},
         )
         if deletion.get("Errors"):
             raise RuntimeError("Could not remove all versions from the disposable bucket")
+
+
+def _require_disposable(name: str, account: str) -> None:
+    if not fullmatch("[0-9]{12}", account) or not fullmatch(
+        rf"{RESOURCE_PREFIX}-{account}-[0-9a-f]{{16}}", name
+    ):
+        raise ValueError("Expected a disposable acceptance bucket")
