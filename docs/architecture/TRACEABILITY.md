@@ -441,3 +441,7 @@
 ## #115 · Límite por lote y continuidad histórica
 
 §4.1, §6.2, §7.4 y §17 P-15 · [Decisión](decisions/batch_limit.md). En línea se verifica con `test_batch_inline_row_limit`. Por archivo, `tests/acceptance/test_batch_limit.py` cubre 500, 501, anclaje sin decisión y repetición histórica por ambas claves tras restauración. La selección del corte en 250 se verifica en `test_batch_load.py` y `test_batch_infrastructure.py`. La evidencia de AWS requiere una ejecución independiente.
+
+## #232 · Destino único y límite de retorno
+
+§7.4 y §17 P-02, P-12 · [Diseño de conmutación](../reports/issue-232.md). En `tests/acceptance/test_restore_switch.py` se comprueba la dependencia de C2, la aprobación inmutable y la reanudación de SWITCH. Un modelo de prueba exige lecturas independientes aun después de completar el paso y bloquea el retorno sin certeza de que no se admitió trabajo. La conmutación efectiva sigue pendiente.
