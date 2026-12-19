@@ -451,3 +451,5 @@
 §7.4 y §17 P-12 · `test_switch_package.py` verifica la generación efectiva, versiones calificadas y consumidores ajenos del origen y destino. `test_restore_switch.py` comprueba que se entrega el origen y el inventario aprobado al verificar el cambio y el retorno. La exclusión de escrituras en vuelo exige evidencia operativa independiente.
 
 §7.1, §7.4 y §17 P-05 · `test_rehearsal_writer.py` verifica el rechazo atómico de una generación retirada. `test_restore_table.py` cubre deriva de TTL y rotación al reanudar. `test_restore_series.py` verifica cobertura del ERP, cuarentena congelada, destino de escritura y vinculación del diario al reanudar.
+
+§7.4.6 y §10.5 · P-03 · `test_restore_deliveries.py` comprueba una nueva recuperación después del único sucesor marcado, la reconstitución condicionada de la intención, el bloqueo si desaparece el respaldo del intento original o del sucesor y la conservación de una entrega terminal bajo repetición.
