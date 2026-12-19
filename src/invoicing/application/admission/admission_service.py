@@ -20,7 +20,7 @@ from invoicing.application.admission.admission_request import AdmissionRequest
 from invoicing.application.admission.admission_resolution import AdmissionResolution
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
-from invoicing.application.admission.batch_envelope import BatchEnvelope
+from invoicing.application.admission.batch_envelope import BATCH_MAX_ROWS, BatchEnvelope
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.credit_note_limit import NoteReservation
@@ -194,6 +194,7 @@ class AdmissionService:
             else encode_ulid(self._clock.now(), randbits(ULID_ENTROPY_BITS))
         )
         if isinstance(request, BatchRequest):
+            _require_batch_limit(request)
             request = self._manifests.copy(request, identifier)
         anchor = self._journal.create_anchor(request, identifier)
         self._faults.hit(AFTER_ANCHOR)
@@ -239,6 +240,8 @@ class AdmissionService:
         resuming: bool,
     ) -> BusinessReservation | AdmissionDecision:
         reservation = self._state.reservation_for(request.reservation_key)
+        if resuming and (reservation is None or reservation.owner == request.admission_key):
+            _require_batch_limit(request)
         if reservation is None:
             if resuming and isinstance(request, InvoiceRequest) and request.correction is not None:
                 prepare_correction(self._source, request, self._clock.now())
@@ -310,3 +313,8 @@ class AdmissionService:
         if reservation is None and note is not None:
             note_reservation(self._store, note).require_capacity()
         return reservation
+
+
+def _require_batch_limit(request: AdmissionRequest) -> None:
+    if isinstance(request, BatchRequest) and request.row_count > BATCH_MAX_ROWS:
+        raise AdmissionError(INVALID_REQUEST)

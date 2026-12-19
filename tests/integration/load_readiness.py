@@ -3,7 +3,6 @@ from typing import TYPE_CHECKING
 from boto3 import Session
 
 from invoicing.application.admission.admission_records import batch_header_key
-from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
 from invoicing.application.batch_counters import counts, counts_are_final
 from tests.integration.batch_traffic import reference
 from tests.integration.dev_batch import DevBatch
@@ -25,6 +24,7 @@ DEPTHS: tuple["QueueAttributeNameType", ...] = (
     "ApproximateNumberOfMessagesDelayed",
 )
 PREFIX = "invoicing-dev-"
+PREVIOUS_BATCH_SIZE = 100
 
 
 def require_drain(session: Session) -> None:
@@ -73,7 +73,7 @@ def require_recovery(dev: DevBatch, previous: str) -> None:
     header = dev.store.get_strong(batch_header_key(batch))
     if not header or "closedAt" not in header.attributes:
         raise ValueError("Previous batch still open")
-    size = MANIFEST_MAX_ROWS
+    size = PREVIOUS_BATCH_SIZE
     if (
         header.attributes["rowCount"] != size
         or header.attributes["importedThrough"] != size

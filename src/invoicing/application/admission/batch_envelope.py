@@ -9,7 +9,7 @@ from invoicing.domain.hashing.canonical_json import PayloadValue, normalize_payl
 from invoicing.ports.state.state_item import StateItem
 
 INLINE_MAX_BYTES = 5 * 1024 * 1024
-INLINE_MAX_ROWS = 500
+BATCH_MAX_ROWS = 500
 MANIFEST_MAX_LINE_BYTES = 1024 * 1024
 MANIFEST_MAX_ROWS = 10_000
 MANIFEST_MAX_BYTES = 256 * 1024 * 1024
@@ -39,7 +39,7 @@ class BatchEnvelope:
             require_family_enabled(profile, family, scope.environment)
         match payload:
             case {"rows": list(rows)} if payload.keys() == COMMON_FIELDS | {"rows"}:
-                if not 1 <= len(rows) <= INLINE_MAX_ROWS:
+                if not 1 <= len(rows) <= BATCH_MAX_ROWS:
                     raise ValueError("Invalid inline row count")
                 return cls(family, external, rows=rows)
             case {"uploadId": str(upload), "versionId": str(version)} if (
