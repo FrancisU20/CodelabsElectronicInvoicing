@@ -112,9 +112,7 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
 
 def _template_catalog(runtime: Runtime) -> TemplateCatalog:
     client = runtime.session.client("dynamodb", config=TEMPLATE_LOOKUP_CONFIG)
-    store = DynamoStateStore(
-        client, runtime.settings["STATE_TABLE"], metric=runtime.observer.increment
-    )
+    store = DynamoStateStore(client, runtime.state_target, metric=runtime.observer.increment)
     return TemplateCatalog(store)
 
 
