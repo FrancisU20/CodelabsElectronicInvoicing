@@ -15,6 +15,8 @@ type StateOperation = StateCheck | StateDelete | StatePatch | StatePut
 
 
 class StateStore(Protocol):
+    deferred_feed: bool
+
     def get_strong(self, key: StateKey) -> StateItem | None: ...
 
     def query_strong(

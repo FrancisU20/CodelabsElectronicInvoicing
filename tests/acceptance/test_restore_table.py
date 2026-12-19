@@ -13,6 +13,7 @@ from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.feed.feed_error import FeedError
 from invoicing.application.feed.feed_keys import feed_head
+from invoicing.application.feed.pending_feed import GROUP, pending_partition
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
@@ -174,3 +175,13 @@ def test_restore_requires_the_original_point_when_the_destination_exists() -> No
     tables.validate(SOURCE, "destination", POINT)
     with pytest.raises(ValueError, match="PITR"):
         tables.restore(SOURCE, "destination", POINT - timedelta(seconds=1))
+
+
+def test_restore_rejects_pending_changes_before_rotation() -> None:
+    pending = StateItem(StateKey(pending_partition(TARGET), GROUP + "synthetic"), {})
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT, pending))
+    restore = TableRestore(tables, SOURCE, RUN)
+    restore.restore()
+    with pytest.raises(ValueError, match="isolated projection"):
+        restore.validate()
+    assert tables.restored.get_strong(HEAD) == SNAPSHOT

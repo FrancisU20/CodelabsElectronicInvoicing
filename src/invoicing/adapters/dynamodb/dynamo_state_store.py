@@ -25,8 +25,14 @@ FEED_PREFIX = "FEED#"
 
 class DynamoStateStore:
     def __init__(
-        self, client: "DynamoDBClient", table: str, *, metric: Callable[[str], None] | None = None
+        self,
+        client: "DynamoDBClient",
+        table: str,
+        *,
+        metric: Callable[[str], None] | None = None,
+        deferred_feed: bool = False,
     ) -> None:
+        self.deferred_feed = deferred_feed
         self._client = client
         self._table = table
         self._metric = metric
