@@ -6,7 +6,7 @@ from aws_lambda_powertools import Logger
 
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
+from invoicing.application.admission.batch_envelope import BATCH_MAX_ROWS
 from invoicing.application.batch_checkpoint import BatchCheckpoint
 from invoicing.application.batches.batch_importer import AFTER_CHECKPOINT, CHECKPOINT_MARGIN_MS
 from invoicing.application.batches.batch_source import BatchSource, RowEffects
@@ -20,7 +20,7 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_store import StateStore
 
 HALT_SETTING = "INVOICING_IMPORT_HALT_AT_ROW"
-HALT_POSITION = MANIFEST_MAX_ROWS // 2
+HALT_POSITION = BATCH_MAX_ROWS // 2
 LOGGER = Logger(service="invoicing")
 
 
