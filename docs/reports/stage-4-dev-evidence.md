@@ -600,3 +600,34 @@ El mapping conservó el UUID y quedó Disabled, con ReconcileDue DISABLED. El ú
 La API volvió a estar disponible para clientes autorizados sin otra barrera de entrada comprobada. Se restableció antes de ensayar la proyección y la reparación en AWS, desviación del orden previsto en el ADR. Streams está configurado, pero con ReconcileDue detenido un aviso perdido puede dejar el historial atrasado hasta la reanudación. No iniciar cargas nuevas en este estado.
 
 Las seis funciones de autopublicación conservaron Allow. El reconciliador mantuvo reserva 6 y fanout 4. BulkPressure entró en ALARM a las 05:21:40 UTC, antes del despliegue. La expresión registró tres puntos de presión en 05:04, 05:09 y 05:14. La cola pausada con mensajes antiguos y sin progreso es compatible con esa condición. No se silenciaron alarmas.
+
+### Primera reanudación con A5 · 19 de diciembre de 2026
+
+Se conservó la admisión original con 500 filas importadas. STS confirmó dev, con simuladores de SRI y correo. Se verificaron la plantilla de Stage 2 de `ff77b3e`, las nueve configuraciones y políticas, los 14 registros aislados sin originales activos y las cuatro series congeladas del lote anterior. Había 11 facturas autorizadas, cinco mensajes visibles en issue-bulk, ninguna DLQ con mensajes y cero grupos de historial pendientes.
+
+Se habilitó ReconcileDue a las 05:34 UTC. En los minutos 05:35 y 05:36 se registraron cinco invocaciones por minuto, cuatro grupos, 32 posiciones visitadas, ninguna diferida, cero fallos, throttles y descartes y edad máxima de 40 y 42 ms. Se reactivó el mismo mapping con concurrencia dos a las 05:37 UTC. Los cálculos móviles de 15 minutos usaron intervalos completos alineados al minuto, incluidos los minutos anteriores a la apertura.
+
+El control operativo incluyó una parada adicional ante cualquier alarma distinta de BulkPressure. A las 05:39:55 UTC ExpiredIntent pasó a ALARM con un punto a las 05:38. A las 05:40 se pausaron de nuevo la regla y el consumidor. La señal indica que el observador encontró un INTENT con dueAt vencido. La métrica no identifica el registro. No se puede atribuir a una factura ni a un correo concreto. Esta señal aislada no es una parada obligatoria en 4d.
+
+CloudWatch registró 453 escrituras del historial entre las 05:37 y las 05:40 inclusive, sin muestras de FeedWriteConflict, IntentConsumerFailure, ReconcileRecordFailure ni OutboxPublishFailed. Se observaron 118 avances fiscales. Los turnos de las cuatro series pasaron de 3, 3, 5 y 4 a 31, 33, 35 y 34. El cotejo tras la pausa dio 129 autorizadas, dos NUMBER_CLAIMED y 369 ORDER_HOLD. El simulador registró 129 recepciones distintas. Las 500 filas coincidían con sus cabeceras y el último estado publicado. Había 1.930 eventos contiguos con identificadores distintos para 520 documentos incluida la caja, sin grupos pendientes.
+
+La lectura posterior del índice y de los registros en tabla encontró 23 intenciones DELIVERY_AUTHORIZED con RETRY y cuatro INVOICE publicadas. Ninguna conservaba un vencimiento anterior a las 05:39. Las colas de errores estaban vacías. La autorización de continuación conserva las paradas de 4d y la vigilancia de ExpiredIntent, sin detener solo por esa alerta una vez despejada la señal inicial.
+
+### Continuación con los controles de 4d · 19 de diciembre de 2026
+
+ExpiredIntent volvió a OK a las 05:45:55 UTC. Las 65 alarmas estaban en OK antes de habilitar ReconcileDue a las 05:46. En las posiciones vencidas del lote dejaron de aparecer las 23 intenciones de correo y solo permanecían cuatro de facturación con vencimiento futuro. Esto no confirma entrega en buzones reales. Los minutos 05:47 y 05:48 registraron cinco invocaciones cada uno, cuatro grupos y 32 posiciones visitadas, sin diferimientos, throttles, fallos ni descartes. Las edades máximas fueron 48 y 34 ms. Se habilitó issue-bulk a las 05:50 con la misma identidad y concurrencia dos.
+
+La carga ya tenía 129 autorizaciones. Se observaron 500 a las 06:00 UTC, con las cuatro series en el turno 126. El simulador registró 500 recepciones y 500 claves distintas. Se cotejaron las 500 filas con sus cabeceras y con el estado más reciente del historial. Hubo 4.154 eventos consecutivos con 4.154 identificadores distintos para 520 documentos incluida la caja, sin discrepancias ni grupos pendientes en el corte. El contador público avanzó en 2.922 eventos desde la activación de A5.
+
+El cotejo por posición verificó la referencia externa, la serie, el secuencial, la clave, el par de evidencias de cada recepción y su correspondencia exacta con el simulador. El reconciliador cerró el lote automáticamente a las 06:04:47 UTC. La cabecera quedó con 500 filas importadas y los contadores con 500 AUTHORIZED. No se observaron intenciones activas en el índice ni mensajes en las doce colas, incluidas las DLQ.
+
+| CloudWatch en UTC | Avances fiscales | FeedWrite | FeedWriteConflict | Invocaciones masivas | Throttles masivos | ExpiredIntent |
+|---|---:|---:|---:|---:|---:|---:|
+| [05:34, 06:05) con pausa | 489 | 1.815 | 0 | 1.848 | 0 | 6 |
+| [05:50, 06:05) | 371 | 1.362 | 0 | 1.386 | 0 | 4 |
+
+En el intervalo completo hubo 1.818 envíos y 1.823 eliminaciones en la cola masiva, con cinco mensajes iniciales. No se observaron errores del consumidor masivo, fallos de publicación ni de reconciliación, posiciones diferidas, errores o throttles del reconciliador ni muestras de RecursiveInvocationsDropped en las seis funciones vigiladas. La métrica FeedWrite cuenta ahora transacciones de publicación por bloque. No contabiliza intentos de adquirir WRITER ni equivale al número de eventos.
+
+El resultado acredita la recuperación de este lote en dev con simuladores. Las pausas y el antecedente de 100 en línea impiden acreditar P-15 continuo. No se envió tráfico al SRI real ni se ejecutó una carga nueva.
+
+ExpiredIntent volvió a OK a las 06:05:55 UTC, sin modificar los umbrales ni las acciones. En el corte final las 65 alarmas métricas consultadas estaban en OK y las doce colas seguían vacías. El mapping original y ReconcileDue quedaron habilitados para la operación normal de dev.
