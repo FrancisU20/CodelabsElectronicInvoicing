@@ -6,13 +6,11 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import pkcs12
 from lxml import etree
-from signxml.exceptions import SignXMLException
 
 from invoicing.adapters.signing.active_certificate import ActiveCertificate
 from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
-from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
-from invoicing.adapters.signing.sri_signature_verifier import verify_signature
+from invoicing.adapters.signing.sri_profile_signer import DS
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.family_gate import environment_allows_family
@@ -65,20 +63,7 @@ class ScopedXmlSigner:
         if self._active(target, root, custody) != selected:
             raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
         self._remember_identity(selected, key, cert)
-        try:
-            signed = SriProfileSigner(self._clock.now()).sign(
-                root,
-                key=key,
-                cert=[cert],
-                reference_uri=f"#{INVOICE_ID}",
-                id_attribute="id",
-            )
-        except (SignXMLException, ValueError):
-            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
-        content = etree.tostring(signed, encoding="UTF-8", xml_declaration=True)
-        self._invoice_xml.validate(content)
-        verify_signature(content, cert, original=request.unsigned_xml)
-        return content
+        return self._invoice_xml.sign(request.unsigned_xml, key, cert, self._clock.now())
 
     def _check_document(self, request: SigningRequest) -> tuple[etree._Element, CustodyPolicy]:
         target = AdmissionTarget(request.issuer_id, request.environment)

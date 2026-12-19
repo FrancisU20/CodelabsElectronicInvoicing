@@ -205,6 +205,7 @@ class M2mHandler:
                         generation,
                         ruc,
                         CustodyPolicy.read(fields),
+                        enforce_profile=True,
                     )
                 except ValueError:
                     pass

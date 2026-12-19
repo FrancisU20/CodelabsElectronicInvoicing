@@ -10,7 +10,14 @@ from infra.storage_kind import StorageKind
 
 FISCAL_RETENTION_YEARS = 7
 FISCAL_EXPIRY_DAYS = FISCAL_RETENTION_YEARS * 365 + 2
-FISCAL_EXPIRING_PREFIXES = ("signed/", "attempts/", "authorized/", "delivered/", "deliveries/")
+FISCAL_EXPIRING_PREFIXES = (
+    "signed/",
+    "attempts/",
+    "authorized/",
+    "delivered/",
+    "deliveries/",
+    "signing/",
+)
 
 
 def create_bucket(

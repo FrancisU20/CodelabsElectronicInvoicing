@@ -15,6 +15,8 @@ class AdmissionScope:
     issuer_ruc: str
     custody: CustodyPolicy = CustodyPolicy()
 
+    enforce_profile: bool = False
+
     @property
     def target(self) -> AdmissionTarget:
         return AdmissionTarget(self.issuer_id, self.environment)

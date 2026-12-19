@@ -40,6 +40,15 @@ def verify_signature(
             if not isinstance(verified, list) or len(root.findall(f".//{DS}Signature")) != 1:
                 raise ValueError("Ambiguous signed document")
             expected = etree.tostring(parse_invoice(original), method="c14n", with_comments=False)
+            signature = _element(root, f"{DS}Signature")
+            if (
+                signature.tail
+                or len(signature.findall(f"{DS}KeyInfo/{DS}X509Data/{DS}X509Certificate")) != 1
+            ):
+                raise ValueError("Ambiguous signature content")
+            root.remove(signature)
+            if etree.tostring(root, method="c14n", with_comments=False) != expected:
+                raise ValueError("Unexpected fiscal content")
             if sum(entry.signed_data == expected for entry in verified) != 1:
                 raise ValueError("Signed document differs from request")
     except (ValueError, SignXMLException, etree.LxmlError, Base64Error):

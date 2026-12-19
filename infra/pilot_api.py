@@ -14,6 +14,7 @@ from infra.stage2_settings import (
     MANAGED_DEV_CLIENT,
 )
 from infra.stage2_target import Stage2Target
+from invoicing.handlers.custody_handler import ADMIN, CONNECT, ROUTES
 from invoicing.handlers.m2m_route import (
     BATCH_UPLOADS,
     BATCHES,
@@ -69,8 +70,9 @@ def create_pilot_api(
     *,
     target: Stage2Target,
     alarm_topic: sns.ITopic,
+    custody: lambda_.Function | None = None,
 ) -> str | None:
-    pool, audiences, managed_client = _identity(scope, target, alarm_topic)
+    pool, audiences, managed_client = _identity(scope, target, alarm_topic, custody is not None)
     api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{target.name}")
     CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
     CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
@@ -89,7 +91,18 @@ def create_pilot_api(
         ),
     )
     _default_stage(scope, api)
-    _routes(api, authorizer, function, target)
+    _routes(
+        api,
+        authorizer,
+        function,
+        {
+            name: binding
+            for name, binding in ROUTE_BINDINGS.items()
+            if not target.pilot or binding[0] in CERTIFICATION_ROUTES
+        },
+    )
+    if custody is not None:
+        _routes(api, authorizer, custody, ROUTES, name="Custody")
     if not target.pilot:
         _webhook(scope, api, mail_events)
     return managed_client
@@ -99,10 +112,12 @@ def _routes(
     api: gateway.CfnApi,
     authorizer: gateway.CfnAuthorizer,
     function: lambda_.Function,
-    target: Stage2Target,
+    bindings: dict[str, tuple[str, str]],
+    *,
+    name: str = "Application",
 ) -> None:
     scope = Stack.of(api)
-    api_target = _target(scope, api, "Application", function, "/*/*/v1/*")
+    api_target = _target(scope, api, name, function, "/*/*/v1/*")
     tuple(
         gateway.CfnRoute(
             scope,
@@ -114,8 +129,7 @@ def _routes(
             authorization_scopes=[permission],
             target=f"integrations/{api_target.ref}",
         )
-        for logical_id, (route, permission) in ROUTE_BINDINGS.items()
-        if not target.pilot or route in CERTIFICATION_ROUTES
+        for logical_id, (route, permission) in bindings.items()
     )
 
 
@@ -132,7 +146,7 @@ def _webhook(scope: Construct, api: gateway.CfnApi, mail_events: lambda_.Functio
 
 
 def _identity(
-    scope: Construct, target: Stage2Target, alarm_topic: sns.ITopic
+    scope: Construct, target: Stage2Target, alarm_topic: sns.ITopic, custody: bool
 ) -> tuple[cognito.UserPool, tuple[str, ...], str | None]:
     environment, settings = target.name, target.settings
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
@@ -142,8 +156,18 @@ def _identity(
         )
         for scope_name in ((READ, WRITE) if target.pilot else (READ, WRITE, FEED, SERIES))
     ]
+    extra = (
+        [
+            cognito.ResourceServerScope(
+                scope_name=permission.split("/")[1], scope_description=permission
+            )
+            for permission in (ADMIN, CONNECT)
+        ]
+        if custody
+        else []
+    )
     resource = pool.add_resource_server(
-        "InvoicingScopes", identifier=RESOURCE_SERVER, scopes=scopes
+        "InvoicingScopes", identifier=RESOURCE_SERVER, scopes=[*scopes, *extra]
     )
     audiences = settings.audiences(environment)
     if environment != "dev" and not target.pilot:
@@ -151,6 +175,11 @@ def _identity(
             raise ValueError("The managed M2M client is only available in dev")
         return pool, audiences, None
     audiences, managed_client = _connector(target, pool, resource, scopes)
+    if custody:
+        audiences += (
+            _machine_client(pool, resource, [extra[0]], "CustodyAdministration"),
+            _machine_client(pool, resource, [extra[1]], "SigningConnector"),
+        )
     if managed_client is not None:
         CfnOutput(scope, "PilotClientId", value=managed_client)
     prefix = "Certification" if target.pilot else "Dev"
@@ -186,18 +215,7 @@ def _connector(
     if marker not in audiences:
         return audiences, None
 
-    client = pool.add_client(
-        f"{prefix}Connector",
-        generate_secret=True,
-        access_token_validity=Duration.hours(4),
-        o_auth=cognito.OAuthSettings(
-            flows=cognito.OAuthFlows(client_credentials=True),
-            scopes=[
-                cognito.OAuthScope.resource_server(resource, permission) for permission in scopes
-            ],
-        ),
-    )
-    managed_client = client.user_pool_client_id
+    managed_client = _machine_client(pool, resource, scopes, f"{prefix}Connector")
     audiences = tuple(managed_client if audience == marker else audience for audience in audiences)
     return audiences, managed_client
 
@@ -240,3 +258,23 @@ def _default_stage(scope: Construct, api: gateway.CfnApi) -> None:
             '"status":"$context.status","latency":"$context.responseLatency"}',
         ),
     )
+
+
+def _machine_client(
+    pool: cognito.UserPool,
+    resource: cognito.UserPoolResourceServer,
+    scopes: list[cognito.ResourceServerScope],
+    name: str,
+) -> str:
+    client = pool.add_client(
+        name,
+        generate_secret=True,
+        access_token_validity=Duration.hours(4),
+        o_auth=cognito.OAuthSettings(
+            flows=cognito.OAuthFlows(client_credentials=True),
+            scopes=[
+                cognito.OAuthScope.resource_server(resource, permission) for permission in scopes
+            ],
+        ),
+    )
+    return client.user_pool_client_id

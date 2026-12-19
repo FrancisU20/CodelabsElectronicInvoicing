@@ -20,6 +20,7 @@ from invoicing.application.signing.sign_invoice import AFTER_INVOICE_XML, SignIn
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
+from invoicing.application.signing.signing_exchange import SigningExchange
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -128,6 +129,7 @@ class SigningTestRig:
             AdmissionJournal(self.series.objects),
             self.xml_spy,
             self.signer_spy,
+            exchange=SigningExchange(self.series.state, self.series.objects, self.series.clock),
             archive=SignedInvoiceArchive(self.series.objects, self.xml),
             clock=self.series.clock,
             observer=self.series.observer,
