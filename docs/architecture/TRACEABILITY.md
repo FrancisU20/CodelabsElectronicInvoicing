@@ -425,3 +425,4 @@
 | §9 | Política del documento y del perfil antes de acceder al certificado. Verificación del contenido firmado contra el original | `test_signer_rejects_changed_or_invalid_custody_before_key_access`, `test_signed_invoice_requires_the_original_content_and_registered_certificate` |
 | §4.1, §7.1, §9 | Propagación de la versión admitida del lote a la fila | `test_import_keeps_the_admitted_custody_version_on_each_document` |
 | §7.4, §9 | Detención de la restauración ante divergencia de custodia entre el anchor y el encabezado | `test_restore_rejects_custody_different_from_the_committed_anchor` |
+| §4.1, §7.5 | Reanudación del barrido de admisiones y paginación de versiones de S3 con ambos marcadores | `test_versions_resumes_admissions_and_follows_both_pagination_markers` |
