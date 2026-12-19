@@ -467,3 +467,5 @@
 §7.4 · `test_switch_package_requires_the_independently_bound_copy`, `test_live_worker_must_match_the_copy_even_after_rebinding` y `test_recovery_stream_rejects_replacement_under_the_same_name` comprueban el vínculo de la copia aislada, la generación de trabajadores, el stream, la identidad efectiva y la sustitución de una tabla conservando el nombre. La plantilla pasiva sigue excluida de SWITCH.
 
 §7.4 · `test_replacement_revokes_writers_before_switch_on_resume_and_return` recorre el orquestador con una recuperación sintética. Rechaza una clave de generación distinta, comprueba la identidad antes de registrar la aprobación, alcanza el cambio con el destino correcto y rechaza la reanudación y el retorno tras sustituirlo. Comprueba además la revocación de la referencia de escritura.
+
+§7.4 · `test_transport_segregates_each_run_without_consumers_or_grants` y `test_transport_rejects_missing_or_reused_identity` verifican inventarios disjuntos, TLS, cifrado, restricciones de cada cola de fallos, ausencia de conexiones y denegación de acciones de mensajes durante la preparación.

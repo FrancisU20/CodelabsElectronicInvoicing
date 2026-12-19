@@ -64,17 +64,7 @@ def _queue(
 ) -> sqs.Queue:
     name = f"invoicing-{deployment}-{label}"
     dlq = dead_letter_queue(scope, f"{label}-dlq", f"{name}-dlq", alarm_topic)
-    queue = sqs.Queue(
-        scope,
-        f"{label}-queue",
-        queue_name=name,
-        encryption=sqs.QueueEncryption.SQS_MANAGED,
-        enforce_ssl=True,
-        fifo=False,
-        retention_period=Duration.days(4),
-        visibility_timeout=Duration.seconds(6 * timeout + BATCH_WINDOW_SECONDS),
-        dead_letter_queue=sqs.DeadLetterQueue(queue=dlq, max_receive_count=MAX_RECEIVES),
-    )
+    queue = work_queue(scope, label, timeout, dlq)
     function.add_event_source(
         sources.SqsEventSource(
             queue,
@@ -103,8 +93,30 @@ def _queue(
     return queue
 
 
+def work_queue(scope: Construct, label: str, timeout: int, dlq: sqs.Queue) -> sqs.Queue:
+    failures = dlq.node.default_child
+    if (
+        not isinstance(failures, sqs.CfnQueue)
+        or not failures.queue_name
+        or not failures.queue_name.endswith(f"-{label}-dlq")
+    ):
+        raise ValueError("Expected a named dead letter queue")
+    queue_name = failures.queue_name.removesuffix("-dlq")
+    return sqs.Queue(
+        scope,
+        f"{label}-queue",
+        queue_name=queue_name,
+        encryption=sqs.QueueEncryption.SQS_MANAGED,
+        enforce_ssl=True,
+        fifo=False,
+        retention_period=Duration.days(4),
+        visibility_timeout=Duration.seconds(6 * timeout + BATCH_WINDOW_SECONDS),
+        dead_letter_queue=sqs.DeadLetterQueue(queue=dlq, max_receive_count=MAX_RECEIVES),
+    )
+
+
 def dead_letter_queue(
-    scope: Construct, identifier: str, name: str, alarm_topic: sns.ITopic
+    scope: Construct, identifier: str, name: str, alarm_topic: sns.ITopic | None
 ) -> sqs.Queue:
     queue = sqs.Queue(
         scope,
@@ -122,6 +134,12 @@ def dead_letter_queue(
         comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
         treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
     )
+    if alarm_topic is None:
+        resource = alarm.node.default_child
+        if not isinstance(resource, cloudwatch.CfnAlarm):
+            raise ValueError("Missing isolated queue alarm")
+        resource.alarm_name = name + "-visible"
+        return queue
     alarm.add_alarm_action(actions.SnsAction(alarm_topic))
     return queue
 
