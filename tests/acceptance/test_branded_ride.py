@@ -18,6 +18,7 @@ from tests.acceptance.test_purchase_settlement import SETTLEMENT
 from tests.acceptance.test_remission_guide import GUIDE
 from tests.acceptance.test_sign_invoice import ISSUER
 from tests.acceptance.test_withholding_delivery import RECEIPT
+from tests.acceptance.test_withholding_schema import RETENTION, SUPPORT
 from tools.preview_delivery_templates import BRAND, ride_template
 
 REFERENCE = {"numDocModificado": "001-001-000001042", "fechaEmisionDocSustento": "10/12/2026"}
@@ -56,3 +57,19 @@ def test_branded_ride_keeps_the_family_details(
         escapePDF(value.encode("cp1252")).encode() in pdf
         for value in (*expected, style.footer, "RUC Proveedor", key)
     )
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_branded_withholding_repeats_support_on_each_page() -> None:
+    payload: dict[str, JsonValue] = {
+        **RECEIPT,
+        "docsSustento": [{**SUPPORT, "retenciones": [RETENTION] * 40}],
+    }
+    key = InvoiceNumber.read(SCOPE, payload, DocumentFamily.WITHHOLDING).access_key("12345678")
+    content = SriInvoiceXml().render(ISSUER, key, payload)
+    layout = BrandedInvoiceLayout(ride_template(), (BRAND / "ride-wordmark.png").read_bytes())
+    with patch.object(rl_config, "pageCompression", 0):
+        pdf = InvoiceRide(layout).render(
+            content, authorization_number=key, authorization_timestamp="10/12/2026 10:30:00"
+        )
+    assert pdf.count(b"001001000000001") == len(findall(rb"/Type /Page\b", pdf)) >= 2

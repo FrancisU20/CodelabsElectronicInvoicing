@@ -73,13 +73,29 @@ def side_by_side(left: GridCell, right: Flowable, widths: list[int]) -> Table:
     return table
 
 
-def detail_grid(rows: list[list[Paragraph]], widths: list[int]) -> Table:
-    table = Table(rows, colWidths=widths, repeatRows=1, hAlign="LEFT", splitInRow=1)
+def detail_grid(
+    rows: list[list[Paragraph]], widths: list[int], *, reference: list[Flowable] | None = None
+) -> Table:
+    header = 1 if reference else 0
+    prefix: list[list[GridCell]] = [[reference, *("" for width in widths[1:])]] if reference else []
+    table = Table(
+        [*prefix, *rows], colWidths=widths, repeatRows=header + 1, hAlign="LEFT", splitInRow=1
+    )
+    if reference:
+        table.setStyle(
+            TableStyle(
+                [
+                    ("SPAN", (0, 0), (-1, 0)),
+                    ("LEFTPADDING", (0, 0), (-1, 0), 0),
+                    ("RIGHTPADDING", (0, 0), (-1, 0), 0),
+                ]
+            )
+        )
     table.setStyle(
         TableStyle(
             [
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ALTERNATE]),
-                ("BACKGROUND", (0, 0), (-1, 0), SURFACE),
+                ("ROWBACKGROUNDS", (0, header + 1), (-1, -1), [colors.white, ALTERNATE]),
+                ("BACKGROUND", (0, header), (-1, header), SURFACE),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
                 ("GRID", (0, 0), (-1, -1), 0.45, RULE),
             ]

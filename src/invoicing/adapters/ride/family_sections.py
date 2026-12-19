@@ -87,7 +87,13 @@ def _carrier(info: etree._Element, issued: str, heading: Heading) -> Table:
 def _details(
     headers: tuple[str, ...], values: list[list[str]], widths: list[int], numeric: int
 ) -> Table:
-    rows = [
+    return detail_grid(_detail_rows(headers, values, numeric), widths)
+
+
+def _detail_rows(
+    headers: tuple[str, ...], values: list[list[str]], numeric: int
+) -> list[list[Paragraph]]:
+    return [
         [
             paragraph(title, NUMERIC_LABEL if index >= numeric else LABEL)
             for index, title in enumerate(headers)
@@ -100,7 +106,6 @@ def _details(
             for row in values
         ),
     ]
-    return detail_grid(rows, widths)
 
 
 def family_sections(root: etree._Element, info: etree._Element, heading: Heading) -> Sections:
@@ -152,13 +157,13 @@ def _debit(root: etree._Element, info: etree._Element, heading: Heading) -> Sect
 
 def _support(support: etree._Element, heading: Heading) -> list[Flowable]:
     fields = _reference(support, heading)
-    taxes = _details(
+    rows = _detail_rows(
         ("Impuesto", "Código", "Base imponible", "Porcentaje (%)", "Valor retenido"),
         list(map(retention_row, support.findall("retenciones/retencion"))),
-        [81, 72, 121, 116, 121],
         2,
     )
-    return [*fields, taxes, Spacer(1, 8)]
+    taxes = detail_grid(rows, [81, 72, 121, 116, 121], reference=fields)
+    return [taxes, Spacer(1, 8)]
 
 
 def _reference(source: etree._Element, heading: Heading) -> list[Flowable]:
