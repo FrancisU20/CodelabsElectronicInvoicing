@@ -29,6 +29,10 @@ class MemoryTableRecovery:
     def verify_origin(self, source: str, destination: str, point: datetime) -> None:
         self.validate(source, destination, point)
 
+    def require_stream(self, destination: str, stream: str) -> None:
+        if self.cut is None or self.cut[0] != destination or stream != "destination-stream":
+            raise ValueError("Wrong recovery stream")
+
     def restore(self, source: str, destination: str, point: datetime) -> None:
         if source != self.source or source == destination:
             raise ValueError("Invalid recovery target")

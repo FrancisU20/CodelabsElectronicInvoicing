@@ -296,3 +296,15 @@ def test_completed_restore_rechecks_physical_destination(
     with pytest.raises(ValueError, match="PITR"):
         coordinator.validate_table(recovery, APPROVAL)
     client.restore_table_to_point_in_time.assert_called_once()
+
+
+def test_recovery_stream_must_match_the_current_table(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    client = Mock()
+    client.describe_table.return_value = {"Table": _table("")}
+    tables = DynamoTableRecovery(client, lambda table, stream: True, coordinator.evidence)
+    destination = RUN.table_name(SOURCE)
+    tables.require_stream(destination, "stream")
+    with pytest.raises(ValueError, match="stream"):
+        tables.require_stream(destination, "source-stream")

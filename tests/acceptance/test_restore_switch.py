@@ -1,4 +1,5 @@
 from dataclasses import replace
+from json import loads
 from unittest.mock import Mock, patch
 
 import pytest
@@ -6,6 +7,9 @@ import pytest
 from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.application.restore.switch_package import SwitchPackage
+from invoicing.application.restore.switch_plan import SwitchPlan
+from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from tests.acceptance.test_restore_ingress import IngressRig
 from tests.acceptance.test_restore_orchestrator import APPROVAL, RUN
@@ -18,7 +22,7 @@ SWITCH = RestoreStep.SWITCH
 DESTINATION = RUN.table_name(SOURCE)
 API = ("api", DESTINATION, 8)
 SWEEPER = ("admission-sweeper", DESTINATION, 8)
-PUBLISHER = ("publisher", DESTINATION, 8)
+PUBLISHER = ("outbox-publisher", DESTINATION, 8)
 DESTINATION_STREAM = ("destination-stream", PUBLISHER)
 SOURCE_STREAM = ("source-stream", PUBLISHER)
 TARGET = SwitchInventory(
@@ -33,22 +37,34 @@ TARGET = SwitchInventory(
 )
 
 
+PACKAGE = SwitchPackage(
+    "c" * 64, frozenset({"api", "admission-sweeper", "outbox-publisher"}), frozenset()
+)
+
+
+def _verify_topology(package: SwitchPackage, table: str, stream: str) -> None:
+    assert package == PACKAGE and table == DESTINATION and stream == DESTINATION_STREAM[0]
+
+
+PLAN = SwitchPlan(PACKAGE, TARGET, _verify_topology)
+
+
 def test_switch_requires_catch_up_and_immutable_approval(
     restore: tuple[IngressRig, MailReopening],
 ) -> None:
     rig, mail = restore
     reader = MemorySwitchReader(TARGET)
     with pytest.raises(ValueError, match="prerequisites"):
-        rig.worker().switch(rig.cut.recovery, TARGET, reader, approval_digest=APPROVAL)
+        rig.worker().switch(rig.cut.recovery, PLAN, reader, approval_digest=APPROVAL)
     rig.worker().reopen(mail)
     with pytest.raises(ValueError, match="manual"):
-        rig.worker().switch(rig.cut.recovery, TARGET, reader, approval_digest="")
+        rig.worker().switch(rig.cut.recovery, PLAN, reader, approval_digest="")
     assert reader.reads == 0
-    assert rig.worker().switch(rig.cut.recovery, TARGET, reader, approval_digest=APPROVAL) == len(
+    assert rig.worker().switch(rig.cut.recovery, PLAN, reader, approval_digest=APPROVAL) == len(
         TARGET.routes
     )
     with pytest.raises(ValueError, match="Conflicting"):
-        rig.worker().switch(rig.cut.recovery, TARGET, reader, approval_digest="b" * 64)
+        rig.worker().switch(rig.cut.recovery, PLAN, reader, approval_digest="b" * 64)
     assert reader.reads == 1
 
 
@@ -60,17 +76,22 @@ def test_interrupted_switch_rechecks_routes_before_recording_completion(
     read_routes = MemorySwitchReader(replace(TARGET, routes=(API,)))
 
     with pytest.raises(ValueError, match="Unsafe"):
-        rig.worker().switch(rig.cut.recovery, TARGET, read_routes, approval_digest=APPROVAL)
+        rig.worker().switch(rig.cut.recovery, PLAN, read_routes, approval_digest=APPROVAL)
     approval = rig.worker().evidence.read("switch/approval")
     assert approval and TARGET.digest().encode() in approval
     assert rig.objects.get(RUN.prefix + "switch/started.json")
     assert not rig.objects.get(RUN.prefix + "switch/completed.json")
     changed = replace(TARGET, streams=(("other", PUBLISHER),))
     with pytest.raises(ValueError, match="Conflicting"):
-        rig.worker().switch(rig.cut.recovery, changed, lambda: changed, approval_digest=APPROVAL)
+        rig.worker().switch(
+            rig.cut.recovery,
+            replace(PLAN, expected=changed),
+            lambda: changed,
+            approval_digest=APPROVAL,
+        )
     read_routes.inventory = replace(TARGET, routes=(SWEEPER, API, PUBLISHER))
     assert rig.worker().switch(
-        rig.cut.recovery, TARGET, read_routes, approval_digest=APPROVAL
+        rig.cut.recovery, PLAN, read_routes, approval_digest=APPROVAL
     ) == len(TARGET.routes)
     assert rig.objects.get(RUN.prefix + "switch/completed.json")
 
@@ -82,12 +103,14 @@ def test_interrupted_switch_rechecks_routes_before_recording_completion(
         replace(TARGET, routes=(API, PUBLISHER, ("admission-sweeper", "source", 8))),
         replace(TARGET, routes=(API, PUBLISHER, ("admission-sweeper", DESTINATION, 7))),
         replace(TARGET, streams=(SOURCE_STREAM,)),
-        replace(TARGET, streams=(("destination-stream", ("publisher", DESTINATION, 7)),)),
+        replace(TARGET, streams=(("destination-stream", ("outbox-publisher", DESTINATION, 7)),)),
         replace(TARGET, streams=(("destination-stream", API),)),
         replace(TARGET, streams=(DESTINATION_STREAM, SOURCE_STREAM)),
         replace(TARGET, previous_writers=None),
+        replace(TARGET, routes=(API, PUBLISHER, ("admission-sweeper", DESTINATION, False))),
         replace(TARGET, unpublished_events=None),
         replace(TARGET, ingress_generation=RUN.generation),
+        replace(TARGET, ingress_generation=0),
         replace(TARGET, ingress_mode=IngressMode.S3_ONLY),
         replace(TARGET, previous_writers=1),
         replace(TARGET, unpublished_events=1),
@@ -100,14 +123,14 @@ def test_completed_switch_still_requires_live_verification(
 ) -> None:
     rig, mail = restore
     rig.worker().reopen(mail)
-    rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
     reader = MemorySwitchReader(TARGET)
-    assert rig.worker().switch(rig.cut.recovery, TARGET, reader, approval_digest=APPROVAL) == len(
+    assert rig.worker().switch(rig.cut.recovery, PLAN, reader, approval_digest=APPROVAL) == len(
         TARGET.routes
     )
     assert reader.reads == 1
     with pytest.raises(ValueError, match="Unsafe"):
-        rig.worker().switch(rig.cut.recovery, TARGET, lambda: observed, approval_digest=APPROVAL)
+        rig.worker().switch(rig.cut.recovery, PLAN, lambda: observed, approval_digest=APPROVAL)
 
 
 @pytest.mark.parametrize(
@@ -118,12 +141,18 @@ def test_return_requires_proven_absence_of_new_work(
     committed: int | None, writes: int | None, effects: int | None
 ) -> None:
     with pytest.raises(ValueError, match="Return blocked"):
-        TARGET.allow_return(TARGET, committed=committed, writes=writes, unresolved_effects=effects)
+        replace(TARGET, ingress_mode=IngressMode.S3_ONLY).allow_return(
+            TARGET, committed=committed, writes=writes, unresolved_effects=effects
+        )
 
 
 def test_return_requires_single_destination_before_reverting_routes() -> None:
-    TARGET.allow_return(TARGET, committed=0, writes=0, unresolved_effects=0)
-    mixed = replace(TARGET, streams=(SOURCE_STREAM, DESTINATION_STREAM))
+    replace(TARGET, ingress_mode=IngressMode.S3_ONLY).allow_return(
+        TARGET, committed=0, writes=0, unresolved_effects=0
+    )
+    mixed = replace(
+        TARGET, ingress_mode=IngressMode.S3_ONLY, streams=(SOURCE_STREAM, DESTINATION_STREAM)
+    )
     with pytest.raises(ValueError, match="Unsafe"):
         mixed.allow_return(TARGET, committed=0, writes=0, unresolved_effects=0)
 
@@ -139,7 +168,9 @@ def test_switch_rejects_generic_callback_and_unbound_table(
     old_worker = ("admission-sweeper", SOURCE, 8)
     wrong_table = replace(TARGET, routes=(old_worker,), streams=(("old", old_worker),))
     with pytest.raises(ValueError, match="destination"):
-        rig.worker().switch(rig.cut.recovery, wrong_table, observe, approval_digest=APPROVAL)
+        rig.worker().switch(
+            rig.cut.recovery, replace(PLAN, expected=wrong_table), observe, approval_digest=APPROVAL
+        )
     observe.assert_not_called()
 
 
@@ -148,17 +179,22 @@ def test_switch_rejects_plan_substitution_and_stale_ingress(
 ) -> None:
     rig, mail = restore
     rig.worker().reopen(mail)
-    rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
     changed = replace(TARGET, streams=(("other", PUBLISHER),))
     with pytest.raises(ValueError, match="Conflicting"):
-        rig.worker().switch(rig.cut.recovery, changed, lambda: changed, approval_digest=APPROVAL)
+        rig.worker().switch(
+            rig.cut.recovery,
+            replace(PLAN, expected=changed),
+            lambda: changed,
+            approval_digest=APPROVAL,
+        )
     control = rig.controls.read_email_control()
     stale = replace(control, ingress_generation=RUN.generation)
     with (
         patch.object(rig.controls, "read_current_email_control", return_value=stale),
         pytest.raises(ValueError, match="ingress"),
     ):
-        rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+        rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
 
 
 @pytest.mark.parametrize(
@@ -169,6 +205,7 @@ def test_switch_rejects_plan_substitution_and_stale_ingress(
         replace(TARGET, routes=(API, PUBLISHER, ("admission-sweeper", SOURCE, 8))),
         replace(TARGET, streams=(("old", ("unknown", DESTINATION, 8)),)),
         replace(TARGET, ingress_generation=RUN.generation),
+        replace(TARGET, ingress_generation=0),
     ],
 )
 def test_switch_rejects_unsafe_plan_even_when_routes_agree(plan: SwitchInventory) -> None:
@@ -181,11 +218,19 @@ def test_switch_read_failure_after_completion_blocks_reopening(
 ) -> None:
     rig, mail = restore
     rig.worker().reopen(mail)
-    rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
     with pytest.raises(TimeoutError):
         rig.worker().switch(
-            rig.cut.recovery, TARGET, Mock(side_effect=TimeoutError), approval_digest=APPROVAL
+            rig.cut.recovery, PLAN, Mock(side_effect=TimeoutError), approval_digest=APPROVAL
         )
+    observations = rig.objects.list_prefix(RUN.prefix + "switch/observations/", limit=3)
+    assert len(observations.objects) == 2
+    outcomes = {
+        loads(record.content)["verified"]
+        for entry in observations.objects
+        if (record := rig.objects.get(entry.key))
+    }
+    assert outcomes == {False, True}
 
 
 def test_switch_rechecks_physical_identity_after_completion(
@@ -193,9 +238,77 @@ def test_switch_rechecks_physical_identity_after_completion(
 ) -> None:
     rig, mail = restore
     rig.worker().reopen(mail)
-    rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
     with (
         patch.object(rig.tables, "verify_origin", side_effect=ValueError("Replaced table")),
         pytest.raises(ValueError, match="Replaced table"),
     ):
-        rig.worker().switch(rig.cut.recovery, TARGET, lambda: TARGET, approval_digest=APPROVAL)
+        rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+
+
+@pytest.mark.parametrize(
+    ("inventory", "reason"),
+    [
+        (replace(TARGET, routes=(SWEEPER,), streams=(("old", SWEEPER),)), "worker inventory"),
+        (replace(TARGET, streams=(SOURCE_STREAM,)), "recovery stream"),
+        (replace(TARGET, streams=(DESTINATION_STREAM, SOURCE_STREAM)), "single recovery stream"),
+        (replace(TARGET, streams=(("destination-stream", API),)), "stream consumer"),
+    ],
+)
+def test_matching_observation_cannot_authorize_invalid_package_routes(
+    restore: tuple[IngressRig, MailReopening], inventory: SwitchInventory, reason: str
+) -> None:
+    rig, mail = restore
+    rig.worker().reopen(mail)
+    with pytest.raises(ValueError, match=reason):
+        rig.worker().switch(
+            rig.cut.recovery,
+            replace(PLAN, expected=inventory),
+            lambda: inventory,
+            approval_digest=APPROVAL,
+        )
+    assert not rig.worker().evidence.read("switch/completed")
+    assert not rig.worker().evidence.read("switch/approval")
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+
+
+def test_return_requires_bound_package_and_fresh_zero_counts(
+    restore: tuple[IngressRig, MailReopening],
+) -> None:
+    rig, mail = restore
+    rig.worker().reopen(mail)
+    worker = rig.worker()
+    recovery = rig.cut.recovery
+    worker.switch(recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+    with pytest.raises(ValueError, match="Invalid switch reading"):
+        worker.verify_return(recovery, PLAN, Mock(return_value=TARGET), approval_digest=APPROVAL)
+    changed = replace(PLAN, package=replace(PACKAGE, digest="d" * 64))
+    with pytest.raises(ValueError, match="Conflicting"):
+        worker.verify_return(recovery, changed, lambda: (TARGET, 0, 0, 0), approval_digest=APPROVAL)
+    with pytest.raises(ValueError, match="paused"):
+        worker.verify_return(recovery, PLAN, lambda: (TARGET, 0, 0, 0), approval_digest=APPROVAL)
+    paused = replace(TARGET, ingress_mode=IngressMode.S3_ONLY)
+    control = rig.controls.read_current_email_control()
+    rig.controls.replace_email_control(
+        replace(
+            control,
+            mode=EmailControlMode.PAUSED_RESTORE,
+            ingress_mode=IngressMode.S3_ONLY,
+            ses_enabled=False,
+            brevo_enabled=False,
+        )
+    )
+    with pytest.raises(ValueError, match="Return blocked"):
+        worker.verify_return(recovery, PLAN, lambda: (paused, 1, 0, 0), approval_digest=APPROVAL)
+    worker.verify_return(recovery, PLAN, lambda: (paused, 0, 0, 0), approval_digest=APPROVAL)
+
+
+def test_live_topology_is_required_after_a_completed_switch(
+    restore: tuple[IngressRig, MailReopening],
+) -> None:
+    rig, mail = restore
+    rig.worker().reopen(mail)
+    rig.worker().switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+    denied = replace(PLAN, verify_topology=Mock(side_effect=PermissionError))
+    with pytest.raises(PermissionError):
+        rig.worker().switch(rig.cut.recovery, denied, lambda: TARGET, approval_digest=APPROVAL)

@@ -44,6 +44,12 @@ class DynamoTableRecovery:
         origin = self._origin(source, destination, point)
         self._require_restored(origin, destination)
 
+    def require_stream(self, destination: str, stream: str) -> None:
+        target = self._client.describe_table(TableName=destination)["Table"]
+        if not stream or target.get("LatestStreamArn") != stream:
+            raise ValueError("Wrong recovery stream")
+        _require_streams(target)
+
     def restore(self, source: str, destination: str, point: datetime) -> None:
         origin = self._origin(source, destination, point)
         if self._evidence.read(PROVENANCE) is None:
@@ -105,13 +111,7 @@ class DynamoTableRecovery:
         origin = self._origin(source, destination, point)
         target = self._require_restored(origin, destination)
         _validate_indexes(target)
-        streams = target.get("StreamSpecification")
-        if (
-            not streams
-            or not streams["StreamEnabled"]
-            or streams.get("StreamViewType") != "NEW_AND_OLD_IMAGES"
-        ):
-            raise ValueError("Invalid recovery stream")
+        _require_streams(target)
         if self._verify_isolated_access(target["TableArn"], target["LatestStreamArn"]) is not True:
             raise ValueError("Recovery IAM isolation not verified")
         ttl = self._client.describe_time_to_live(TableName=destination)["TimeToLiveDescription"]
@@ -169,3 +169,13 @@ def _identity(table: "TableDescriptionTypeDef") -> str:
     if not resource or not identifier:
         raise ValueError("Missing PITR table identity")
     return sha256(canonical_json_bytes([resource, identifier])).hexdigest()
+
+
+def _require_streams(target: "TableDescriptionTypeDef") -> None:
+    streams = target.get("StreamSpecification")
+    if (
+        not streams
+        or not streams["StreamEnabled"]
+        or streams.get("StreamViewType") != "NEW_AND_OLD_IMAGES"
+    ):
+        raise ValueError("Invalid recovery stream")
