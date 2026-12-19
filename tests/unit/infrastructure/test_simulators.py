@@ -1,3 +1,5 @@
+from json import dumps
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -5,6 +7,8 @@ from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Template
 
 from infra.deployment_names import DEV_SIMULATOR_FUNCTIONS, DEV_SIMULATORS
+from infra.rehearsal_simulators import create_rehearsal_simulators
+from infra.settings import SETTINGS_VARIABLE, Targets
 from infra.simulator_bootstrap_policy import simulator_execution_policy
 
 
@@ -95,4 +99,47 @@ def test_simulator_receipt_bucket_is_private_versioned_and_short_lived(infrastru
                 ]
             },
         },
+    )
+
+
+@pytest.mark.arch("§1.1 §7.4")
+def test_rehearsal_simulators_are_disconnected_and_partitioned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    example = Path(__file__).resolve().parents[3] / "infra" / "targets.example.json"
+    monkeypatch.setenv(SETTINGS_VARIABLE, example.read_text())
+    targets = Targets.from_environment()
+    app = create_rehearsal_simulators(targets)
+    stack = app.node.find_child("invoicing-rehearsal-simulators")
+    assert isinstance(stack, Stack) and stack.account == targets.dev_account
+    template = Template.from_stack(stack)
+    serialized = dumps(template.to_json())
+    assert "invoicing-dev" not in serialized and "Fn::ImportValue" not in serialized
+    template.resource_count_is("AWS::Lambda::Permission", 0)
+    template.has_resource_properties("AWS::Lambda::Url", {"AuthType": "AWS_IAM"})
+    template.resource_properties_count_is(
+        "AWS::Lambda::Function", {"ReservedConcurrentExecutions": 0}, 2
+    )
+    template.has_resource_properties(
+        "AWS::DynamoDB::Table",
+        {
+            "TableName": stack.stack_name,
+            "DeletionProtectionEnabled": True,
+        },
+    )
+    policies = template.find_resources("AWS::IAM::Policy")
+    assert len(policies) == 2
+    assert all(_isolated_policy(name, dumps(policy)) for name, policy in policies.items())
+
+
+def _isolated_policy(name: str, policy: str) -> bool:
+    sri = "sri" in name.lower()
+    expected = "ISSUER#00*" if sri else "RUN#*"
+    return (
+        expected in policy
+        and "dynamodb:LeadingKeys" in policy
+        and "ForAllValues:StringLike" in policy
+        and "Null" in policy
+        and ("s3:PutObject" in policy) == sri
+        and "lambda:InvokeFunction" not in policy
     )
