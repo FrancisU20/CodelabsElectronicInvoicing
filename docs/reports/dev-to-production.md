@@ -8,7 +8,7 @@
 - Se verificaron el enrutamiento al simulador y la repetición de reentrega, solicitud de anulación y resultado por API. Hubo una referencia por operación y un intento fiscal.
 - La API respetó el orden entre un lote y caja en la misma serie. Se autorizó una operación de control en otra serie. Al reutilizar ese número en una operación nueva, la API admitió el lote y devolvió el conflicto al consultar el documento. Una lectura fuerte de DynamoDB confirmó los dos eventos del historial. La alarma volvió a OK sin intervención.
 - La [matriz actualizada](T5.16.md) distingue lo observado por API, lo ejecutado sobre DynamoDB y S3 temporales y lo que requiere recuperación integral. Se comprobaron el bloqueo con una URL real de prueba y la continuidad de admisión con saldo de correo cero.
-- El cierre de dev sigue sujeto a los pendientes de la tabla siguiente. Se mantienen sin cambios los criterios de entrada a certificación y producción.
+- De los nueve trabajos, tienen evidencia técnica suficiente los puntos 3, 4, 5, 6 y 7. Siguen abiertos 1, 2, 8 y 9. Se mantienen sin cambios los criterios de entrada a certificación y producción.
 
 ### Nueve puntos de cierre de dev
 
@@ -21,10 +21,10 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 | 3. Indisponibilidad prolongada | Comprobada con simulador | Dos horas reales de respuestas demoradas. Una recepción y recuperación automática. NO_MATCHES se comprobó por separado con reloj controlado |
 | 4. Alerta a los 60 minutos | Comprobada en dev | Alerta a los 3.624,799 segundos. Acción de CloudWatch correcta y entrega registrada por SNS |
 | 5. Corrección por API | Comprobada en dev | Revisión 2 autorizada con la misma clave fiscal. Repetición idempotente y perfil restituido |
-| 6. Fallo de correo y cuota | Evidencia en dos recorridos | Reentrega ambigua y resolución por evento en la aplicación desplegada. Agotamiento y recarga en almacenamiento aislado. El simulador de dev no consulta el saldo de Brevo. Pendiente valorar la suficiencia de esta separación en P-13 |
+| 6. Fallo de correo y cuota | Comprobados en dos recorridos | Reentrega ambigua y resolución por evento en la aplicación desplegada. Agotamiento y recarga en almacenamiento aislado. El simulador de dev no consulta el saldo de Brevo. [P-13](T5.16.md) cubierto para dev |
 | 7. Bloqueo y expiración | Comprobados en dev | El cliente bloqueado no pudo emitir otro enlace. El anterior expiró en S3. Se verificó la recuperación del acceso |
-| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Falta el consumo facturado atribuible y la conciliación con reposo y tarifas aplicables |
-| 9. Aceptación integral | Abierta | Dictamen del candidato desplegado y sus quince casos. Separar las pruebas en memoria, el almacenamiento temporal, la API en dev y los pasos que requieren recuperación física |
+| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Se midió también la duración facturable de Lambda. Falta conciliar consumos atribuibles y tarifas aplicables |
+| 9. Aceptación integral | Abierta | [Revisión técnica](T5.16.md) con evidencia suficiente para 9 de 15 casos. Cinco requieren recuperación física y uno costo integral. Falta el dictamen del candidato |
 
 ## Evidencia anterior
 
