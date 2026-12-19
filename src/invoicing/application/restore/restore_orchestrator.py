@@ -186,7 +186,7 @@ class RestoreOrchestrator:
             self._require_worker_generation(recovery, plan)
             if self.evidence.read("switch/approval") is None:
                 self._bind_table(recovery)
-                recovery.tables.require_stream(table, stream)
+                recovery.tables.require_stream(table, stream, identity=plan.package.identity)
             digest = plan.expected.digest()
 
             def verify() -> int:
@@ -268,6 +268,7 @@ class RestoreOrchestrator:
 
     @staticmethod
     def _require_worker_generation(recovery: TableRestore, plan: SwitchPlan) -> None:
+        plan.package.require_source(recovery.source, plan.generation_key)
         generation = recovery.tables.worker_generation
         if type(generation) is not int or any(
             epoch != generation for _, _, epoch in plan.expected.routes
@@ -279,7 +280,7 @@ class RestoreOrchestrator:
             raise ValueError("Missing table restore")
         self._bind_table(recovery)
         stream = plan.package.require_routes(plan.expected)
-        recovery.tables.require_stream(recovery.destination, stream)
+        recovery.tables.require_stream(recovery.destination, stream, identity=plan.package.identity)
         plan.verify_topology(plan.package, recovery.source, plan.expected, plan.generation_key)
         completed = self._count(RestoreStep.SWITCH)
         if completed is not None and self.evidence.read("switch/verified") != canonical_json_bytes(

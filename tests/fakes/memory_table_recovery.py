@@ -14,6 +14,8 @@ class MemoryTableRecovery:
         self, source: str, snapshot: tuple[StateItem, ...], *, worker_generation: int | None = None
     ) -> None:
         self.worker_generation = worker_generation
+        self.identity: str | None = None
+        self.stream = "destination-stream"
         self._captured_generation: int | None = None
         self._permit: object | None = None
         self.source = source
@@ -38,8 +40,11 @@ class MemoryTableRecovery:
     def verify_origin(self, source: str, destination: str, point: datetime) -> None:
         self._require_target(source, destination, point)
 
-    def require_stream(self, destination: str, stream: str) -> None:
-        if self.cut is None or self.cut[0] != destination or stream != "destination-stream":
+    def require_stream(self, destination: str, stream: str, *, identity: str | None = None) -> None:
+        if identity is not None and identity != self.identity:
+            self.revoke()
+            raise ValueError("Unexpected recovery table identity")
+        if self.cut is None or self.cut[0] != destination or stream != self.stream:
             raise ValueError("Wrong recovery stream")
 
     def restore(self, source: str, destination: str, point: datetime) -> None:

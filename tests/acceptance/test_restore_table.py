@@ -8,7 +8,7 @@ from mypy_boto3_dynamodb.type_defs import (
     TableDescriptionTypeDef,
 )
 
-from invoicing.adapters.dynamodb.dynamo_table_recovery import DynamoTableRecovery
+from invoicing.adapters.dynamodb.dynamo_table_recovery import DynamoTableRecovery, _identity
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.feed.feed_error import FeedError
@@ -524,3 +524,17 @@ def test_replay_store_requires_current_validation_evidence(
         coordinator.replay_store(tables.restored)
     with pytest.raises(PermissionError):
         prior.transact((StatePut(SNAPSHOT),))
+
+
+def test_recovery_stream_rejects_replacement_under_the_same_name(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    client = Mock()
+    target = _table("")
+    client.describe_table.return_value = {"Table": target}
+    tables = DynamoTableRecovery(client, lambda table, stream: True, coordinator.evidence)
+    identity = _identity(target)
+    tables.require_stream(DESTINATION, "stream", identity=identity)
+    target["TableId"] = "replacement"
+    with pytest.raises(ValueError, match="identity"):
+        tables.require_stream(DESTINATION, "stream", identity=identity)

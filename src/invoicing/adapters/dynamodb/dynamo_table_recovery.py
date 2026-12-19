@@ -65,12 +65,14 @@ class DynamoTableRecovery:
         self._require_restored(origin, destination)
         self._validated = previous
 
-    def require_stream(self, destination: str, stream: str) -> None:
+    def require_stream(self, destination: str, stream: str, *, identity: str | None = None) -> None:
         previous = self._validated
         self._validated = None
         target = self._client.describe_table(TableName=destination)["Table"]
         if not stream or target.get("LatestStreamArn") != stream:
             raise ValueError("Wrong recovery stream")
+        if identity is not None and _identity(target) != identity:
+            raise ValueError("Unexpected recovery table identity")
         _require_streams(target)
         self._validated = previous
 
