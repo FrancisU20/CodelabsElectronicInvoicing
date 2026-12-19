@@ -12,6 +12,7 @@ from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
+from invoicing.application.restore.series_inventory import TABLE_TARGET, unbound_replay
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_plan import SwitchPlan
 from invoicing.application.restore.table_restore import TableRestore
@@ -23,6 +24,7 @@ from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.services.restore_control import RestoreControl
+from invoicing.ports.state.state_store import StateStore
 
 ReturnReading = tuple[SwitchInventory, int | None, int | None, int | None]
 
@@ -38,6 +40,7 @@ class RestoreOrchestrator:
         self.evidence = RestoreEvidence(run, objects)
         self._controls = controls
         self._clock = clock
+        self._validated_table: TableRestore | None = None
 
     def freeze(self, proof: FreezeProof, approval_digest: str) -> None:
         proof.require_complete()
@@ -49,26 +52,45 @@ class RestoreOrchestrator:
 
     def restore_table(self, recovery: TableRestore) -> int:
         self._bind_table(recovery)
-        return self.execute(RestoreStep.TABLE, recovery.restore)
+        return self._execute(RestoreStep.TABLE, recovery.restore, "")
 
     def validate_table(self, recovery: TableRestore, approval_digest: str) -> int:
         self._bind_table(recovery)
-        return self.execute(
-            RestoreStep.VALIDATE, recovery.validate, approval_digest=approval_digest
-        )
+
+        def validate() -> int:
+            count = recovery.validate()
+            recovery.check_series(self.evidence, None, initial=True)
+            return count
+
+        count = self.execute(RestoreStep.VALIDATE, validate, approval_digest=approval_digest)
+        self._validated_table = recovery
+        return count
+
+    def _bind_target(self, target: dict[str, JsonValue]) -> None:
+        if (
+            self._evidence(RestoreStep.TABLE, "started")
+            or self._count(RestoreStep.TABLE) is not None
+        ):
+            if self.evidence.read(TABLE_TARGET) != canonical_json_bytes(target):
+                raise ValueError("Conflicting recovery target")
+            return
+        self.evidence.bind(TABLE_TARGET, target)
 
     def _bind_table(self, recovery: TableRestore) -> None:
+        self._validated_table = None
         if recovery.run != self.run or self._count(RestoreStep.FREEZE) is None:
             raise ValueError("Expected a frozen restore run")
         recovery.tables.require_context(
             self._objects, self.run.prefix, self.run.generation, self.run.point
         )
-        self.evidence.bind(
-            "table/target", {"digest": sha256(recovery.destination.encode()).hexdigest()}
-        )
+        self._bind_target({"digest": sha256(recovery.destination.encode()).hexdigest()})
 
         if self._count(RestoreStep.TABLE) is not None:
             recovery.tables.verify_origin(recovery.source, recovery.destination, self.run.point)
+        validated = self._count(RestoreStep.VALIDATE)
+        if validated is not None:
+            recovery.recheck(validated)
+            recovery.check_series(self.evidence, self._count(RestoreStep.SERIES))
 
     def cutover(self, ingress: IngressCutover) -> int:
         self._bind_table(ingress.recovery)
@@ -253,6 +275,8 @@ class RestoreOrchestrator:
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""
     ) -> int:
+        if step == RestoreStep.TABLE:
+            self._bind_target({"unbound": True})
         if step == RestoreStep.SWITCH:
             raise ValueError("Use switch with a live inventory")
         if step == RestoreStep.FREEZE:
@@ -261,7 +285,32 @@ class RestoreOrchestrator:
             raise ValueError("Use cutover with a bound destination")
         if step == RestoreStep.CATCH_UP:
             raise ValueError("Use reopen after C1 prerequisites")
+        if step in (
+            RestoreStep.ADMISSIONS,
+            RestoreStep.OWNERS,
+            RestoreStep.REFERENCES,
+            RestoreStep.SERIES,
+            RestoreStep.DELIVERIES,
+        ):
+            self._require_validated_table()
         return self._execute(step, apply, approval_digest)
+
+    def replay_store(self, unbound: StateStore) -> StateStore:
+        if unbound_replay(self.evidence):
+            return unbound
+        recovery = self._validated_table
+        if recovery is None:
+            raise ValueError("Repeat table validation before replay")
+        return recovery.tables.state(recovery.destination)
+
+    def _require_validated_table(self) -> None:
+        if self._count(RestoreStep.VALIDATE) is None or unbound_replay(self.evidence):
+            return
+        recovery = self._validated_table
+        if recovery is None:
+            raise ValueError("Repeat table validation before replay")
+        self._bind_table(recovery)
+        self._validated_table = recovery
 
     def _execute(
         self,

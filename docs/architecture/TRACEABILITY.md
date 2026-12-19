@@ -449,3 +449,5 @@
 §7.4 y §17 P-12 · `test_switch_package.py` contrasta el paquete de Stage 2, funciones y asignaciones paginadas. `test_restore_table.py` comprueba que el stream sigue ligado al destino. `test_restore_switch.py` verifica que dos inventarios coincidentes pero incompletos no autorizan la operación, registra fallos de lectura y exige el plan aprobado y correo pausado para el retorno.
 
 §7.4 y §17 P-12 · `test_switch_package.py` verifica la generación efectiva, versiones calificadas y consumidores ajenos del origen y destino. `test_restore_switch.py` comprueba que se entrega el origen y el inventario aprobado al verificar el cambio y el retorno. La exclusión de escrituras en vuelo exige evidencia operativa independiente.
+
+§7.1, §7.4 y §17 P-05 · `test_rehearsal_writer.py` verifica el rechazo atómico de una generación retirada. `test_restore_table.py` cubre deriva de TTL y rotación al reanudar. `test_restore_series.py` verifica cobertura del ERP, cuarentena congelada, destino de escritura y vinculación del diario al reanudar.

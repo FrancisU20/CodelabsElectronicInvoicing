@@ -132,6 +132,7 @@ def _table(failure: str) -> TableDescriptionTypeDef:
 
 def _client(failure: str) -> Mock:
     client = Mock()
+    client.get_paginator.return_value.paginate.return_value = [{"Items": []}]
     client.exceptions.TableAlreadyExistsException = FileExistsError
     client.restore_table_to_point_in_time.side_effect = FileExistsError
     client.describe_table.side_effect = [
@@ -308,3 +309,26 @@ def test_recovery_stream_must_match_the_current_table(
     tables.require_stream(destination, "stream")
     with pytest.raises(ValueError, match="stream"):
         tables.require_stream(destination, "source-stream")
+
+
+@pytest.mark.parametrize("drift", ["ttl", "rotation"])
+def test_completed_validation_rechecks_without_repairing_drift(
+    coordinator: RestoreOrchestrator, drift: str
+) -> None:
+    tables = MemoryTableRecovery(SOURCE, (SNAPSHOT,))
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    coordinator.validate_table(recovery, APPROVAL)
+    coordinator.execute(RestoreStep.ADMISSIONS, lambda: 1)
+    invalid = StateItem(StateKey("DOC#synthetic", "HEADER"), {"expiresAt": 10})
+    tables.restored.transact((StatePut(invalid if drift == "ttl" else SNAPSHOT),))
+    before = tables.restored.snapshot()
+    with pytest.raises(ValueError, match="TTL|rotation"):
+        coordinator.validate_table(recovery, APPROVAL)
+    with pytest.raises(ValueError, match="Repeat table validation"):
+        coordinator.execute(RestoreStep.ADMISSIONS, lambda: 1)
+    with pytest.raises(ValueError, match="Repeat table validation"):
+        coordinator.execute(RestoreStep.OWNERS, lambda: 1)
+    with pytest.raises(ValueError, match="Repeat table validation"):
+        coordinator.execute(RestoreStep.REFERENCES, lambda: 1)
+    assert tables.restored.snapshot() == before
