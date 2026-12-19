@@ -6,10 +6,25 @@
 
 - Las dos copias PITR y la tabla activa coincidieron en los 4.155 eventos y las 520 cabeceras del ensayo. El control de origen rechazó ambas copias sin constancia previa, como exige [T5.15](T5.15.md).
 - Se verificaron el enrutamiento al simulador y la repetición de reentrega, solicitud de anulación y resultado por API. Hubo una referencia por operación y un intento fiscal.
-
 - La API respetó el orden entre un lote y caja en la misma serie. Se autorizó una operación de control en otra serie. Al reutilizar ese número en una operación nueva, la API admitió el lote y devolvió el conflicto al consultar el documento. Una lectura fuerte de DynamoDB confirmó los dos eventos del historial. La alarma volvió a OK sin intervención.
 - La [matriz actualizada](T5.16.md) distingue lo observado por API, lo ejecutado sobre DynamoDB y S3 temporales y lo que requiere recuperación integral. Se comprobaron el bloqueo con una URL real de prueba y la continuidad de admisión con saldo de correo cero.
-- Para cerrar dev siguen pendientes las comprobaciones desplegadas de la matriz, las constancias independientes de custodia, el ensayo formal de restauración, la conciliación de costos y la revisión del candidato. Se mantienen sin cambios los criterios de entrada a certificación y producción.
+- El cierre de dev sigue sujeto a los pendientes de la tabla siguiente. Se mantienen sin cambios los criterios de entrada a certificación y producción.
+
+### Nueve puntos de cierre de dev
+
+Los números de esta lista identifican trabajos de cierre. La [matriz de aceptación](T5.16.md) conserva los quince casos P-01 a P-15. Las comprobaciones técnicas de un punto no sustituyen el dictamen de la fase.
+
+| Punto | Resultado | Evidencia y condición pendiente |
+|---|---|---|
+| 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [contrato de cambio y retorno](issue-232.md) probado en memoria. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
+| 2. Custodia de firma | Parcial | [Aislamiento y rechazos](issue-215.md). Faltan constancias independientes de representación y drenaje para comprobar alta, rotación y cambio de modalidad por API |
+| 3. Indisponibilidad prolongada | Comprobada con simulador | Dos horas reales de respuestas demoradas. Una recepción y recuperación automática. NO_MATCHES se comprobó por separado con reloj controlado |
+| 4. Alerta a los 60 minutos | Comprobada en dev | Alerta a los 3.624,799 segundos. Acción de CloudWatch correcta y entrega registrada por SNS |
+| 5. Corrección por API | Comprobada en dev | Revisión 2 autorizada con la misma clave fiscal. Repetición idempotente y perfil restituido |
+| 6. Fallo de correo y cuota | Evidencia en dos recorridos | Reentrega ambigua y resolución por evento en la aplicación desplegada. Agotamiento y recarga en almacenamiento aislado. El simulador de dev no consulta el saldo de Brevo. Pendiente valorar la suficiencia de esta separación en P-13 |
+| 7. Bloqueo y expiración | Comprobados en dev | El cliente bloqueado no pudo emitir otro enlace. El anterior expiró en S3. Se verificó la recuperación del acceso |
+| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Falta el consumo facturado atribuible y la conciliación con reposo y tarifas aplicables |
+| 9. Aceptación integral | Abierta | Dictamen del candidato desplegado y sus quince casos. Separar las pruebas en memoria, el almacenamiento temporal, la API en dev y los pasos que requieren recuperación física |
 
 ## Evidencia anterior
 
@@ -23,9 +38,9 @@
 
 | Orden | Trabajo y referencia | Evidencia actual | Condición para terminar |
 |---|---|---|---|
-| 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Completar el recorrido desplegado de correcciones, fallos de proveedor y aislamiento según la [matriz](T5.16.md) |
+| 1.1 | API y seis familias · #77 | [Seis autorizaciones simuladas y seis entregas](stage-3-acceptance.md), reinicio del cliente y expiración de enlace | Revisar la corrección, la reentrega tras fallo del proveedor y el bloqueo comprobados en la [matriz](T5.16.md) |
 | 1.2 | Lotes y operación · #83, #115, #148, #158–160 | [100 y 500 completados y 500 repetidos sin pausa](stage-4-dev-evidence.md). Corte retirado. Reintentos automáticos comprobados | Conciliar el costo comparable y revisar los resultados de carga del candidato |
-| 1.3 | Recuperación · #124, #225 | [Dos restauraciones técnicas](T5.15.md). Se identificó pérdida del resumen de procedencia en ACTIVE | Verificar la [corrección de #225](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) en una ejecución nueva. Ensayar congelación, recuperación, supresión, conciliación, reversión y medición de RPO y RTO sin riesgo para el origen |
+| 1.3 | Recuperación · #124, #225, #232 | [Dos restauraciones técnicas](T5.15.md). Se identificó pérdida del resumen de procedencia en ACTIVE | Verificar la [corrección de #225](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/227) en una ejecución nueva. Ensayar congelación, recuperación, supresión, conciliación, reversión y medición de RPO y RTO sin riesgo para el origen |
 | 1.4 | Firma · #215 | [Aislamiento y rechazos comprobados](issue-215.md) | Acreditar alta, rotación, firma, drenaje y cambio de modalidad con constancias independientes y material sintético |
 | 1.5 | Aceptación de dev · T5.16 | [P-01 a P-15](T5.16.md) parciales | Registrar evidencia y dictamen para cada caso, versión desplegada y resultado de regresión. Conciliar incidencias abiertas con los cambios ya integrados |
 
