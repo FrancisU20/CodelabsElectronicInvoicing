@@ -66,6 +66,13 @@ def create_functions(
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
 
+    custody = scope.node.try_get_context("invoicing:signingCustody")
+    if custody not in (None, "dev"):
+        raise ValueError("Signing custody requires an independently provisioned environment")
+    if custody == deployment:
+        functions["custody"] = _function(
+            scope, deployment, code, variables, spec=WorkerSpec("custody", "custody.handler", 28)
+        )
     run = scope.node.try_get_context("invoicing:loadRestartRun")
     if deployment == "dev" and run is not None:
         if not isinstance(run, str) or not fullmatch("[a-f0-9]{16}", run):

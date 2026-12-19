@@ -1187,3 +1187,48 @@ def test_only_self_redriving_functions_allow_recursive_loops(
             "reconciler",
         )
     ]
+
+
+@pytest.mark.arch("§9")
+def test_custody_routes_separate_credentials_and_connector_from_existing_clients(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    app = create_app(Targets.from_environment(), context={"invoicing:signingCustody": "dev"})
+    template = _template(app, "DevStage", "dev")
+    scopes = {
+        route["Properties"]["RouteKey"]: route["Properties"]["AuthorizationScopes"]
+        for route in template.find_resources("AWS::ApiGatewayV2::Route").values()
+        if "signing-" in route["Properties"]["RouteKey"]
+    }
+    assert len(scopes) == 4
+    assert all(
+        grants
+        == ["invoicing/custody.manage" if "credentials" in path else "invoicing/signatures.write"]
+        for path, grants in scopes.items()
+    )
+    clients = template.find_resources("AWS::Cognito::UserPoolClient")
+    permissions = [entry["Properties"]["AllowedOAuthScopes"] for entry in clients.values()]
+    assert (
+        sum(len(grants) == 1 and "/custody.manage" in dumps(grants) for grants in permissions) == 1
+    )
+    assert (
+        sum(len(grants) == 1 and "/signatures.write" in dumps(grants) for grants in permissions)
+        == 1
+    )
+    assert all(
+        "/custody.manage" not in dumps(grants) and "/signatures.write" not in dumps(grants)
+        for grants in permissions
+        if "/documents.write" in dumps(grants)
+    )
+    provisioner = dumps(_role_policies(template, "custody"))
+    assert "ssm:PutParameter" in provisioner and "ssm:GetParameter" not in provisioner
+    assert "ssm:Overwrite" in provisioner and "s3:if-none-match" in provisioner
+    assert all(
+        any(
+            "signing/CERTIFICATION/" in dumps(statement)
+            and "s3:GetObjectVersionTagging" in dumps(statement["Action"])
+            for statement in _role_policies(template, lane)
+        )
+        for lane in ("issue-bulk", "issue-interactive")
+    )

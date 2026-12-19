@@ -2,6 +2,7 @@ import re
 from dataclasses import dataclass
 
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
@@ -12,6 +13,9 @@ class AdmissionScope:
     environment: FiscalEnvironment
     activation_generation: int
     issuer_ruc: str
+    custody: CustodyPolicy = CustodyPolicy()
+
+    enforce_profile: bool = False
 
     @property
     def target(self) -> AdmissionTarget:

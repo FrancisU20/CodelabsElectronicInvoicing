@@ -24,6 +24,7 @@ from invoicing.application.admission.batch_envelope import BatchEnvelope
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.credit_note_limit import NoteReservation
+from invoicing.application.admission.custody_guard import custody_guard
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.family_gate import (
     environment_allows_family,
@@ -160,6 +161,8 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return anchor, decision
+        if anchor.custody != request.scope.custody:
+            raise AdmissionError(UNAVAILABLE)
         return anchor, self._claim(request, anchor, limit, resuming=resuming)
 
     def prepare_row(
@@ -178,6 +181,10 @@ class AdmissionService:
     def _create_anchor(
         self, request: AdmissionRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> tuple[AdmissionAnchor, NoteReservation | None]:
+        if request.scope.enforce_profile:
+            custody_guard(self._store, request.scope, int(self._clock.now().timestamp()))
+        elif not request.scope.custody.managed:
+            raise AdmissionError(UNAVAILABLE)
         limit = None
         if isinstance(request, InvoiceRequest):
             request, limit = self._prepare_invoice(request, before_anchor)

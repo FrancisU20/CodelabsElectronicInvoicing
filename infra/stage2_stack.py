@@ -63,6 +63,18 @@ class Stage2Stack(Stack):
         )
         functions = create_functions(self, target.name, code, _variables(target))
         permit_data(self, functions, target.foundation, target.fiscal)
+        if "custody" in functions:
+            events.Rule(
+                self,
+                "CustodyWatch",
+                schedule=events.Schedule.rate(Duration.minutes(5)),
+                targets=[
+                    targets.LambdaFunction(
+                        functions["custody"],
+                        event=events.RuleTargetInput.from_object({"operation": "custody-watch"}),
+                    )
+                ],
+            )
         self._wire_ride_generator(target, functions["delivery-worker"], code)
         self._wire_template_publisher(target, code)
         alarm_topic = create_operations_topic(
@@ -82,6 +94,7 @@ class Stage2Stack(Stack):
             self,
             functions["api"],
             functions["email-events-ingress"],
+            custody=functions.get("custody"),
             target=target,
             alarm_topic=alarm_topic,
         )

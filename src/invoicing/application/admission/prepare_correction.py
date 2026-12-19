@@ -33,6 +33,7 @@ from invoicing.application.dispatch.fiscal_rejection import (
     CORRECTION_CLASS,
     ELECTRONIC_AGREEMENT_REQUIRED,
 )
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.dispatch.correction_class import CorrectionClass
@@ -115,6 +116,12 @@ def correction_header(store: StateStore, request: InvoiceRequest) -> StateItem:
         raise AdmissionError(DOCUMENT_NOT_CORRECTABLE)
     if header.attributes.get("revision") != correction.base_revision:
         raise AdmissionError(REVISION_CONFLICT)
+    try:
+        custody = CustodyPolicy.read(header.attributes)
+    except ValueError:
+        raise AdmissionError(UNAVAILABLE) from None
+    if custody != request.scope.custody:
+        raise AdmissionError(UNAVAILABLE)
     profile = load_issuer_profile(store, request.scope.target)
     if (
         profile is None

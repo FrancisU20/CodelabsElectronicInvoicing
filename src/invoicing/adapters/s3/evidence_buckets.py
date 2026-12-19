@@ -20,6 +20,7 @@ class EvidenceBuckets:
             return self.journal
         if prefix in {
             "claim",
+            "signing",
             "signed",
             "attempts",
             "authorized",
