@@ -143,3 +143,34 @@ def _isolated_policy(name: str, policy: str) -> bool:
         and ("s3:PutObject" in policy) == sri
         and "lambda:InvokeFunction" not in policy
     )
+
+
+@pytest.mark.arch("§1.2 §7.4")
+def test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package() -> None:
+    asset = "a" * 64 + ".zip"
+    policy = simulator_execution_policy("1" * 12, "us-east-1", rehearsal_asset=asset)
+    statements = cast(list[dict[str, object]], policy["Statement"])
+    actions = {action for entry in statements for action in cast(list[str], entry["Action"])}
+    serialized = dumps(policy)
+    assert "invoicing-dev-" not in serialized
+    assert "dynamodb:*" not in actions and "lambda:PutFunctionConcurrency" in actions
+    assert not any(":Delete" in action or ":Invoke" in action for action in actions)
+    (package,) = (
+        entry for entry in statements if "s3:GetObject" in cast(list[str], entry["Action"])
+    )
+    (bucket_object,) = cast(list[str], package["Resource"])
+    assert bucket_object.endswith("/" + asset) and "*" not in bucket_object
+    (create_url,) = (
+        entry
+        for entry in statements
+        if "lambda:CreateFunctionUrlConfig" in cast(list[str], entry["Action"])
+    )
+    assert create_url["Condition"] == {"StringEquals": {"lambda:FunctionUrlAuthType": "AWS_IAM"}}
+    assert "sri-simulator" in dumps(create_url) and "email-simulator" not in dumps(create_url)
+
+
+@pytest.mark.arch("§1.2 §7.4")
+@pytest.mark.parametrize("asset", ["", "*", "../package.zip", "a" * 64 + "xzip"])
+def test_simulator_execution_rejects_invalid_rehearsal_asset(asset: str) -> None:
+    with pytest.raises(ValueError, match="package"):
+        simulator_execution_policy("1" * 12, "us-east-1", rehearsal_asset=asset)
