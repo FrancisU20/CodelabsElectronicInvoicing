@@ -1,5 +1,6 @@
 import re
 from datetime import date
+from functools import partial
 
 from invoicing.application.admission.admission_error import (
     REMISSION_FOREIGN_CARRIER_NOT_SUPPORTED,
@@ -25,7 +26,16 @@ GOODS_FIELDS = {
 MAX_EXTRA_FIELDS = 3
 
 
-def canonicalize_guide(payload: dict[str, PayloadValue]) -> dict[str, PayloadValue]:
+def canonicalize_guide(
+    payload: dict[str, PayloadValue], *, defer_policy: bool = False
+) -> dict[str, PayloadValue]:
+    if not defer_policy:
+        _validate_carrier(payload)
+    parse = partial(_destination, defer_policy=defer_policy)
+    return {**payload, "destinatarios": payload_entries(payload.get("destinatarios"), parse)}
+
+
+def _validate_carrier(payload: dict[str, PayloadValue]) -> None:
     carrier = payload.get("tipoIdentificacionTransportista")
     if carrier == "08":
         raise AdmissionError(REMISSION_FOREIGN_CARRIER_NOT_SUPPORTED)
@@ -34,11 +44,10 @@ def canonicalize_guide(payload: dict[str, PayloadValue]) -> dict[str, PayloadVal
     destinations = payload.get("destinatarios")
     if isinstance(destinations, list) and len(destinations) > 1:
         raise AdmissionError(REMISSION_MULTIPLE_RECIPIENTS_NOT_SUPPORTED)
-    return {**payload, "destinatarios": payload_entries(destinations, _destination)}
 
 
-def _destination(destination: dict[str, PayloadValue]) -> PayloadValue:
-    if (SUPPORT_FIELDS | {"numAutDocSustento"}) & destination.keys():
+def _destination(destination: dict[str, PayloadValue], *, defer_policy: bool) -> PayloadValue:
+    if not defer_policy and (SUPPORT_FIELDS | {"numAutDocSustento"}) & destination.keys():
         _validate_support(destination)
     return {**destination, "detalles": payload_entries(destination.get("detalles"), _goods)}
 

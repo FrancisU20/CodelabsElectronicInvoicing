@@ -1,9 +1,12 @@
+from fnmatch import fnmatchcase
 from typing import cast
 
 import pytest
+from aws_cdk.assertions import Template
 
 from infra.account_kind import AccountKind
 from infra.bootstrap_policy import execution_policy
+from infra.deployment_names import CERTIFICATION_FOUNDATION, DEV_FOUNDATION, PRODUCTION_FOUNDATION
 
 pytestmark = pytest.mark.arch("§1.2")
 
@@ -77,4 +80,64 @@ def test_execution_policy_has_no_wildcard_action_and_scopes_iam(
         for account in ("222222222222", "333333333333")
         for statement in statements
         for resource in statement["Resource"]
+    )
+
+
+POLICY_LIFECYCLE = {
+    "iam:CreatePolicy",
+    "iam:DeletePolicy",
+    "iam:GetPolicy",
+    "iam:GetPolicyVersion",
+    "iam:ListPolicyVersions",
+    "iam:CreatePolicyVersion",
+    "iam:DeletePolicyVersion",
+    "iam:TagPolicy",
+    "iam:UntagPolicy",
+    "iam:ListPolicyTags",
+}
+
+
+@pytest.mark.parametrize("kind", tuple(AccountKind))
+def test_execution_policy_covers_foundation_managed_policies(
+    kind: AccountKind,
+    dev_foundation: Template,
+    certification_foundation: Template,
+    prod_foundation: Template,
+) -> None:
+    foundations = {
+        AccountKind.DEV: {DEV_FOUNDATION: dev_foundation},
+        AccountKind.PROD: {
+            CERTIFICATION_FOUNDATION: certification_foundation,
+            PRODUCTION_FOUNDATION: prod_foundation,
+        },
+        AccountKind.EVIDENCE: {},
+    }[kind]
+    statements = cast(
+        list[dict[str, list[str]]], execution_policy(ACCOUNT, REGION, kind)["Statement"]
+    )
+    lifecycle = [entry for entry in statements if "iam:CreatePolicy" in entry["Action"]]
+    assert len(lifecycle) == int(bool(foundations))
+    if not foundations:
+        return
+    assert set(lifecycle[0]["Action"]) == POLICY_LIFECYCLE
+    _assert_policy_resources(foundations, lifecycle[0]["Resource"])
+
+
+def _assert_policy_resources(foundations: dict[str, Template], patterns: list[str]) -> None:
+    prefix = ROLE_ARN_PREFIX.removesuffix("role/") + "policy/"
+    assert set(patterns) == {f"{prefix}{stack}-RestoreInventoryAccess*" for stack in foundations}
+    resources = [
+        f"{prefix}{stack}-{logical_id}-XXXXXXXXXXXX"
+        for stack, template in foundations.items()
+        for logical_id, policy in template.find_resources("AWS::IAM::ManagedPolicy").items()
+        if "ManagedPolicyName" not in policy["Properties"]
+    ]
+    assert len(resources) >= len(foundations)
+    assert all(
+        any(fnmatchcase(resource, pattern) for pattern in patterns) for resource in resources
+    )
+    assert not any(
+        fnmatchcase(f"{prefix}{stack}-Other-XXXXXXXXXXXX", pattern)
+        for stack in foundations
+        for pattern in patterns
     )

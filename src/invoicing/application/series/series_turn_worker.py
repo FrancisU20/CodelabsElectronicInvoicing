@@ -9,7 +9,7 @@ from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.series_turns import SeriesTurns
 from invoicing.application.signing.sign_invoice import SignInvoice
 from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
-from invoicing.domain.dispatch.dispatch_lane import DispatchLane
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_key import StateKey
@@ -65,5 +65,6 @@ class SeriesTurnWorker:
             FiscalStatus.SIGNED,
             FiscalStatus.SUBMITTING,
         }:
+            lane = lane_for(document.progress.identifier, lane)
             return self._dispatch.prepare(document, lane)
         return self._turns.prepare(document)

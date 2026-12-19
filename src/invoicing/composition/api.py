@@ -5,10 +5,13 @@ from botocore.config import Config
 
 from invoicing.adapters.lambda_invoke.lambda_invoice_mapper import LambdaInvoiceMapper
 from invoicing.adapters.s3.s3_download_url_signer import S3DownloadUrlSigner
+from invoicing.adapters.s3.s3_upload_url_signer import S3UploadUrlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.admission.invoice_size_guard import InvoiceSizeGuard
+from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.feed.change_feed import ChangeFeed
@@ -18,6 +21,7 @@ from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
 from invoicing.application.series.series_claims import SeriesClaims
 from invoicing.composition.runtime import S3_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
+from invoicing.handlers.batch_handler import BatchHandler
 from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
@@ -45,19 +49,22 @@ def _api() -> tuple[Runtime, M2mHandler]:
         observer=runtime.observer,
         validate_size=InvoiceSizeGuard(runtime.store, SriInvoiceXml()).validate,
     )
+    cursor_key = runtime.secret("FEED_CURSOR_KEY")
     return runtime, M2mHandler(
         ClientAccess(runtime.store, runtime.clock),
         runtime.environment,
         invoice=InvoiceHandler(service, _invoice_fields, _invoice_mapper(runtime)),
         document_actions=DocumentActionHandler(
-            ActionAdmission(runtime.store, objects, runtime.clock, runtime.faults)
+            ActionAdmission(
+                runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer
+            )
         ),
-        feed=FeedHandler(
-            ChangeFeed(runtime.store, runtime.clock, runtime.secret("FEED_CURSOR_KEY"))
-        ),
+        batches=BatchHandler(BatchQueries(service, runtime.store, cursor_key)),
+        feed=FeedHandler(ChangeFeed(runtime.store, runtime.clock, cursor_key)),
         gaps=GapResolutionHandler(
             ResolveSeriesGap(runtime.store, SeriesClaims(objects), runtime.clock, runtime.observer)
         ),
+        uploads=_uploads(runtime),
         downloads=_downloads(runtime),
         capacity=DeliveryCapacity(
             runtime.store,
@@ -88,6 +95,14 @@ def _invoice_mapper(runtime: Runtime) -> Callable[[AdmissionScope, str], str] | 
     ).prepare
 
 
+def _uploads(runtime: Runtime) -> BatchUploads | None:
+    bucket = runtime.settings.get("STAGING_BUCKET")
+    if not bucket:
+        return None
+    signer = S3UploadUrlSigner(runtime.session.client("s3", config=S3_CONFIG), bucket)
+    return BatchUploads(signer, runtime.clock)
+
+
 def _downloads(runtime: Runtime) -> DownloadUrls:
     signer = S3DownloadUrlSigner(
         runtime.session.client("s3", config=S3_CONFIG), runtime.settings["FISCAL_BUCKET"]
@@ -110,6 +125,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
             path.endswith(
                 (
                     "/invoices",
+                    "/batches",
                     "/credit-notes",
                     "/debit-notes",
                     "/purchase-settlements",

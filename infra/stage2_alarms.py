@@ -7,12 +7,18 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_sns as sns
 from constructs import Construct
 
+from infra.stage2_functions import ADMISSION_SWEEPER
+from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
+from invoicing.application.reconcile_failure import FAILURE_METRIC, SWEEP_FAILURE
+from invoicing.application.reconciliation_round import POSITION_DEFERRED
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
+STAGING_WARNING_BYTES = 1024**3
 STATE_ALARMS = (
+    SOURCE_PAYLOAD_UNAVAILABLE,
     "AdmissionPendingOverdue",
     "CommittedAdmissionOverdue",
     "ExpiredIntent",
@@ -24,7 +30,6 @@ STATE_ALARMS = (
     "SigningBlocked",
     "UNCERTAIN",
     "DEFERRED_QUOTA",
-    "FeedWriteConflict",
     ISSUER_EMAIL_SUSPENDED,
     BrevoBalanceUnavailable.INVALID,
 )
@@ -39,7 +44,27 @@ def create_alarms(
     brevo_capacity: int,
 ) -> None:
     alarms = (
+        _feed_conflicts(scope, deployment),
+        _alarm(scope, POSITION_DEFERRED, _metric(deployment, POSITION_DEFERRED), 1, periods=3),
         *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in STATE_ALARMS),
+        _alarm(
+            scope,
+            FAILURE_METRIC,
+            _metric(deployment, FAILURE_METRIC).with_(period=Duration.minutes(5)),
+            1,
+        ),
+        _alarm(
+            scope,
+            SWEEP_FAILURE,
+            _metric(deployment, SWEEP_FAILURE).with_(period=Duration.days(1)),
+            1,
+        ),
+        _alarm(
+            scope,
+            "AdmissionSweepErrors",
+            functions[ADMISSION_SWEEPER].metric_errors(statistic="Sum", period=Duration.days(1)),
+            1,
+        ),
         *(_credits(scope, deployment, level) for level in (50, 20, 5)),
         _alarm(
             scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
@@ -52,6 +77,34 @@ def create_alarms(
     tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))
 
 
+def _feed_conflicts(scope: Construct, deployment: str) -> cw.Alarm:
+    conflicts = "FeedWriteConflict"
+    pressure = cw.MathExpression(
+        expression=(
+            "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
+        ),
+        using_metrics={
+            "conflicts": _metric(deployment, conflicts),
+            "writes": _metric(deployment, "FeedWrite"),
+        },
+        period=Duration.minutes(5),
+    )
+    return _alarm(scope, conflicts, pressure, 1, periods=3)
+
+
+def monitor_staging(scope: Construct, bucket: str, topic: sns.ITopic) -> None:
+    usage = cw.Metric(
+        namespace="AWS/S3",
+        metric_name="BucketSizeBytes",
+        dimensions_map={"BucketName": bucket, "StorageType": "StandardStorage"},
+        statistic="Average",
+        period=Duration.days(1),
+    )
+    _alarm(scope, "StagingSize", usage, STAGING_WARNING_BYTES).add_alarm_action(
+        actions.SnsAction(topic)
+    )
+
+
 def _function_alarms(
     scope: Construct, functions: Mapping[str, lambda_.Function]
 ) -> tuple[cw.Alarm, ...]:
@@ -59,7 +112,6 @@ def _function_alarms(
         *(
             _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
             for name, function in functions.items()
-            if name != "reconciler"
         ),
         _alarm(
             scope,
@@ -69,7 +121,8 @@ def _function_alarms(
                 statistic="Maximum",
                 period=Duration.minutes(1),
             ),
-            Duration.seconds(300).to_milliseconds(),
+            Duration.seconds(60).to_milliseconds(),
+            periods=2,
             comparison=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
         ),
         *(
@@ -97,7 +150,7 @@ def _metric(deployment: str, metric: str, *, statistic: str = "Sum") -> cw.Metri
 def _alarm(
     scope: Construct,
     name: str,
-    metric: cw.Metric,
+    metric: cw.IMetric,
     threshold: float,
     *,
     periods: int = 1,

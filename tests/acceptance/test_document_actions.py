@@ -49,15 +49,7 @@ from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation
-from tests.acceptance.test_authorization_poller import (
-    _authorizer,
-    _entry,
-    _poller,
-    _ready,
-    _signed_xml,
-    _soap,
-    _start,
-)
+from tests.acceptance.test_authorization_poller import _start
 from tests.acceptance.test_credit_note import (
     CREDIT_SCOPE,
     _delivery_source,
@@ -71,9 +63,15 @@ from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
 from tests.acceptance.test_sign_invoice import identity as identity
-from tests.acceptance.test_soap_dispatch import _receiver
+from tests.fakes.authorized_document import authorizer as _authorizer
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import poller as _poller
+from tests.fakes.authorized_document import ready as _ready
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.authorized_document import soap as _soap
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_queue import MemoryQueue
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 
 IDENTIFIED: dict[str, JsonValue] = {
@@ -286,6 +284,7 @@ def test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_reques
         series.objects,
         series.clock,
         MemoryFaultInjector(frozenset({point})),
+        observer=series.observer,
     )
     request = ActionRequest.read(
         SCOPE, document, ActionKind.CANCELLATION, "transport", {"cancellationRef": "cancel-demo"}
@@ -309,7 +308,7 @@ def _invoice(
     buyer = {} if final_consumer else IDENTIFIED
     fields = {**buyer, **({"deliveryEmail": recipient} if recipient else {})}
     with patch.dict(PAYLOAD, fields):
-        document, intent, _receiver = _start(rig, received=True)
+        document, intent, reception_sequence = _start(rig, received=True)
     _authorize(rig, document, intent)
     rig.patch_profile(StateChanges(assign={"creditNoteEnabled": True}))
     return document
@@ -318,7 +317,7 @@ def _invoice(
 def _authorized_note(rig: SigningTestRig, invoice: str) -> str:
     credit_series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
     rig.series.initializer.execute(credit_series, CUT)
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     answer = _post_note(rig, invoice, transport_key=CREDIT_SCOPE, **IDENTIFIED)
     assert answer.status_code == 202
     note = json.loads(answer.body)["id"]
@@ -360,7 +359,11 @@ def _post(
     transport: str = "integration-request",
 ) -> HttpResponse:
     service = ActionAdmission(
-        rig.series.state, rig.series.objects, rig.series.clock, MemoryFaultInjector()
+        rig.series.state,
+        rig.series.objects,
+        rig.series.clock,
+        MemoryFaultInjector(),
+        observer=rig.series.observer,
     )
     request = HttpRequest(
         "POST",

@@ -32,7 +32,6 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_store import StateOperation
 from tests.acceptance import test_document_actions as actions
 from tests.acceptance import test_withholding_delivery as workers
-from tests.acceptance.test_authorization_poller import _signed_xml
 from tests.acceptance.test_credit_note import (
     CREDIT_BUYER,
     SEQUENCE,
@@ -47,17 +46,15 @@ from tests.acceptance.test_credit_note import (
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _process_revision,
-    _revision_xml,
-    _submit_correction,
-)
+from tests.acceptance.test_invoice_correction import _process_revision, _submit_correction
 from tests.acceptance.test_remission_guide import GUIDE
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.acceptance.test_withholding_schema import _post, _sign_admitted
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import revision_xml as _revision_xml
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.soap_receiver import reception_sequence
 
 rig = workers.rig
 delivery = workers.delivery
@@ -221,7 +218,7 @@ def debit_id(rig: SigningTestRig, invoice: str) -> str:
 def test_debit_blocks_cancellation_until_closed(
     rig: SigningTestRig, invoice: str, debit_id: str
 ) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, debit_id)
     rejected = actions._post(rig, invoice, CANCELLATIONS, actions.CANCEL)
     assert (rejected.status_code, json.loads(rejected.body).get("code")) == (
@@ -266,7 +263,7 @@ def test_debit_ride_lists_reasons(rig: SigningTestRig, debit_id: str) -> None:
 
 @pytest.mark.arch("§9 §10.3 §10.5")
 def test_debit_delivery_shows_total(rig: SigningTestRig, delivery: GuardRig, debit_id: str) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     workers._dispatch_signed(rig, debit_id)
     _authorize_received(rig, debit_id, 1)
     source = _delivery_source(rig)
@@ -290,7 +287,7 @@ def test_debit_correction_keeps_key_and_checks_gate(
     rig: SigningTestRig, invoice: str, debit_id: str, variant: str
 ) -> None:
     key = rig.access_key(debit_id)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, debit_id)
     enabled = variant != "disabled"
     rig.patch_profile(StateChanges(assign={"correctionEnabled": True, DEBIT_NOTE_ENABLED: enabled}))
@@ -306,7 +303,7 @@ def test_debit_correction_keeps_key_and_checks_gate(
         return
     assert rig.series.attributes(document_header_key(invoice))["reservedDebitCents"] == 230
     assert corrected.status_code == 202 and json.loads(corrected.body)["revision"] == 2
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     _process_revision(rig, debit_id)
     _authorize_received(rig, debit_id, 2)
     assert rig.access_key(debit_id) == key and b"<razon>AJUSTE</razon>" in _revision_xml(rig, key)
@@ -397,7 +394,7 @@ def test_debit_closed_without_authorization_releases_the_invoice(
     assert rig.series.attributes(document_header_key(invoice))["reservedDebitCents"] == 230
     if outcome == "returned":
         note = _sign_admitted(rig, admitted)
-        _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+        reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
         workers._dispatch_signed(rig, note)
         assert (
             rig.series.attributes(document_header_key(note))["fiscalStatus"]
@@ -422,7 +419,7 @@ def test_debit_closed_without_authorization_releases_the_invoice(
 def test_confirmed_debit_cancellation_releases_the_invoice(
     rig: SigningTestRig, invoice: str, debit_id: str
 ) -> None:
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     workers._dispatch_signed(rig, debit_id)
     _authorize_received(rig, debit_id, 1)
     assert actions._post(rig, debit_id, CANCELLATIONS, actions.CANCEL).status_code == 202

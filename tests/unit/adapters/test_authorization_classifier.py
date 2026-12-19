@@ -4,7 +4,8 @@ from lxml import etree
 from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
-from tests.acceptance.test_authorization_poller import _entry, _soap
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import soap as _soap
 
 KEY = "test-access-key"
 SIGNED = b"""<factura xmlns:ds="http://www.w3.org/2000/09/xmldsig#">

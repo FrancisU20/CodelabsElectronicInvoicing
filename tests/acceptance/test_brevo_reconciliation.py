@@ -15,7 +15,8 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_delivery_guards import REQUEST, GuardRig
-from tests.acceptance.test_delivery_safety import ISSUER, START, _control
+from tests.acceptance.test_delivery_safety import ISSUER, START
+from tests.fakes.mail_controls import control as _control
 from tests.fakes.memory_brevo_balance import MemoryBrevoBalance
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 

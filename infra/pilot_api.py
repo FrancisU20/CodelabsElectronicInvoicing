@@ -8,26 +8,56 @@ from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.m2m_events import monitor_m2m
-from infra.stage2_settings import MANAGED_DEV_CLIENT, Stage2Settings
-from invoicing.handlers.m2m_route import DELIVERY_CAPACITY, FEED, READ, SERIES, WRITE
+from infra.stage2_settings import (
+    DISABLED_CERTIFICATION,
+    MANAGED_CERTIFICATION_CLIENT,
+    MANAGED_DEV_CLIENT,
+)
+from infra.stage2_target import Stage2Target
+from invoicing.handlers.m2m_route import (
+    BATCH_UPLOADS,
+    BATCHES,
+    DELIVERY_CAPACITY,
+    FEED,
+    READ,
+    SERIES,
+    WRITE,
+)
 
-API_ROUTES = {
-    "POST /v1/issuers/{issuerId}/invoices": WRITE,
-    "GET /v1/documents/{documentId}": READ,
-    "POST /v1/documents/{documentId}/download-urls": READ,
-    f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}": READ,
-    "GET /v1/issuers/{issuerId}/changes": FEED,
-    "GET /v1/issuers/{issuerId}/snapshot": FEED,
-    "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": SERIES,
-    "POST /v1/issuers/{issuerId}/credit-notes": WRITE,
-    "POST /v1/issuers/{issuerId}/debit-notes": WRITE,
-    "POST /v1/issuers/{issuerId}/purchase-settlements": WRITE,
-    "POST /v1/issuers/{issuerId}/waybills": WRITE,
-    "POST /v1/issuers/{issuerId}/withholding-certificates": WRITE,
-    "POST /v1/documents/{documentId}/deliveries": WRITE,
-    "POST /v1/documents/{documentId}/cancellation-requests": WRITE,
-    "POST /v1/documents/{documentId}/corrections": WRITE,
+ROUTE_BINDINGS = {
+    "PilotRoute0": ("POST /v1/issuers/{issuerId}/invoices", WRITE),
+    "PilotRoute1": ("GET /v1/documents/{documentId}", READ),
+    "PilotRoute2": ("POST /v1/documents/{documentId}/download-urls", READ),
+    "PilotRoute3": (f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}", READ),
+    "PilotRoute4": ("GET /v1/issuers/{issuerId}/changes", FEED),
+    "PilotRoute5": ("GET /v1/issuers/{issuerId}/snapshot", FEED),
+    "PilotRoute6": ("POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions", SERIES),
+    "PilotRoute7": ("POST /v1/issuers/{issuerId}/credit-notes", WRITE),
+    "PilotRoute8": ("POST /v1/documents/{documentId}/deliveries", WRITE),
+    "PilotRoute9": ("POST /v1/documents/{documentId}/cancellation-requests", WRITE),
+    "PilotRoute10": ("POST /v1/documents/{documentId}/corrections", WRITE),
+    "PilotRoute11": ("POST /v1/issuers/{issuerId}/debit-notes", WRITE),
+    "PilotRoute12": ("POST /v1/issuers/{issuerId}/purchase-settlements", WRITE),
+    "PilotRoute13": ("POST /v1/issuers/{issuerId}/waybills", WRITE),
+    "PilotRoute14": ("POST /v1/issuers/{issuerId}/withholding-certificates", WRITE),
+    "PilotRoute15": (f"POST /v1/issuers/{{issuerId}}/{BATCH_UPLOADS}", WRITE),
+    "PilotRoute16": (f"POST /v1/issuers/{{issuerId}}/{BATCHES}", WRITE),
+    "PilotRoute17": (f"GET /v1/{BATCHES}/{{batchId}}", READ),
+    "PilotRoute18": (f"GET /v1/{BATCHES}/{{batchId}}/items", READ),
 }
+CERTIFICATION_ROUTES = frozenset(
+    {
+        "POST /v1/issuers/{issuerId}/invoices",
+        "GET /v1/documents/{documentId}",
+        "POST /v1/documents/{documentId}/corrections",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/issuers/{issuerId}/debit-notes",
+        "POST /v1/issuers/{issuerId}/purchase-settlements",
+        "POST /v1/issuers/{issuerId}/waybills",
+        "POST /v1/issuers/{issuerId}/withholding-certificates",
+    }
+)
+API_ROUTES = dict(ROUTE_BINDINGS.values())
 BREVO_ROUTE = "POST /webhooks/brevo"
 RESOURCE_SERVER = "invoicing"
 
@@ -37,12 +67,15 @@ def create_pilot_api(
     function: lambda_.Function,
     mail_events: lambda_.Function,
     *,
-    environment: str,
-    settings: Stage2Settings,
+    target: Stage2Target,
     alarm_topic: sns.ITopic,
 ) -> str | None:
-    pool, audiences, managed_client = _identity(scope, environment, settings, alarm_topic)
-    api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{environment}")
+    pool, audiences, managed_client = _identity(scope, target, alarm_topic)
+    api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{target.name}")
+    CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
+    CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
+    if target.name == "certification" and audiences == DISABLED_CERTIFICATION:
+        return None
     authorizer = gateway.CfnAuthorizer(
         scope,
         "M2mJwt",
@@ -56,12 +89,24 @@ def create_pilot_api(
         ),
     )
     _default_stage(scope, api)
+    _routes(api, authorizer, function, target)
+    if not target.pilot:
+        _webhook(scope, api, mail_events)
+    return managed_client
+
+
+def _routes(
+    api: gateway.CfnApi,
+    authorizer: gateway.CfnAuthorizer,
+    function: lambda_.Function,
+    target: Stage2Target,
+) -> None:
+    scope = Stack.of(api)
     api_target = _target(scope, api, "Application", function, "/*/*/v1/*")
-    webhook_target = _target(scope, api, "Webhook", mail_events, "/*/POST/webhooks/brevo")
     tuple(
         gateway.CfnRoute(
             scope,
-            f"PilotRoute{index}",
+            logical_id,
             api_id=api.ref,
             route_key=route,
             authorization_type="JWT",
@@ -69,8 +114,13 @@ def create_pilot_api(
             authorization_scopes=[permission],
             target=f"integrations/{api_target.ref}",
         )
-        for index, (route, permission) in enumerate(API_ROUTES.items())
+        for logical_id, (route, permission) in ROUTE_BINDINGS.items()
+        if not target.pilot or route in CERTIFICATION_ROUTES
     )
+
+
+def _webhook(scope: Construct, api: gateway.CfnApi, mail_events: lambda_.Function) -> None:
+    webhook_target = _target(scope, api, "Webhook", mail_events, "/*/POST/webhooks/brevo")
     gateway.CfnRoute(
         scope,
         "BrevoWebhook",
@@ -79,62 +129,77 @@ def create_pilot_api(
         authorization_type="NONE",
         target=f"integrations/{webhook_target.ref}",
     )
-    CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
-    CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
-    return managed_client
 
 
 def _identity(
-    scope: Construct, environment: str, settings: Stage2Settings, alarm_topic: sns.ITopic
+    scope: Construct, target: Stage2Target, alarm_topic: sns.ITopic
 ) -> tuple[cognito.UserPool, tuple[str, ...], str | None]:
+    environment, settings = target.name, target.settings
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
     scopes = [
         cognito.ResourceServerScope(
             scope_name=scope_name.split("/")[1], scope_description=scope_name
         )
-        for scope_name in (READ, WRITE, FEED, SERIES)
+        for scope_name in ((READ, WRITE) if target.pilot else (READ, WRITE, FEED, SERIES))
     ]
     resource = pool.add_resource_server(
         "InvoicingScopes", identifier=RESOURCE_SERVER, scopes=scopes
     )
     audiences = settings.audiences(environment)
-    if environment != "dev":
+    if environment != "dev" and not target.pilot:
         if MANAGED_DEV_CLIENT in audiences:
             raise ValueError("The managed M2M client is only available in dev")
         return pool, audiences, None
-    managed_client = None
-    if MANAGED_DEV_CLIENT in audiences:
-        client = pool.add_client(
-            "DevConnector",
-            generate_secret=True,
-            access_token_validity=Duration.hours(4),
-            o_auth=cognito.OAuthSettings(
-                flows=cognito.OAuthFlows(client_credentials=True),
-                scopes=[cognito.OAuthScope.resource_server(resource, item) for item in scopes],
-            ),
-        )
-        managed_client = client.user_pool_client_id
-        audiences = tuple(
-            managed_client if item == MANAGED_DEV_CLIENT else item for item in audiences
-        )
+    audiences, managed_client = _connector(target, pool, resource, scopes)
+    if managed_client is not None:
         CfnOutput(scope, "PilotClientId", value=managed_client)
+    prefix = "Certification" if target.pilot else "Dev"
     stack = Stack.of(scope)
     domain = pool.add_domain(
-        "DevIssuerDomain",
+        f"{prefix}IssuerDomain",
         cognito_domain=cognito.CognitoDomainOptions(
-            domain_prefix=f"invoicing-dev-{stack.account}-{stack.region}"
+            domain_prefix=f"invoicing-{environment}-{stack.account}-{stack.region}"
         ),
     )
-    CfnOutput(scope, "DevTokenEndpoint", value=domain.base_url() + "/oauth2/token")
-    monitor_m2m(
-        scope,
-        pool.user_pool_id,
-        audiences,
-        settings.management_trail,
-        threshold=settings.token_alarm_threshold,
-        alarm_topic=alarm_topic,
-    )
+    CfnOutput(scope, f"{prefix}TokenEndpoint", value=domain.base_url() + "/oauth2/token")
+    if environment == "dev":
+        monitor_m2m(
+            scope,
+            pool.user_pool_id,
+            audiences,
+            settings.management_trail,
+            threshold=settings.token_alarm_threshold,
+            alarm_topic=alarm_topic,
+        )
     return pool, audiences, managed_client
+
+
+def _connector(
+    target: Stage2Target,
+    pool: cognito.UserPool,
+    resource: cognito.UserPoolResourceServer,
+    scopes: list[cognito.ResourceServerScope],
+) -> tuple[tuple[str, ...], str | None]:
+    audiences = target.settings.audiences(target.name)
+    marker = MANAGED_CERTIFICATION_CLIENT if target.pilot else MANAGED_DEV_CLIENT
+    prefix = "Certification" if target.pilot else "Dev"
+    if marker not in audiences:
+        return audiences, None
+
+    client = pool.add_client(
+        f"{prefix}Connector",
+        generate_secret=True,
+        access_token_validity=Duration.hours(4),
+        o_auth=cognito.OAuthSettings(
+            flows=cognito.OAuthFlows(client_credentials=True),
+            scopes=[
+                cognito.OAuthScope.resource_server(resource, permission) for permission in scopes
+            ],
+        ),
+    )
+    managed_client = client.user_pool_client_id
+    audiences = tuple(managed_client if audience == marker else audience for audience in audiences)
+    return audiences, managed_client
 
 
 def _target(

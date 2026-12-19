@@ -88,7 +88,7 @@ def grant_correction(
             grant_key = SeriesIdentity.read(series).grant(sequential, progress.revision)
             return (
                 _activate_header(header, progress, admission_key, FiscalStatus(status), updates),
-                _new_grant(grant_key, progress),
+                new_grant(grant_key, progress),
                 enqueue_turn(progress, at),
                 *append_feed(store, progress, FiscalStatus(status), at),
             )
@@ -130,6 +130,7 @@ def _obsolete_header_fields(header: StateItem, updates: dict[str, StateValue]) -
         if field.startswith((INVOICE_VAT_BASE, RESERVED_VAT_BASE))
     )
     return stale_vat_fields | {
+        "finalAt",
         "currentAttemptId",
         "errorCode",
         "authorizedKey",
@@ -141,7 +142,7 @@ def _obsolete_header_fields(header: StateItem, updates: dict[str, StateValue]) -
     }
 
 
-def _new_grant(key: StateKey, progress: DocumentProgress) -> StatePut:
+def new_grant(key: StateKey, progress: DocumentProgress) -> StatePut:
     return StatePut(
         StateItem(
             key,

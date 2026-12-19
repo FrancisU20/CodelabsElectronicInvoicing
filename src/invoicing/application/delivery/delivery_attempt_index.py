@@ -10,6 +10,7 @@ from invoicing.application.delivery.simulated_recipient import simulated_recipie
 from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.application.document_effects import ABSENT
 from invoicing.application.due_index import epoch_ms
+from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.delivery_status import ORDINARY_TRANSITIONS, DeliveryStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -88,6 +89,48 @@ class DeliveryAttemptIndex:
 
     def apply(self, event: EmailEvent) -> None:
         row = self._read(event.environment, event.attempt_id)
+        self._transition(row, event.status, event.event_id)
+
+    def replay(self, environment: FiscalEnvironment, evidence: dict[str, JsonValue]) -> None:
+        match evidence:
+            case {
+                "environment": scope,
+                "eventId": str(event_id),
+                "deliveryAttemptId": str(attempt_id),
+                "recipientHmac": str(fingerprint),
+                "status": str(status),
+            } if scope == environment:
+                row = self._read(environment, attempt_id)
+                expected = row.attributes.get("recipientHmac")
+                if not isinstance(expected, str) or not compare_digest(expected, fingerprint):
+                    raise ValueError("Delivery event fingerprint mismatch")
+                self._transition(row, DeliveryStatus(status), event_id)
+            case _:
+                raise ValueError("Invalid delivery event")
+
+    def _transition(self, row: StateItem, target: DeliveryStatus, event_id: str) -> None:
+        key, status = self._status(row)
+        if status == DeliveryStatus.DEFERRED_QUOTA:
+            raise WriteConflict("Delivery attempt outcome is not committed yet")
+        if target not in ORDINARY_TRANSITIONS.get(status, ()):
+            return
+        updated = DeliveryStatus.apply(Transition(status, target), self._observer)
+        patch = StatePatch(
+            key,
+            StateChanges(assign={"status": updated, "eventId": event_id}),
+            (StateCondition(equal={"status": status}),),
+        )
+        self._store.transact((patch,))
+
+    def pending(
+        self, environment: FiscalEnvironment, attempt: str, provider: EmailProvider
+    ) -> bool:
+        row = self._read(environment, attempt)
+        if row.attributes.get("provider") != provider:
+            raise ValueError("Delivery provider mismatch")
+        return self._status(row)[1] in (DeliveryStatus.UNCERTAIN, DeliveryStatus.SENT)
+
+    def _status(self, row: StateItem) -> tuple[StateKey, DeliveryStatus]:
         partition, sort_key = (
             row.attributes.get("deliveryPartition"),
             row.attributes.get("deliverySort"),
@@ -102,17 +145,7 @@ class DeliveryAttemptIndex:
         if not isinstance(raw, str) or raw not in DeliveryStatus:
             raise ValueError("Invalid delivery status")
         status = DeliveryStatus(raw)
-        if status == DeliveryStatus.DEFERRED_QUOTA:
-            raise WriteConflict("Delivery attempt outcome is not committed yet")
-        if event.status not in ORDINARY_TRANSITIONS.get(status, ()):
-            return
-        updated = DeliveryStatus.apply(Transition(status, event.status), self._observer)
-        patch = StatePatch(
-            key,
-            StateChanges(assign={"status": updated, "eventId": event.event_id}),
-            (StateCondition(equal={"status": status}),),
-        )
-        self._store.transact((patch,))
+        return key, status
 
     def _read(self, environment: FiscalEnvironment, attempt_id: str) -> StateItem:
         row = self._store.get_strong(_attempt(environment, attempt_id))

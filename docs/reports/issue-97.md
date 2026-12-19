@@ -27,3 +27,7 @@ Solo cambia la presentación de nuevas generaciones con plantilla. Sin cambios d
 ## Preguntas para el arquitecto
 
 Ninguna.
+
+## Alcance al integrar en dev
+
+El adaptador genera las seis familias con plantilla cuando la recibe. La ruta de entrega de 04 conserva el RIDE base y el correo genérico según [T3.1](../reviews/T3.1.md). El cambio de presentación no modifica la selección del worker ni declara completada la aceptación de entrega de #77. La habilitación de marca para 04 requiere una selección persistida por familia que respete las revisiones previas.

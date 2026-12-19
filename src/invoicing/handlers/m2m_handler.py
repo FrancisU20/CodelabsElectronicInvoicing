@@ -2,9 +2,10 @@ import json
 import logging
 from collections.abc import Mapping
 
-from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
@@ -12,15 +13,19 @@ from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.security.download_variant import DownloadVariant
 from invoicing.application.security.token_claims import TokenClaims
-from invoicing.domain.hashing.canonical_json import JsonValue
+from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.handlers.batch_handler import BatchHandler
 from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
-from invoicing.handlers.http_json import json_object, json_response
+from invoicing.handlers.http_json import json_response
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
 from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.handlers.m2m_route import (
+    BATCH_READS,
+    BATCH_UPLOADS,
+    BATCHES,
     CANCELLATIONS,
     CORRECTIONS,
     CREDIT_NOTE,
@@ -37,6 +42,7 @@ from invoicing.handlers.m2m_route import (
     WITHHOLDING,
     M2mRoute,
 )
+from invoicing.ports.objects.upload_url_signer import IF_NONE_MATCH
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -65,6 +71,8 @@ class M2mHandler:
         feed: FeedHandler,
         gaps: GapResolutionHandler,
         downloads: DownloadUrls,
+        batches: BatchHandler | None = None,
+        uploads: BatchUploads | None = None,
         capacity: DeliveryCapacity | None = None,
         document_actions: DocumentActionHandler | None = None,
     ) -> None:
@@ -74,6 +82,8 @@ class M2mHandler:
         self._feed = feed
         self._gaps = gaps
         self._downloads = downloads
+        self._batches = batches
+        self._uploads = uploads
         self._capacity = capacity
         self._document_actions = document_actions
 
@@ -92,9 +102,9 @@ class M2mHandler:
     def _authorized(
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest
     ) -> HttpResponse:
-        fresh = route.action == DOWNLOAD
+        fresh = route.action in {DOWNLOAD, BATCH_UPLOADS}
         self._access.authenticate(token, fresh=fresh)
-        header = self._header(route)
+        header = self._header(route, token.client_id)
         target = self._target(route, header)
         if not self._access.permits(token.client_id, target, fresh=fresh):
             code = (
@@ -103,6 +113,8 @@ class M2mHandler:
                 else AccessErrorCode.NOT_FOUND
             )
             raise AccessError(code)
+        if route.action == BATCH_UPLOADS:
+            return self._upload(token.client_id, target)
         if fresh and header is not None:
             checked = self._access.checked_at()
             variant = _variant(request.body)
@@ -111,13 +123,27 @@ class M2mHandler:
             return json_response(200, {"url": url}, NO_STORE)
         return self._dispatch(route, token.client_id, target, request)
 
-    def _header(self, route: M2mRoute) -> StateItem | None:
+    def _upload(self, client_id: str, target: AdmissionTarget) -> HttpResponse:
+        if self._uploads is None:
+            raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
+        checked = self._access.checked_at()
+        upload_id, url = self._uploads.issue(self._scope(client_id, target), checked)
+        return json_response(
+            200,
+            {"uploadId": upload_id, "url": url, "headers": {"If-None-Match": IF_NONE_MATCH}},
+            NO_STORE,
+        )
+
+    def _header(self, route: M2mRoute, client_id: str) -> StateItem | None:
         if route.is_issuer:
             return None
-        if route.action == "batch":
-            raise AccessError(AccessErrorCode.NOT_FOUND)
-        header = self._access.read_strong(document_header_key(route.resource_id))
-        if header is None:
+        batch = route.action in BATCH_READS
+        key = batch_header_key if batch else document_header_key
+        header = self._access.read_strong(key(route.resource_id))
+        if header is None or (
+            (batch or "batchId" in header.attributes)
+            and header.attributes.get("clientId") != client_id
+        ):
             raise AccessError(AccessErrorCode.NOT_FOUND)
         return header
 
@@ -133,6 +159,8 @@ class M2mHandler:
     def _dispatch(
         self, route: M2mRoute, client_id: str, target: AdmissionTarget, request: HttpRequest
     ) -> HttpResponse:
+        if route.action in BATCH_READS and self._batches is not None:
+            return self._batches.handle(self._scope(client_id, target), route, request)
         if route.action == DELIVERY_CAPACITY:
             return self._delivery_capacity(target)
         if route.action in {CANCELLATIONS, REDELIVERIES} and self._document_actions is not None:
@@ -147,6 +175,7 @@ class M2mHandler:
             WAYBILL,
             WITHHOLDING,
             DOCUMENT,
+            BATCHES,
         }:
             return self._invoice.handle(self._scope(client_id, target), request)
         if route.scope == FEED:
@@ -207,7 +236,9 @@ def _request(event: JsonValue) -> tuple[HttpRequest, M2mRoute]:
             )
             request_path = (
                 f"{path}?{query}"
-                if route.scope == FEED and isinstance(query, str) and query
+                if (route.scope == FEED or route.action in BATCH_READS)
+                and isinstance(query, str)
+                and query
                 else path
             )
             return HttpRequest(

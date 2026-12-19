@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import reduce
 from hashlib import sha256
@@ -8,7 +9,11 @@ from hypothesis import strategies as st
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
-from invoicing.application.dispatch.dispatch_settings import SEND_LEASE, DispatchSettings
+from invoicing.application.dispatch.dispatch_settings import (
+    CERTIFICATION_LIMITS,
+    SEND_LEASE,
+    DispatchSettings,
+)
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_progress import DocumentProgress
@@ -234,3 +239,52 @@ def test_bulk_lane_leaves_the_reserved_slot_when_rate_is_available() -> None:
 
     assert rig.limiter.acquire(rig.ready("bulk-again", ISSUERS[1], DispatchLane.BULK)) is None
     assert rig.limiter.acquire(rig.ready("interactive", ISSUERS[1])) is not None
+
+
+@pytest.mark.arch("§8")
+def test_slow_bulk_issuer_keeps_checkout_capacity_across_windows() -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    slow, other, checkout = ISSUERS
+    assert rig.limiter.acquire(rig.ready("slow", slow, DispatchLane.BULK))
+    competing = rig.ready("competing", other, DispatchLane.BULK)
+    assert rig.limiter.acquire(competing) is None
+    rig.clock.advance(timedelta(seconds=1))
+    assert rig.limiter.acquire(rig.ready("slow-next", slow, DispatchLane.BULK)) is None
+    assert rig.limiter.acquire(competing)
+    assert rig.limiter.acquire(rig.ready("same-checkout", slow))
+    assert rig.limiter.acquire(rig.ready("other-checkout", checkout)) is None
+    rig.clock.advance(timedelta(seconds=1))
+    assert rig.limiter.acquire(rig.ready("next-checkout", checkout))
+
+
+@pytest.mark.arch("§8")
+def test_single_issuer_slot_keeps_bulk_progress() -> None:
+    rig = LimiterRig(replace(CERTIFICATION_LIMITS, issuer_slots=1))
+    owner = ISSUERS[0]
+    bulk = rig.ready("bulk-only", owner, DispatchLane.BULK)
+    checkout = rig.ready("queued", owner)
+    lease = rig.limiter.acquire(bulk)
+    assert lease and lease.issuer_slot == 0
+    assert rig.limiter.acquire(checkout) is None
+    rig.limiter.release(bulk, lease)
+    assert rig.limiter.acquire(checkout)
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("lane", "metric"),
+    [
+        (DispatchLane.INTERACTIVE, "SoapLimiterSaturated"),
+        (DispatchLane.BULK, "BulkSoapLimiterSaturated"),
+    ],
+)
+def test_bulk_saturation_does_not_raise_the_interactive_alarm(
+    lane: DispatchLane, metric: str
+) -> None:
+    settings = DispatchSettings(2, 1, 0, 2, 2, 0, 1)
+    rig = LimiterRig(settings)
+    observer = RecordingTransitionObserver()
+    limiter = SoapLimiter(rig.state, rig.clock, settings, observer)
+    assert limiter.acquire(rig.ready("holder", ISSUERS[0], lane)) is not None
+    assert limiter.acquire(rig.ready("waiting", ISSUERS[0], lane)) is None
+    assert observer.metrics == [metric]

@@ -7,3 +7,6 @@ class AdmissionAnchor:
     digest: str
     activation_generation: int
     client_id: str | None
+    business_reference: str | None
+    operation: str | None = None
+    base_revision: int | None = None

@@ -1,5 +1,6 @@
 import re
 from dataclasses import replace
+from datetime import datetime
 from decimal import Decimal
 
 from invoicing.application.admission.admission_error import (
@@ -10,7 +11,6 @@ from invoicing.application.admission.admission_error import (
     UNAVAILABLE,
     AdmissionError,
 )
-from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.correction_identity import (
@@ -28,6 +28,7 @@ from invoicing.application.admission.invoice_request import (
     MODIFIED_NUMBER,
     InvoiceRequest,
 )
+from invoicing.application.admission.source_payload import SourcePayload
 from invoicing.application.dispatch.fiscal_rejection import (
     CORRECTION_CLASS,
     ELECTRONIC_AGREEMENT_REQUIRED,
@@ -37,7 +38,7 @@ from invoicing.domain.access_key import AccessKey
 from invoicing.domain.dispatch.correction_class import CorrectionClass
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
-from invoicing.domain.hashing.canonical_json import PayloadValue
+from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.domain.hashing.payload_hash import payload_hash
 from invoicing.domain.invoice.invoice_amount import amount
 from invoicing.domain.invoice.invoice_body import InvoiceBody
@@ -81,15 +82,19 @@ def correction_request(
                     CORRECTION_OPERATION,
                     transport_key,
                 ).encode(),
-                digest=payload_hash(
-                    CORRECTION_OPERATION,
-                    scope.environment,
-                    scope.issuer_id,
-                    [identifier, reference, revision, request.digest],
-                ),
+                digest=correction_digest(request, identity),
             )
         case _:
             raise ValueError("Invalid correction")
+
+
+def correction_digest(request: InvoiceRequest, identity: CorrectionIdentity) -> str:
+    return payload_hash(
+        CORRECTION_OPERATION,
+        request.scope.environment,
+        request.scope.issuer_id,
+        [identity.document_id, identity.reference, identity.base_revision, request.digest],
+    )
 
 
 def correction_header(store: StateStore, request: InvoiceRequest) -> StateItem:
@@ -125,9 +130,10 @@ def correction_header(store: StateStore, request: InvoiceRequest) -> StateItem:
 
 
 def prepare_correction(
-    store: StateStore, journal: AdmissionJournal, request: InvoiceRequest
+    source: SourcePayload, request: InvoiceRequest, now: datetime
 ) -> InvoiceRequest:
-    header = correction_header(store, request)
+    header = correction_header(source.store, request)
+    original = source.read(request.scope.target, header, now)
     access_key = header.attributes.get("accessKey")
     if not isinstance(access_key, str):
         raise AdmissionError(UNAVAILABLE)
@@ -151,17 +157,10 @@ def prepare_correction(
         return request
     if request.family != DocumentFamily.CREDIT_NOTE:
         return request
-    return _correct_credit(journal, request, header)
+    return _correct_credit(request, original)
 
 
-def _correct_credit(
-    journal: AdmissionJournal, request: InvoiceRequest, header: StateItem
-) -> InvoiceRequest:
-    previous = header.attributes.get("admissionKey")
-    correction = request.correction
-    if not isinstance(previous, str) or correction is None:
-        raise AdmissionError(UNAVAILABLE)
-    original = journal.payload(request.scope.target, previous, correction.document_id)
+def _correct_credit(request: InvoiceRequest, original: dict[str, JsonValue]) -> InvoiceRequest:
     fields = (
         MODIFIED_DOCUMENT_ID,
         "total",

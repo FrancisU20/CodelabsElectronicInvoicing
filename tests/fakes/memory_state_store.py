@@ -31,6 +31,10 @@ class MemoryStateStore:
         with self._lock:
             self._conflicts.arm(count)
 
+    def snapshot(self) -> tuple[StateItem, ...]:
+        with self._lock:
+            return deepcopy(tuple(self._items.values()))
+
     def get_strong(self, key: StateKey) -> StateItem | None:
         with self._lock:
             return deepcopy(self._items.get(key))
@@ -53,7 +57,12 @@ class MemoryStateStore:
                 deepcopy(self._items[StateKey(key_range.partition_key, sort_key)])
                 for sort_key in page_keys
             )
-            return StatePage(page_items, page_keys[-1] if len(page_items) == limit else None)
+            if key_range.equal is not None:
+                field, expected = key_range.equal
+                page_items = tuple(
+                    row for row in page_items if row.attributes.get(field) == expected
+                )
+            return StatePage(page_items, page_keys[-1] if len(page_keys) == limit else None)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
         with self._lock:

@@ -18,8 +18,11 @@ from constructs import Construct
 
 from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
-from infra.stage2_alarms import create_alarms
+from infra.stage2_alarms import create_alarms, monitor_staging
 from infra.stage2_functions import (
+    ADMISSION_SWEEPER,
+    BATCH_IMPORTER,
+    RECONCILER_FANOUT,
     create_codelabs_mapper,
     create_functions,
     create_ride_generator,
@@ -33,6 +36,7 @@ from infra.storage_kind import StorageKind
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
@@ -64,11 +68,13 @@ class Stage2Stack(Stack):
         alarm_topic = create_operations_topic(
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
-        queues = wire_queues(
-            self, target.name, functions, alarm_topic=alarm_topic, enabled=target.active
-        )
+        staging = target.foundation.buckets[StorageKind.STAGING]
+        functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
+        monitor_staging(self, staging.bucket_name, alarm_topic)
+        queues = wire_queues(self, target, functions, alarm_topic=alarm_topic)
         self._wire_publishers(functions, queues, target, alarm_topic)
         self._wire_reconciler(functions, target, alarm_topic)
+        self._wire_sweep(functions[ADMISSION_SWEEPER], target)
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
         wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
@@ -76,8 +82,7 @@ class Stage2Stack(Stack):
             self,
             functions["api"],
             functions["email-events-ingress"],
-            environment=target.name,
-            settings=target.settings,
+            target=target,
             alarm_topic=alarm_topic,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
@@ -168,7 +173,7 @@ class Stage2Stack(Stack):
             sources.DynamoEventSource(
                 target.foundation.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
-                enabled=target.active,
+                enabled=target.interactive,
                 batch_size=10,
                 retry_attempts=5,
                 bisect_batch_on_error=True,
@@ -192,12 +197,38 @@ class Stage2Stack(Stack):
             )
         )
 
-        _wire_fiscal_redrive(functions, queues)
+        _wire_redrive(functions, queues)
+
+    def _wire_sweep(self, worker: lambda_.Function, target: Stage2Target) -> None:
+        rule = events.Rule(
+            self,
+            "AdmissionSweep",
+            rule_name=target.rule_name("admission-sweep"),
+            enabled=target.active,
+            schedule=events.Schedule.rate(Duration.days(1)),
+        )
+        rule.add_target(
+            targets.LambdaFunction(worker, event=events.RuleTargetInput.from_object({}))
+        )
+        worker.add_to_role_policy(
+            iam.PolicyStatement(
+                actions=["lambda:InvokeFunction"],
+                resources=[
+                    self.format_arn(
+                        service="lambda",
+                        resource="function",
+                        resource_name=f"invoicing-{target.name}-{ADMISSION_SWEEPER}",
+                        arn_format=ArnFormat.COLON_RESOURCE_NAME,
+                    )
+                ],
+            )
+        )
 
     def _wire_reconciler(
         self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
     ) -> None:
         reconciler = functions["reconciler"]
+        reconciler.add_environment(FANOUT_SETTING, str(RECONCILER_FANOUT))
         activator = functions["admission-activator"]
         activator.grant_invoke(reconciler)
         reconciler.add_to_role_policy(
@@ -225,7 +256,8 @@ class Stage2Stack(Stack):
         events.Rule(
             self,
             "ReconcileDue",
-            enabled=target.active,
+            rule_name=target.rule_name("reconcile-due"),
+            enabled=target.interactive,
             schedule=events.Schedule.rate(Duration.minutes(1)),
             targets=[
                 targets.LambdaFunction(
@@ -274,15 +306,14 @@ def _soap_binding(function: lambda_.Function, component: str, target: Stage2Targ
         )
 
 
-def _wire_fiscal_redrive(
-    functions: dict[str, lambda_.Function], queues: dict[str, sqs.Queue]
-) -> None:
+def _wire_redrive(functions: dict[str, lambda_.Function], queues: dict[str, sqs.Queue]) -> None:
+    functions[BATCH_IMPORTER].add_environment("IMPORT_QUEUE", queues[BATCH_IMPORTER].queue_url)
     functions["issue-bulk"].add_environment("BULK_QUEUE", queues["issue-bulk"].queue_url)
     tuple(
         functions[worker].add_to_role_policy(
             iam.PolicyStatement(actions=["sqs:SendMessage"], resources=[queues[worker].queue_arn])
         )
-        for worker in ("issue-interactive", "issue-bulk", "authorization-poller")
+        for worker in ("issue-interactive", "issue-bulk", "authorization-poller", BATCH_IMPORTER)
     )
 
 
@@ -292,6 +323,9 @@ def _queue_configuration(
     *,
     publish: bool,
 ) -> None:
+    if publish:
+        _queue_target(function, queues[BATCH_IMPORTER], "IMPORT_QUEUE", publish=True)
+        _queue_target(function, queues["issue-bulk"], "BULK_QUEUE", publish=True)
     tuple(
         map(
             lambda pair: _queue_target(function, queues[pair[0]], pair[1], publish=publish),

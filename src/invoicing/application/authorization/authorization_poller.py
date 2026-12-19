@@ -5,6 +5,7 @@ from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.correction_identity import CORRECTION_OWNER
+from invoicing.application.admission.retention_window import terminal_fields
 from invoicing.application.authorization.archived_authorization import ArchivedAuthorization
 from invoicing.application.authorization.authorization_archive import AuthorizationArchive
 from invoicing.application.authorization.authorization_schedule import AuthorizationSchedule
@@ -30,7 +31,7 @@ from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.series.release_series_turn import ReleaseSeriesTurn
 from invoicing.application.series.turn_receipt import TurnReceipt
 from invoicing.application.stale_fiscal_generation import StaleFiscalGeneration
-from invoicing.domain.dispatch.dispatch_lane import DispatchLane
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_observer import TransitionObserver
@@ -121,6 +122,7 @@ class AuthorizationPoller:
         existing = self._archive.read(state, signed)
         if existing is not None:
             return self._complete(state, existing)
+        lane = lane_for(progress.identifier, lane)
         return self._query(state, signed, lane, leases)
 
     def _mark_pending(
@@ -208,7 +210,12 @@ class AuthorizationPoller:
         update = StatePatch(
             state.header.key,
             StateChanges(
-                assign={"fiscalStatus": status, **evidence.fields(), **rejection},
+                assign={
+                    "fiscalStatus": status,
+                    **evidence.fields(),
+                    **rejection,
+                    **terminal_fields(status, now),
+                },
                 remove=frozenset({NEXT_POLL, CORRECTION_OWNER}),
             ),
             (state.condition(),),

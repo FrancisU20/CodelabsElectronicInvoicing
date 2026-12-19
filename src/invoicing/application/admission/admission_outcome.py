@@ -9,3 +9,4 @@ class AdmissionOutcome:
     fiscal_status: FiscalStatus
     replay: bool = False
     revision: int | None = None
+    error_code: str | None = None

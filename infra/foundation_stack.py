@@ -7,6 +7,7 @@ from infra.foundation_table import create_table
 from infra.foundation_target import FoundationTarget
 from infra.replication import attach_replication, create_replication_role
 from infra.replication_target import ReplicationTarget
+from infra.restore_access import restore_access
 from infra.storage import create_bucket
 from infra.storage_kind import StorageKind
 
@@ -40,6 +41,7 @@ class FoundationStack(Stack):
             )
             for purpose in StorageKind
         }
+        restore_access(self, environment, buckets[StorageKind.JOURNAL], storage_key)
         if evidence is not None:
             replication = create_replication_role(self, evidence, storage_key)
             attach_replication(

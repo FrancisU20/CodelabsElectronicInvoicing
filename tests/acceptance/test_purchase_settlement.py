@@ -33,21 +33,19 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance import test_withholding_delivery as workers
-from tests.acceptance.test_authorization_poller import _authorize_queue, _signed_xml
+from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_credit_note import _delivery_source, _delivery_worker, _intent_for
 from tests.acceptance.test_debit_note import NOTE
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _process_revision,
-    _submit_correction,
-)
+from tests.acceptance.test_invoice_correction import _process_revision, _submit_correction
 from tests.acceptance.test_series_turn import CUT, SERIES, START
 from tests.acceptance.test_sign_invoice import ISSUER, PAYLOAD, SigningTestRig
-from tests.acceptance.test_soap_dispatch import _receiver
 from tests.acceptance.test_withholding_schema import _post, _sign_admitted
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.soap_receiver import reception_sequence
 
 rig = workers.rig
 delivery = workers.delivery
@@ -243,7 +241,7 @@ def test_settlement_uses_shared_delivery(
     rig: SigningTestRig, delivery: GuardRig, email: bool
 ) -> None:
     document = _signed(rig, {**SETTLEMENT, "deliveryEmail": RECIPIENT if email else None})
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     workers._dispatch_signed(rig, document)
     _authorize_received(rig, document, 1)
     source = _delivery_source(rig)
@@ -274,7 +272,7 @@ def test_settlement_uses_shared_delivery(
 def test_settlement_correction_preserves_identity(rig: SigningTestRig, enabled: bool) -> None:
     document = _signed(rig, SETTLEMENT)
     key = rig.access_key(document)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     workers._dispatch_signed(rig, document)
     rig.patch_profile(
         StateChanges(assign={"correctionEnabled": True, PURCHASE_SETTLEMENT_ENABLED: enabled})
@@ -289,7 +287,7 @@ def test_settlement_correction_preserves_identity(rig: SigningTestRig, enabled: 
         )
         return
     assert corrected.status_code == 202 and json.loads(corrected.body)["revision"] == 2
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     _process_revision(rig, document)
     _authorize_received(rig, document, 2)
     assert rig.access_key(document) == key

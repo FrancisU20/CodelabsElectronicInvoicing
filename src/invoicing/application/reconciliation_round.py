@@ -1,0 +1,76 @@
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from invoicing.application.due_index import DUE_SHARDS, epoch_ms
+from invoicing.application.reconcile_failure import report_failure
+from invoicing.application.reconciliation_window import MINUTE_MS
+from invoicing.domain.states.transition_observer import TransitionObserver
+from invoicing.ports.services.clock import Clock
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
+from invoicing.ports.state.state_key import StateKey
+
+WATCH_RESERVE = timedelta(seconds=10)
+POSITION_DEFERRED = "ReconcilePositionDeferred"
+
+
+@dataclass(frozen=True, slots=True)
+class ReconciliationRound:
+    fanout: int
+    clock: Clock
+    environment: FiscalEnvironment
+    observer: TransitionObserver
+
+    def __post_init__(self) -> None:
+        if type(self.fanout) is not int or not 1 <= self.fanout <= 2 * DUE_SHARDS:
+            raise ValueError("Invalid reconciliation fan-out")
+
+    def run(
+        self, group: int, deadline: datetime, execute: Callable[[int, bool, datetime], int]
+    ) -> tuple[int, int, int, int]:
+        if type(group) is not int or not 0 <= group < self.fanout:
+            raise ValueError("Invalid reconciliation group")
+        minute = epoch_ms(self.clock.now()) // MINUTE_MS
+        work_deadline = deadline - WATCH_RESERVE
+        positions = tuple(
+            (shard, monitor, deadline if monitor else work_deadline)
+            for shard, monitor in self._positions(group, minute, False)
+            + self._positions(group, minute, True)
+        )
+        outcomes = tuple(
+            self._visit(shard, monitor, limit, execute)
+            for shard, monitor, limit in positions
+            if self.clock.now() < limit
+        )
+        visited = len(outcomes)
+        return visited, len(positions) - visited, outcomes.count(None), sum(filter(None, outcomes))
+
+    def _positions(self, group: int, minute: int, monitor: bool) -> tuple[tuple[int, bool], ...]:
+        offset = DUE_SHARDS if monitor else 0
+        selected = tuple(
+            (index - offset, monitor)
+            for index in range(offset, offset + DUE_SHARDS)
+            if index % self.fanout == group
+        )
+        if not selected:
+            return ()
+        start = minute % len(selected)
+        return selected[start:] + selected[:start]
+
+    def _visit(
+        self,
+        shard: int,
+        monitor: bool,
+        deadline: datetime,
+        execute: Callable[[int, bool, datetime], int],
+    ) -> int | None:
+        try:
+            return execute(shard, monitor, deadline)
+        except InjectedFault:
+            raise
+        except Exception as error:
+            mode = "WATCH" if monitor else "WORK"
+            key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{shard:02d}")
+            report_failure("reconcile_position_failure", key, error, self.observer)
+            return None

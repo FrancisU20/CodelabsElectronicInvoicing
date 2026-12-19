@@ -43,7 +43,14 @@ def test_synthesized_dispatch_timeout_is_strictly_below_send_lease(stage2: Templ
 
 @pytest.mark.arch("§8")
 @pytest.mark.parametrize(
-    "lane", ["issue-interactive", "issue-bulk", "authorization-poller", "delivery-worker"]
+    "lane",
+    [
+        "issue-interactive",
+        "issue-bulk",
+        "authorization-poller",
+        "delivery-worker",
+        "batch-importer",
+    ],
 )
 def test_standard_queues_have_visibility_batch_failure_and_dlq(stage2: Template, lane: str) -> None:
     name = f"invoicing-dev-{lane}"
@@ -317,6 +324,7 @@ def _matches(pattern: object, event: JsonValue) -> bool:
 @pytest.mark.arch("§11")
 def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template) -> None:
     expected = {
+        "SourcePayloadUnavailable",
         "AdmissionPendingOverdue",
         "CommittedAdmissionOverdue",
         "ExpiredIntent",
@@ -330,7 +338,6 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
         "UNCERTAIN",
         "DEFERRED_QUOTA",
         "EmailControlClosed",
-        "FeedWriteConflict",
         "Reputation.BounceRate",
         "Reputation.ComplaintRate",
         "ApproximateNumberOfMessagesVisible",
@@ -338,31 +345,10 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     alarms = [
         entry["Properties"] for entry in stage2.find_resources("AWS::CloudWatch::Alarm").values()
     ]
-    assert expected <= {alarm["MetricName"] for alarm in alarms}
+    assert expected <= {alarm.get("MetricName") for alarm in alarms}
     assert {
-        alarm["Threshold"] for alarm in alarms if alarm["MetricName"] == "BrevoCreditPercent"
+        alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
-    reconciler = _function_ref(stage2, "reconciler")
-    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
-    assert not stage2.find_resources(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Properties": {
-                "MetricName": "Throttles",
-                "Dimensions": reconciler_dimensions,
-            }
-        },
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "AsyncEventAge",
-            "Dimensions": reconciler_dimensions,
-            "Statistic": "Maximum",
-            "Threshold": 300_000,
-            "ComparisonOperator": "GreaterThanThreshold",
-        },
-    )
     error_alarms = stage2.find_resources(
         "AWS::CloudWatch::Alarm",
         {
@@ -972,3 +958,232 @@ def _matches_partition_access(
         .test(statement)
         .has_failed()
     )
+
+
+@pytest.mark.arch("§7.1 §10.4")
+def test_reconcile_record_failure_notifies_operations_after_one_error(stage2: Template) -> None:
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcileRecordFailure",
+            "Period": 300,
+            "Statistic": "Sum",
+            "EvaluationPeriods": 1,
+            "Threshold": 1,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )
+
+
+@pytest.mark.arch("§3 §9 §17 P-02")
+def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template) -> None:
+    routes = stage2.find_resources("AWS::ApiGatewayV2::Route")
+    deployed = (
+        "POST /v1/issuers/{issuerId}/invoices",
+        "GET /v1/documents/{documentId}",
+        "POST /v1/documents/{documentId}/download-urls",
+        "GET /v1/issuers/{issuerId}/delivery-capacity",
+        "GET /v1/issuers/{issuerId}/changes",
+        "GET /v1/issuers/{issuerId}/snapshot",
+        "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/documents/{documentId}/deliveries",
+        "POST /v1/documents/{documentId}/cancellation-requests",
+        "POST /v1/documents/{documentId}/corrections",
+    )
+    assert (
+        tuple(
+            routes[f"PilotRoute{index}"]["Properties"]["RouteKey"] for index in range(len(deployed))
+        )
+        == deployed
+    )
+    assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})
+
+
+@pytest.mark.arch("§8")
+def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template) -> None:
+    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
+    (alarm,) = (
+        entry["Properties"] for key, entry in alarms.items() if key.startswith("BulkPressure")
+    )
+    assert alarm["EvaluationPeriods"] == 3
+    metrics = dumps(alarm["Metrics"])
+    assert all(
+        field in metrics
+        for field in (
+            "BulkFiscalProgress",
+            "ApproximateAgeOfOldestMessage",
+            "ApproximateNumberOfMessagesVisible",
+            "FILL(progress, 0)",
+            "(depth > 20000) AND (FILL(deleted, 0) < 2 * FILL(sent, 0))",
+            "age >= 360",
+            "(FILL(sent, 0) > 3 * FILL(deleted, 0)) AND (depth > 1000)",
+        )
+    )
+    sources = {
+        metric["Id"]: metric["MetricStat"] for metric in alarm["Metrics"] if "MetricStat" in metric
+    }
+    assert all(
+        sources[key]["Period"] == 300
+        and sources[key]["Stat"] == "Sum"
+        and sources[key]["Metric"]["MetricName"] == name
+        for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
+    )
+
+
+@pytest.mark.arch("§7.5 §9")
+def test_only_the_sweeper_deletes_admission_versions(stage2: Template) -> None:
+    role = stage2.get_resource_id(
+        "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-admission-sweeper"}}
+    )
+    policies = [
+        resource["Properties"]
+        for kind in ("AWS::IAM::Policy", "AWS::IAM::ManagedPolicy")
+        for resource in stage2.find_resources(kind).values()
+    ]
+    inline = [
+        {**policy, "Roles": [{"Ref": name}]}
+        for name, definition in stage2.find_resources("AWS::IAM::Role").items()
+        for policy in definition["Properties"].get("Policies", [])
+    ]
+    grants = [
+        policy.get("Roles")
+        for policy in policies + inline
+        for statement in policy["PolicyDocument"]["Statement"]
+        if statement["Effect"] == "Allow"
+        and "s3:DeleteObjectVersion" in _actions(statement)
+        and "admissions/*" in dumps(statement["Resource"])
+    ]
+    assert grants == [[{"Ref": role}]]
+
+
+@pytest.mark.arch("§7.5 §12")
+def test_admission_sweep_alarms_notify_operations(stage2: Template) -> None:
+    alarms = stage2.get_resource_id(
+        "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-dev-alarms"}}
+    )
+    worker = stage2.get_resource_id(
+        "AWS::Lambda::Function", {"Properties": {"FunctionName": "invoicing-dev-admission-sweeper"}}
+    )
+    daily = {
+        "Period": 86400,
+        "EvaluationPeriods": 1,
+        "Statistic": "Sum",
+        "Threshold": 1,
+        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+        "AlarmActions": [{"Ref": alarms}],
+    }
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {**daily, "MetricName": "AdmissionSweepFailure", "Namespace": "Codelabs/Invoicing"},
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            **daily,
+            "MetricName": "Errors",
+            "Namespace": "AWS/Lambda",
+            "Dimensions": [{"Name": "FunctionName", "Value": {"Ref": worker}}],
+        },
+    )
+
+
+@pytest.mark.arch("§8")
+def test_bulk_backlog_alarm_tracks_depth_level(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("BulkBacklog")
+    )
+    assert alarm["MetricName"] == "ApproximateNumberOfMessagesVisible"
+    assert "issuebulk" in dumps(alarm["Dimensions"]).lower()
+    assert alarm["Threshold"] == 20000 and alarm["ComparisonOperator"] == "GreaterThanThreshold"
+    assert alarm["Period"] == 300 and alarm["Statistic"] == "Maximum"
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"]
+
+
+@pytest.mark.arch("§6.1 §11")
+def test_feed_conflict_alarm_uses_conflicts_per_write(stage2: Template) -> None:
+    (alarm,) = (
+        entry["Properties"]
+        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
+        if key.startswith("FeedWriteConflict")
+    )
+    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
+    assert alarm["AlarmActions"] and alarm["Threshold"] == 1
+    metrics = alarm["Metrics"]
+    assert [entry["Expression"] for entry in metrics if "Expression" in entry] == [
+        "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
+    ]
+    assert {
+        entry["Id"]: (source["Metric"]["MetricName"], source["Period"], source["Stat"])
+        for entry in metrics
+        if (source := entry.get("MetricStat"))
+    } == {"conflicts": ("FeedWriteConflict", 300, "Sum"), "writes": ("FeedWrite", 300, "Sum")}
+
+
+@pytest.mark.arch("§8 §11")
+def test_reconciler_throttles_and_event_age_are_alarmed(stage2: Template) -> None:
+    reconciler = _function_ref(stage2, "reconciler")
+    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
+    assert stage2.find_resources(
+        "AWS::CloudWatch::Alarm",
+        {
+            "Properties": {
+                "MetricName": "Throttles",
+                "Dimensions": reconciler_dimensions,
+            }
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "AsyncEventAge",
+            "Dimensions": reconciler_dimensions,
+            "Statistic": "Maximum",
+            "Threshold": 60_000,
+            "Period": 60,
+            "EvaluationPeriods": 2,
+            "ComparisonOperator": "GreaterThanThreshold",
+        },
+    )
+    stage2.has_resource_properties(
+        "AWS::CloudWatch::Alarm",
+        {
+            "MetricName": "ReconcilePositionDeferred",
+            "Threshold": 1,
+            "Period": 60,
+            "EvaluationPeriods": 3,
+            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
+            "AlarmActions": Match.any_value(),
+        },
+    )
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    ("stage", "deployment"),
+    [("DevStage", "dev"), ("ProdStage", "certification"), ("ProdStage", "production")],
+)
+def test_only_self_redriving_functions_allow_recursive_loops(
+    infrastructure: App, stage: str, deployment: str
+) -> None:
+    functions = _template(infrastructure, stage, deployment).find_resources("AWS::Lambda::Function")
+    allowed = sorted(
+        function["Properties"]["FunctionName"]
+        for function in functions.values()
+        if function["Properties"].get("RecursiveLoop") == "Allow"
+    )
+    assert allowed == [
+        f"invoicing-{deployment}-{component}"
+        for component in (
+            "admission-sweeper",
+            "authorization-poller",
+            "batch-importer",
+            "issue-bulk",
+            "issue-interactive",
+            "reconciler",
+        )
+    ]

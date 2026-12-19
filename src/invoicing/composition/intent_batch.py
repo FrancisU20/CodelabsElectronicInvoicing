@@ -7,6 +7,7 @@ from aws_lambda_powertools import Logger
 
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.composition.intent_route import IntentRoute
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.intent_status import IntentStatus
@@ -14,21 +15,23 @@ from invoicing.ports.messaging.message_visibility import MessageVisibility
 from invoicing.ports.state.state_key import StateKey
 
 LOGGER = Logger(service="invoicing")
+SHORT_RETRY_RECEIVES = 2
 
 
 def consume(
     runtime: Runtime,
     event: JsonValue,
-    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    process: Callable[[OutboxIntent], OutboxEffectOutcome] | IntentRoute,
     *,
     visibility: MessageVisibility,
 ) -> dict[str, JsonValue]:
+    route = process if isinstance(process, IntentRoute) else IntentRoute(process)
     match event:
         case {"Records": list(records)}:
             failures: list[JsonValue] = [
                 {"itemIdentifier": failure}
                 for record in records
-                if (failure := _record(runtime, record, process, visibility)) is not None
+                if (failure := _record(runtime, record, route, visibility)) is not None
             ]
             return {"batchItemFailures": failures}
         case _:
@@ -38,7 +41,7 @@ def consume(
 def _record(
     runtime: Runtime,
     record: JsonValue,
-    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    route: IntentRoute,
     visibility: MessageVisibility,
 ) -> str | None:
     match record:
@@ -51,8 +54,8 @@ def _record(
                 "ApproximateReceiveCount": receive_count,
             }
             try:
-                outcome, acknowledged = _apply(runtime, loads(body), process, fields)
-                if outcome == OutboxEffectOutcome.PUBLICATION_PENDING and receive_count == 1:
+                outcome, acknowledged = _apply(runtime, loads(body), route, fields)
+                if not acknowledged and _may_shorten(outcome, receive_count):
                     fields["visibilityDelayS"] = _postpone(record, visibility)
             except Exception as error:
                 fields.update(
@@ -66,6 +69,11 @@ def _record(
             return None if acknowledged else identifier
         case _:
             raise ValueError("Expected an SQS record")
+
+
+def _may_shorten(outcome: OutboxEffectOutcome, receive_count: int | None) -> bool:
+    limit = SHORT_RETRY_RECEIVES if outcome == OutboxEffectOutcome.RETRY else 1
+    return receive_count is not None and receive_count <= limit
 
 
 def _postpone(record: JsonValue, visibility: MessageVisibility) -> int:
@@ -91,12 +99,12 @@ def _receive_count(record: JsonValue) -> int | None:
 def _apply(
     runtime: Runtime,
     payload: JsonValue,
-    process: Callable[[OutboxIntent], OutboxEffectOutcome],
+    route: IntentRoute,
     fields: dict[str, JsonValue],
 ) -> tuple[OutboxEffectOutcome, bool]:
     match payload:
         case {"issuerId": str(issuer), "resourceId": str(resource), "intentId": str(intent_id)}:
-            key = StateKey(f"DOC#{resource}", f"INTENT#{intent_id}")
+            key = route.key(resource, intent_id)
         case _:
             raise ValueError("Invalid intent message")
     fields["intentIdHash"] = sha256(intent_id.encode()).hexdigest()[:12]
@@ -105,13 +113,13 @@ def _apply(
     if intent is None or intent.message.issuer_id != issuer:
         return OutboxEffectOutcome.IGNORED, True
     fields["operation"] = intent.operation
-    outcome = _process(runtime, intent, process)
+    outcome = _process(runtime, intent, route.process)
     if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
         confirmed = _confirmed_publication(runtime, key, intent)
         if confirmed is None:
             return outcome, False
         intent = confirmed
-        outcome = _process(runtime, intent, process)
+        outcome = _process(runtime, intent, route.process)
     if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
         return outcome, False
     if outcome != OutboxEffectOutcome.RETRY:

@@ -18,6 +18,7 @@ from invoicing.application.admission.withholding_policy import (
 )
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.domain.batch_row import CANONICAL_ULID, ROW_IDENTIFIER
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, normalize_payload
@@ -47,7 +48,7 @@ MODIFIED_DOCUMENT_ID = "modifiedDocumentId"
 MODIFIED_NUMBER = "numDocModificado"
 MODIFIED_DATE = "fechaEmisionDocSustento"
 CREDIT_NOTE_REASON = "motivo"
-DOCUMENT_IDENTIFIER = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
+DOCUMENT_IDENTIFIER = re.compile(f"{CANONICAL_ULID.pattern}|{ROW_IDENTIFIER.pattern}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,8 +87,8 @@ class InvoiceRequest:
         payload: dict[str, PayloadValue],
         family: DocumentFamily = DocumentFamily.INVOICE,
     ) -> "InvoiceRequest":
-        canonical = _canonicalize(payload, family)
-        normalized, external_id = _validate_payload(normalize_payload(canonical), family)
+        canonical = canonicalize_document(payload, family)
+        normalized, external_id = validate_document_shape(normalize_payload(canonical), family)
         number = InvoiceNumber.read(scope, normalized, family)
         canonical["fechaEmision"] = number.issue_date
         normalized["fechaEmision"] = number.issue_date.isoformat()
@@ -109,15 +110,15 @@ class InvoiceRequest:
         )
 
 
-def _validate_payload(
-    payload: JsonValue, family: DocumentFamily
+def validate_document_shape(
+    payload: JsonValue, family: DocumentFamily, *, defer_policy: bool = False
 ) -> tuple[dict[str, JsonValue], str]:
     if not isinstance(payload, dict) or payload.get("documentType") != family:
         raise ValueError("Document type does not match the admission route")
     external_id = payload.get("externalId")
     if not isinstance(external_id, str) or not external_id:
         raise ValueError("External ID is required")
-    if family in (
+    if not defer_policy and family in (
         DocumentFamily.INVOICE,
         DocumentFamily.PURCHASE_SETTLEMENT,
         DocumentFamily.CREDIT_NOTE,
@@ -125,14 +126,17 @@ def _validate_payload(
         InvoiceBody.read(payload, family)
     delivery_recipient(payload)
     if family in (DocumentFamily.CREDIT_NOTE, DocumentFamily.DEBIT_NOTE):
-        _validate_note(payload, family)
+        _validate_note(payload, family, defer_policy=defer_policy)
     return payload, external_id
 
 
-def _validate_note(payload: dict[str, JsonValue], family: DocumentFamily) -> None:
+def _validate_note(
+    payload: dict[str, JsonValue], family: DocumentFamily, *, defer_policy: bool
+) -> None:
     identifier = payload.get(MODIFIED_DOCUMENT_ID)
     if family is DocumentFamily.DEBIT_NOTE:
-        validate_debit(payload)
+        if not defer_policy:
+            validate_debit(payload)
     elif not optional_text(payload.get(CREDIT_NOTE_REASON), 300):
         raise ValueError("Missing credit note reason")
     if (
@@ -143,16 +147,17 @@ def _validate_note(payload: dict[str, JsonValue], family: DocumentFamily) -> Non
         raise ValueError("Invalid modified document or reason")
 
 
-def _canonicalize(
-    payload: dict[str, PayloadValue], family: DocumentFamily
+def canonicalize_document(
+    payload: dict[str, PayloadValue], family: DocumentFamily, *, defer_policy: bool = False
 ) -> dict[str, PayloadValue]:
     if family is DocumentFamily.WITHHOLDING:
-        require_domestic_invoice_support(payload)
+        if not defer_policy:
+            require_domestic_invoice_support(payload)
         return canonicalize_withholding(payload)
     if family is DocumentFamily.REMISSION_GUIDE:
-        return canonicalize_guide(payload)
+        return canonicalize_guide(payload, defer_policy=defer_policy)
     if family is DocumentFamily.DEBIT_NOTE:
         return canonicalize_debit(payload)
-    if family is DocumentFamily.PURCHASE_SETTLEMENT:
+    if family is DocumentFamily.PURCHASE_SETTLEMENT and not defer_policy:
         validate_settlement(payload)
     return canonicalize_invoice(payload, family)

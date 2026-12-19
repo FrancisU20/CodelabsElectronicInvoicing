@@ -135,7 +135,10 @@ def test_reconciler_abandons_pending_admission_after_due(
     _reconcile(journal, state, clock)
 
     decision = journal.get(f"{_journal_root('request-alpha')}/decision.json")
-    assert decision is not None and json.loads(decision.content) == {"outcome": "ABANDONED"}
+    assert decision is not None and json.loads(decision.content) == {
+        "outcome": "ABANDONED",
+        "at": clock.now().isoformat(),
+    }
     assert state.get_strong(BUSINESS_KEY) is None
     record = _record(state)
     assert record["state"] == "ABANDONED" and {"dueShard", "dueAt"}.isdisjoint(record)
@@ -250,7 +253,11 @@ def test_superseded_loser_receives_abandoned_after_winner_abandoned(
     losing_key = f"{_journal_root('request-loser')}/decision.json"
     losing_decision = journal.get(losing_key)
     assert losing_decision is not None
-    assert json.loads(losing_decision.content) == {"outcome": "SUPERSEDED", "winnerId": winner_id}
+    assert json.loads(losing_decision.content) == {
+        "outcome": "SUPERSEDED",
+        "winnerId": winner_id,
+        "at": clock.now().isoformat(),
+    }
     clock.advance(RESERVATION_LIFETIME)
 
     if interrupted:
@@ -331,7 +338,10 @@ def test_reconciler_never_deletes_reservation_owned_by_another_admission(
 
     assert state.get_strong(BUSINESS_KEY) == replacement
     decision = journal.get(f"{_journal_root('request-alpha')}/decision.json")
-    assert decision is not None and json.loads(decision.content) == {"outcome": "ABANDONED"}
+    assert decision is not None and json.loads(decision.content) == {
+        "outcome": "ABANDONED",
+        "at": clock.now().isoformat(),
+    }
 
 
 @pytest.mark.arch("§1.1")

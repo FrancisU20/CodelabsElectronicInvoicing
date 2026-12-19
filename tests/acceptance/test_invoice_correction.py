@@ -1,17 +1,18 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
-from gzip import decompress
 from unittest.mock import Mock, patch
 
 import pytest
 from lxml import etree
 
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.close_rejected_case import CloseRejectedCase
 from invoicing.application.admission.credit_note_limit import RESERVED_CREDIT_CENTS
 from invoicing.application.admission.credit_tax_bases import INVOICE_VAT_BASE, RESERVED_VAT_BASE
 from invoicing.application.admission.family_gate import CREDIT_NOTE_ENABLED
 from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID
+from invoicing.application.admission.retention_window import FINAL_AT
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_worker import DeliveryWorker
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
@@ -37,16 +38,7 @@ from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
-from tests.acceptance.test_authorization_poller import (
-    _authorize_queue,
-    _authorizer,
-    _entry,
-    _poller,
-    _ready,
-    _signed_xml,
-    _soap,
-    _start,
-)
+from tests.acceptance.test_authorization_poller import _authorize_queue, _start
 from tests.acceptance.test_credit_note import (
     CREDIT_BUYER,
     SOURCE,
@@ -62,8 +54,17 @@ from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_series_turn import CUT, SERIES
 from tests.acceptance.test_sign_invoice import PAYLOAD, SigningTestRig
-from tests.acceptance.test_soap_dispatch import _receiver, _signed
+from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import authorizer as _authorizer
+from tests.fakes.authorized_document import entry as _entry
+from tests.fakes.authorized_document import poller as _poller
+from tests.fakes.authorized_document import ready as _ready
+from tests.fakes.authorized_document import revision_xml as _revision_xml
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.authorized_document import soap as _soap
+from tests.fakes.soap_receiver import reception_sequence
 
 CORRECTION_ID = "correction-01"
 VAT_FIFTEEN: dict[str, JsonValue] = {"codigo": "2", "codigoPorcentaje": "4", "tarifa": "15"}
@@ -270,7 +271,7 @@ def test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor(
 ) -> None:
     document = _returned(rig)
     _authorize_queue(rig)
-    _receiver(rig, *([SriReception(ReceptionStatus.RECEIVED)] * 3))
+    reception_sequence(rig, *([SriReception(ReceptionStatus.RECEIVED)] * 3))
     tuple(map(lambda number: _dispatch_ordinary(rig, number), (1043, 1044)))
     before = rig.series.attributes(SERIES.counter)
 
@@ -349,7 +350,7 @@ def test_code_50_keeps_the_key_and_queries_before_a_second_send_could_return_43(
     rig: SigningTestRig,
 ) -> None:
     _authorize_queue(rig)
-    receiver = _receiver(
+    receiver = reception_sequence(
         rig,
         SriReception(ReceptionStatus.RETURNED, (ReturnCode.INTERNAL_ERROR,)),
         SriReception(ReceptionStatus.RETURNED, (ReturnCode.ACCESS_KEY_REGISTERED,)),
@@ -407,7 +408,7 @@ def _credit_correction_change(change: str) -> dict[str, JsonValue]:
 def _returned_credit_note(rig: SigningTestRig, original: str, details: list[JsonValue]) -> str:
     series = replace(SERIES, document_type=DocumentFamily.CREDIT_NOTE)
     rig.series.initializer.execute(series, CUT)
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, ("35",)))
     accepted = _post_note(rig, original, detalles=details)
     assert accepted.status_code == 202
     document = accepted.headers["Location"].rsplit("/", 1)[-1]
@@ -455,20 +456,6 @@ def _dispatch_ordinary(rig: SigningTestRig, sequential: int) -> None:
     _authorize_received(rig, identifier, 1)
 
 
-def _authorize_received(rig: SigningTestRig, document: str, revision: int) -> None:
-    key = rig.access_key(document)
-    intent = next(
-        key
-        for key in rig.series.intents(document)
-        if rig.series.attributes(key)["operation"] == "AUTHORIZATION"
-        and rig.series.attributes(key)["revision"] == revision
-    )
-    signed = _signed_xml(rig, document) if revision == 1 else _revision_xml(rig, key)
-    _ready(rig, intent)
-    poller = _poller(rig, _authorizer(_soap(key, _entry(signed))))
-    assert poller.process(intent, SCOPE.environment, revision) is OutboxEffectOutcome.APPLIED
-
-
 def _old_intent(rig: SigningTestRig, key: StateKey) -> OutboxIntent:
     row = rig.series.state.get_strong(key)
     assert row is not None
@@ -478,7 +465,7 @@ def _old_intent(rig: SigningTestRig, key: StateKey) -> OutboxIntent:
 
 
 def _returned(rig: SigningTestRig, *, code: str = "35", enabled: bool = True) -> str:
-    _receiver(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, (code,)))
     document, dispatch = _signed(rig)
     assert rig.series.process(dispatch) is OutboxEffectOutcome.APPLIED
     rig.patch_profile(StateChanges(assign={"correctionEnabled": enabled}))
@@ -527,8 +514,39 @@ def _process_revision(rig: SigningTestRig, document: str) -> None:
     tuple(map(process, range(3)))
 
 
-def _revision_xml(rig: SigningTestRig, access_key: str) -> bytes:
-    key = f"signed/{SCOPE.environment}/{SCOPE.issuer_id}/{access_key}/rev-2.xml.gz"
-    stored = rig.series.objects.get(key)
-    assert stored is not None
-    return decompress(stored.content)
+@pytest.mark.arch("§7.4 §7.5")
+@pytest.mark.parametrize("transition", ["authorized", "not_authorized", "conflict", "closed"])
+def test_terminal_transitions_record_final_at(rig: SigningTestRig, transition: str) -> None:
+    series = rig.series
+    match transition:
+        case "authorized":
+            document = _authorized_invoice(rig)
+        case "not_authorized":
+            document, _receiver = _nat_52(rig)
+        case "conflict":
+            series.initializer.execute(SERIES, CUT)
+            document = series.admit(1042, issue_date="09/12/2026")
+            assert series.start(document) == OutboxEffectOutcome.APPLIED
+        case "closed":
+            document = _returned(rig)
+            assert CloseRejectedCase(series.state, series.clock).execute(
+                SCOPE.target,
+                document,
+                CorrectionClass.NOT_CORRECTABLE,
+                "synthetic-case",
+                operator="synthetic-operator",
+            )
+        case _:
+            pytest.fail("Unknown transition")
+    assert (
+        series.attributes(document_header_key(document))[FINAL_AT] == series.clock.now().isoformat()
+    )
+
+
+@pytest.mark.arch("§7.4 §7.5")
+def test_correction_clears_final_at(rig: SigningTestRig) -> None:
+    document, _receiver = _nat_52(rig)
+    header = document_header_key(document)
+    assert FINAL_AT in rig.series.attributes(header)
+    assert _correct(rig, document, "retention").status_code == 202
+    assert FINAL_AT not in rig.series.attributes(header)

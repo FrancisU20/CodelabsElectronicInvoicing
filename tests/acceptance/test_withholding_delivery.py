@@ -29,7 +29,7 @@ from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
-from tests.acceptance.test_authorization_poller import _authorize_queue, _signed_xml
+from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_credit_note import (
     _delivery_source,
     _delivery_worker,
@@ -39,20 +39,19 @@ from tests.acceptance.test_credit_note import (
 from tests.acceptance.test_delivery_guards import GuardRig
 from tests.acceptance.test_delivery_safety import RECIPIENT
 from tests.acceptance.test_invoice_admission import SCOPE
-from tests.acceptance.test_invoice_correction import (
-    _authorize_received,
-    _process_revision,
-    _revision_xml,
-    _submit_correction,
-)
-from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig, _generate_identity
-from tests.acceptance.test_soap_dispatch import _receiver
+from tests.acceptance.test_invoice_correction import _process_revision, _submit_correction
+from tests.acceptance.test_sign_invoice import ISSUER, SigningTestRig
 from tests.acceptance.test_withholding_schema import (
     PAYLOAD,
     RETENTION,
     SUPPORT,
     _signed_withholding,
 )
+from tests.fakes.authorized_document import authorize_received as _authorize_received
+from tests.fakes.authorized_document import revision_xml as _revision_xml
+from tests.fakes.authorized_document import signed_xml as _signed_xml
+from tests.fakes.signing_identity import generate_identity as _generate_identity
+from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 from tools.preview_delivery_templates import email_template
 
@@ -148,7 +147,7 @@ def test_withholding_template_uses_profile_title_and_total(signed: bytes) -> Non
 
 def _dispatch_withholding(rig: SigningTestRig, reception: SriReception) -> str:
     _authorize_queue(rig)
-    _receiver(rig, reception)
+    reception_sequence(rig, reception)
     document = _signed_withholding(rig, RECEIPT)
     return _dispatch_signed(rig, document)
 
@@ -228,7 +227,7 @@ def test_withholding_correction_reissues_with_the_same_access_key(
         rig, returned, "correct-withholding", {**RECEIPT, "parteRel": "SI"}
     )
     assert corrected.status_code == 202 and json.loads(corrected.body)["revision"] == 2
-    _receiver(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
     _process_revision(rig, returned)
     _authorize_received(rig, returned, 2)
     assert rig.access_key(returned) == key

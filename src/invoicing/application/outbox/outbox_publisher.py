@@ -3,18 +3,24 @@ from dataclasses import replace
 from datetime import timedelta
 from math import ceil
 
+from invoicing.application.admission.admission_records import BATCH_PREFIX, DOCUMENT_PREFIX
 from invoicing.application.authorization.authorization_settings import AUTHORIZATION_OPERATION
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.document_effects import IMPORT_OPERATION, INVOICE_OPERATION
 from invoicing.application.due_index import DUE_ATTRIBUTES, DUE_TIME, epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import (
-    DOCUMENT_PREFIX,
     INTENT_PREFIX,
+    MAX_BACKOFF_POWER,
+    MISSED_DELIVERIES,
     PUBLISHING,
+    RESUME_AT,
     OutboxIntent,
 )
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.batch_row import is_batch_row
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
@@ -44,9 +50,13 @@ class OutboxPublisher:
         observer: TransitionObserver,
         authorization_queue: Queue | None = None,
         delivery_queue: Queue | None = None,
+        import_queue: Queue | None = None,
+        bulk_queue: Queue | None = None,
     ) -> None:
         self._store = store
         self._queue = queue
+        self._bulk_queue = bulk_queue
+        self._import_queue = import_queue
         self._authorization_queue = authorization_queue
         self._delivery_queue = delivery_queue
         self._clock = clock
@@ -70,6 +80,8 @@ class OutboxPublisher:
                     return False
                 return self.publish_pending(key, environment)
             case IntentStatus.PUBLISHED:
+                if _bulk_dispatch(intent) and intent.resume_at != intent.due_at:
+                    intent = replace(intent, missed=min(intent.missed + 1, MAX_BACKOFF_POWER))
                 return self._publish(intent)
             case _:
                 return False
@@ -121,12 +133,28 @@ class OutboxPublisher:
         return OutboxEffectOutcome.RETRY
 
     def _defer_effect(self, intent: OutboxIntent, effect: OutboxEffect) -> OutboxEffectOutcome:
+        if (
+            intent.resume_at is not None
+            and intent.resume_at == effect.retry_at
+            and intent.resume_at > epoch_ms(self._clock.now())
+            and not effect.operations
+            and effect.after_commit is None
+        ):
+            return OutboxEffectOutcome.RETRY
         deferred = StateChanges(
-            assign={"version": intent.next_version, DUE_TIME: effect.retry_at},
+            assign={
+                "version": intent.next_version,
+                DUE_TIME: effect.retry_at,
+                **(
+                    {MISSED_DELIVERIES: 0, RESUME_AT: effect.retry_at}
+                    if _bulk_dispatch(intent)
+                    else {}
+                ),
+            },
             remove=frozenset({PUBLISHING}),
         )
         retry = replace(
-            intent, version=intent.next_version, due_at=effect.retry_at, publishing=False
+            intent, version=intent.next_version, due_at=effect.retry_at, publishing=False, missed=0
         )
 
         def after_commit() -> None:
@@ -154,9 +182,9 @@ class OutboxPublisher:
         )
 
     def _read(self, key: StateKey, environment: FiscalEnvironment) -> OutboxIntent | None:
-        if not key.partition_key.startswith(DOCUMENT_PREFIX) or not key.sort_key.startswith(
-            INTENT_PREFIX
-        ):
+        if not key.partition_key.startswith(
+            (DOCUMENT_PREFIX, BATCH_PREFIX)
+        ) or not key.sort_key.startswith(INTENT_PREFIX):
             return None
         stored = self._store.get_strong(key)
         return OutboxIntent.read(stored, environment) if stored is not None else None
@@ -213,11 +241,18 @@ class OutboxPublisher:
         return self._finalize_publication(locked, published, delay)
 
     def _publication(self, intent: OutboxIntent) -> tuple[Queue, int] | None:
+        if intent.operation == IMPORT_OPERATION:
+            return (self._import_queue, 0) if self._import_queue is not None else None
         if intent.operation in DeliveryOperation:
             delivery = self._delivery_queue
             return (delivery, 0) if delivery is not None else None
         authorization = intent.operation == AUTHORIZATION_OPERATION
         queue = self._authorization_queue if authorization else self._queue
+        if (
+            not authorization
+            and lane_for(intent.message.resource_id, DispatchLane.INTERACTIVE) == DispatchLane.BULK
+        ):
+            queue = self._bulk_queue
         if queue is None or (authorization and intent.due_at is None):
             return None
         if intent.due_at is None or (not authorization and intent.state != IntentStatus.PUBLISHED):
@@ -230,10 +265,17 @@ class OutboxPublisher:
         self, locked: OutboxIntent, published: IntentStatus, delay: int
     ) -> bool:
         deadline = epoch_ms(
-            self._clock.now() + timedelta(seconds=delay) + self._timing.published_timeout
+            self._clock.now()
+            + timedelta(seconds=delay)
+            + self._timing.published_timeout * (1 << locked.missed)
         )
         sent = StateChanges(
-            assign={"state": published, "version": locked.next_version, DUE_TIME: deadline},
+            assign={
+                "state": published,
+                "version": locked.next_version,
+                DUE_TIME: deadline,
+                **({MISSED_DELIVERIES: locked.missed} if locked.missed else {}),
+            },
             increment={"publishCount": 1},
             remove=frozenset({PUBLISHING}),
         )
@@ -248,3 +290,7 @@ class OutboxPublisher:
         except (PreconditionFailed, WriteConflict):
             return False
         return True
+
+
+def _bulk_dispatch(intent: OutboxIntent) -> bool:
+    return intent.operation == INVOICE_OPERATION and is_batch_row(intent.message.resource_id)

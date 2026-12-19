@@ -1,21 +1,32 @@
 from datetime import datetime, timedelta
 
+from invoicing.application.admission.abandonment_writes import abandonment_writes
+from invoicing.application.admission.activation_writes import ActivationWrites
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
+    batch_header_key,
+    batch_reference_key,
     business_key,
     document_header_key,
 )
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.admission_writes import (
+    batch_fields,
+    create,
+    header_fields,
+    pending_admission,
+    pending_header,
+)
+from invoicing.application.admission.batch_request import BATCH_OPERATION, BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.correction_identity import (
     CORRECTION_OPERATION,
     CORRECTION_OWNER,
 )
 from invoicing.application.admission.correction_reservation import (
-    abandon_correction,
     correction_fields,
     grant_correction,
     hold_correction,
@@ -23,51 +34,34 @@ from invoicing.application.admission.correction_reservation import (
 )
 from invoicing.application.admission.credit_invoice_snapshot import credit_invoice_snapshot
 from invoicing.application.admission.credit_note_limit import (
-    NOTE_FIELDS,
     NoteReservation,
 )
-from invoicing.application.admission.credit_release import release_credit
-from invoicing.application.admission.credit_tax_bases import (
-    NOTE_VAT_BASE,
-    RESERVED_VAT_BASE,
+from invoicing.application.admission.invoice_request import (
+    InvoiceRequest,
 )
-from invoicing.application.admission.invoice_request import MODIFIED_DOCUMENT_ID, InvoiceRequest
 from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.application.document_actions.cancellation_state import guard_credit_reservation
 from invoicing.application.document_effects import (
-    ABSENT,
     append_feed,
     enqueue_turn,
 )
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import (
-    DUE_ATTRIBUTES,
-    DUE_PARTITION,
     DUE_TIME,
-    due_shard,
-    epoch_ms,
 )
-from invoicing.application.series.series_identity import SeriesIdentity
+from invoicing.application.import_row import ImportRow
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
-from invoicing.domain.states.transition import Transition
-from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
-from invoicing.ports.state.state_changes import StateChanges
-from invoicing.ports.state.state_condition import StateCondition
-from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation, StateStore
-from invoicing.ports.state.state_value import StateScalar, StateValue
 
-TRANSPORT_TTL = timedelta(days=30)
-TRANSPORT_EXPIRY_ATTRIBUTE = "expiresAt"
 ADMISSION_TIMEOUT = timedelta(minutes=15)
 
 
@@ -76,11 +70,10 @@ class AdmissionState:
         self._store = store
         self._observer = observer
 
-    def header(self, identifier: str) -> StateItem | None:
-        return self._store.get_strong(document_header_key(identifier))
-
-    def reservation(self, target: AdmissionTarget, external_id: str) -> BusinessReservation | None:
-        return self.reservation_for(business_key(target, external_id))
+    def header(self, identifier: str, *, batch: bool = False) -> StateItem | None:
+        return self._store.get_strong(
+            batch_header_key(identifier) if batch else document_header_key(identifier)
+        )
 
     def reservation_for(self, reservation_key: StateKey) -> BusinessReservation | None:
         stored = self._store.get_strong(reservation_key)
@@ -105,52 +98,87 @@ class AdmissionState:
 
     def reserve(
         self,
-        request: InvoiceRequest,
+        request: InvoiceRequest | BatchRequest,
         anchor: AdmissionAnchor,
         at: datetime,
         *,
         credit_limit: NoteReservation | None = None,
     ) -> None:
         key, identifier = request.admission_key, anchor.document_id
-        correction = request.correction
-        header_reservation = (
-            _pending_header(request, anchor, credit_limit)
-            if correction is None
-            else hold_correction(self._store, request, correction)
+        correction = request.correction if isinstance(request, InvoiceRequest) else None
+        admission = pending_admission(request, anchor, at + ADMISSION_TIMEOUT)
+        reference = create(
+            request.reservation_key,
+            {
+                "state": ReservationState.RESERVED,
+                "resourceId": identifier,
+                "ownerAdmissionKey": key,
+                "payloadHash": anchor.digest,
+                **correction_fields(correction),
+            },
         )
-        self._store.transact(
-            (
-                _create(
-                    admission_state_key(key),
-                    {
-                        "state": AdmissionRecordState.PENDING,
-                        "resourceId": identifier,
-                        "operation": request.operation,
-                        **correction_fields(correction),
-                        "issuerId": request.scope.issuer_id,
-                        "fiscalEnvironment": request.scope.environment,
-                        DUE_PARTITION: due_shard(request.scope.environment, key),
-                        DUE_TIME: epoch_ms(at + ADMISSION_TIMEOUT),
-                    },
-                ),
-                _create(
-                    request.reservation_key,
-                    {
-                        "state": ReservationState.RESERVED,
-                        "resourceId": identifier,
-                        "ownerAdmissionKey": key,
-                        "payloadHash": anchor.digest,
-                        **correction_fields(correction),
-                    },
-                ),
-                header_reservation,
-                *(
-                    (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
-                    if credit_limit is not None
-                    else ()
-                ),
+        operations: tuple[StateOperation, ...] = (
+            admission,
+            reference,
+            self._reserve_header(request, anchor, credit_limit),
+        )
+        if credit_limit is not None:
+            operations += (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
+        self._store.transact(operations)
+
+    def batch_document(
+        self, request: InvoiceRequest, row: ImportRow, limit: NoteReservation | None, at: datetime
+    ) -> tuple[StateOperation, ...]:
+        scope = request.scope
+        fields = batch_fields(request, row, limit)
+        progress = DocumentProgress(scope.target, row.document_id, INITIAL_REVISION)
+        intent = enqueue_turn(progress, at)
+        intent.state_item.attributes["batchId"] = row.checkpoint.batch_id
+        reference = create(
+            request.reservation_key,
+            {
+                "state": ReservationState.ACTIVE,
+                "resourceId": row.document_id,
+                "ownerAdmissionKey": request.admission_key,
+                "payloadHash": request.digest,
+            },
+        )
+        number = request.number.series.number(request.number.sequential)
+        index = (
+            ()
+            if self._store.get_strong(number)
+            else (create(number, {"documentId": row.document_id}),)
+        )
+        guards = (guard_credit_reservation(limit.reserve(scope.target)),) if limit else ()
+        return (
+            create(document_header_key(row.document_id), fields),
+            reference,
+            *index,
+            *guards,
+            intent,
+            *append_feed(self._store, progress, FiscalStatus.ACCEPTED, at),
+        )
+
+    def _reserve_header(
+        self,
+        request: InvoiceRequest | BatchRequest,
+        anchor: AdmissionAnchor,
+        limit: NoteReservation | None,
+    ) -> StatePut | StatePatch:
+        if isinstance(request, BatchRequest):
+            return create(
+                batch_header_key(anchor.document_id),
+                {
+                    "batchExternalId": request.business_reference,
+                    "documentType": request.family,
+                    "rowCount": request.row_count,
+                    "importedThrough": 0,
+                    **header_fields(request, anchor),
+                },
             )
-        )
+        if request.correction is not None:
+            return hold_correction(self._store, request, request.correction)
+        return pending_header(request, anchor, limit)
 
     def activate(
         self,
@@ -170,17 +198,16 @@ class AdmissionState:
             if admission.attributes.get("resourceId") != identifier:
                 raise AdmissionError(UNAVAILABLE)
             return False
-        activated = AdmissionRecordState.apply(
-            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ACTIVE), self._observer
-        )
-        reserved = ReservationState.apply(
-            Transition(reservation.state, ReservationState.ACTIVE), self._observer
-        )
+        batch = admission is not None and admission.attributes.get("operation") == BATCH_OPERATION
         correction = reservation.correction
         revision = correction.revision if correction is not None else INITIAL_REVISION
         document = DocumentProgress(target, identifier, revision)
+        reference_key = batch_reference_key if batch else business_key
+        reference = correction.reservation_key if correction else reference_key(target, external_id)
+        writes = ActivationWrites(self._store, self._observer)
+        controls = writes.controls(reference, reservation, at)
         effects = (
-            self._activate_invoice(document, key, at)
+            writes.resource(document, key, at, batch=batch)
             if correction is None
             else grant_correction(
                 self._store,
@@ -190,76 +217,8 @@ class AdmissionState:
                 updates=credit_invoice_snapshot(corrected_payload or {}),
             )
         )
-        reference = correction.reservation_key if correction else business_key(target, external_id)
-        self._store.transact(
-            (
-                _change(
-                    admission_state_key(key),
-                    {"state": activated},
-                    {"state": AdmissionRecordState.PENDING, "resourceId": identifier},
-                    remove=DUE_ATTRIBUTES,
-                ),
-                _change(
-                    reference,
-                    {"state": reserved},
-                    {
-                        "state": ReservationState.RESERVED,
-                        "ownerAdmissionKey": key,
-                        "resourceId": identifier,
-                    },
-                ),
-                _create(
-                    StateKey(f"IDEM#{key}", "REQUEST"),
-                    {
-                        "resourceId": identifier,
-                        "payloadHash": reservation.digest,
-                        TRANSPORT_EXPIRY_ATTRIBUTE: int((at + TRANSPORT_TTL).timestamp()),
-                    },
-                ),
-                *effects,
-            )
-        )
+        self._store.transact((*controls, *effects))
         return True
-
-    def _activate_invoice(
-        self, document: DocumentProgress, key: str, at: datetime
-    ) -> tuple[StateOperation, ...]:
-        accepted = FiscalStatus.apply(
-            Transition(
-                FiscalStatus.ADMISSION_PENDING, FiscalStatus.ACCEPTED, TransitionCause.ACTIVATION
-            ),
-            self._observer,
-        )
-        return (
-            _change(
-                document_header_key(document.identifier),
-                {"fiscalStatus": accepted},
-                {"admissionKey": key, "fiscalStatus": FiscalStatus.ADMISSION_PENDING},
-            ),
-            *self._record_number(document),
-            enqueue_turn(document, at),
-            *append_feed(self._store, document, accepted, at),
-        )
-
-    def _record_number(self, document: DocumentProgress) -> tuple[StateOperation, ...]:
-        header = self.header(document.identifier)
-        if header is None:
-            raise AdmissionError(UNAVAILABLE)
-        match header.attributes:
-            case {"seriesKey": str(partition), "sequential": int(sequential)}:
-                series = SeriesIdentity.read(partition)
-                if series.environment != document.target.environment:
-                    raise AdmissionError(UNAVAILABLE)
-                number = series.number(sequential)
-                if self._store.get_strong(number) is not None:
-                    return ()
-                return (_create(number, {"documentId": document.identifier}),)
-            case _ if (
-                "seriesKey" not in header.attributes and "sequential" not in header.attributes
-            ):
-                return ()
-            case _:
-                raise AdmissionError(UNAVAILABLE)
 
     def pending(
         self, admission_key: str, environment: FiscalEnvironment
@@ -270,113 +229,33 @@ class AdmissionState:
         identifier = item.attributes.get("resourceId")
         if not isinstance(identifier, str):
             return None
-        header = self.header(identifier)
+        batch = item.attributes.get("operation") == BATCH_OPERATION
+        header = self.header(identifier, batch=batch)
         if item.attributes.get("operation") == CORRECTION_OPERATION:
             return _pending_correction(item, header, identifier, admission_key, environment)
         if header is None or header.attributes.get("admissionKey") != admission_key:
             return None
-        match header.attributes:
-            case {
-                "issuerId": str(issuer),
-                "externalId": str(external),
-                "fiscalEnvironment": current,
-                "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
-            } if current == environment:
-                deadline = item.attributes.get(DUE_TIME)
-                return PendingAdmission(
-                    AdmissionTarget(issuer, environment),
-                    admission_key,
-                    identifier,
-                    external,
-                    deadline if type(deadline) is int else None,
-                )
-            case _:
-                return None
-
-    def abandon(self, pending: PendingAdmission) -> None:
-        key, identifier = pending.admission_key, pending.document_id
-        abandoned = AdmissionRecordState.apply(
-            Transition(AdmissionRecordState.PENDING, AdmissionRecordState.ABANDONED), self._observer
-        )
-        if pending.correction is not None:
-            self._abandon_correction(pending, abandoned)
-            return
-        fiscal_abandoned = FiscalStatus.apply(
-            Transition(
-                FiscalStatus.ADMISSION_PENDING,
-                FiscalStatus.ABANDONED,
-                TransitionCause.ADMISSION_DECIDED,
-            ),
-            self._observer,
-        )
-        credit_release = release_credit(self.header(identifier), pending.target)
-        self._store.transact(
-            (
-                _change(
-                    admission_state_key(key),
-                    {"state": abandoned},
-                    {
-                        "state": AdmissionRecordState.PENDING,
-                        "resourceId": identifier,
-                        DUE_TIME: pending.due_at,
-                    },
-                    remove=DUE_ATTRIBUTES,
-                ),
-                StateDelete(
-                    business_key(pending.target, pending.external_id),
-                    (
-                        StateCondition(
-                            equal={
-                                "state": ReservationState.RESERVED,
-                                "ownerAdmissionKey": key,
-                                "resourceId": identifier,
-                            }
-                        ),
-                    ),
-                ),
-                _change(
-                    document_header_key(identifier),
-                    {"fiscalStatus": fiscal_abandoned},
-                    {
-                        "admissionKey": key,
-                        "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
-                    },
-                ),
-                *credit_release,
-            )
+        issuer = header.attributes.get("issuerId")
+        external = header.attributes.get("batchExternalId" if batch else "externalId")
+        if (
+            not isinstance(issuer, str)
+            or not isinstance(external, str)
+            or header.attributes.get("fiscalEnvironment") != environment
+            or header.attributes.get("fiscalStatus") != FiscalStatus.ADMISSION_PENDING
+        ):
+            return None
+        deadline = item.attributes.get(DUE_TIME)
+        return PendingAdmission(
+            AdmissionTarget(issuer, environment),
+            admission_key,
+            identifier,
+            external,
+            deadline if type(deadline) is int else None,
+            batch=batch,
         )
 
-    def _abandon_correction(self, pending: PendingAdmission, state: AdmissionRecordState) -> None:
-        identity = pending.correction
-        if identity is None:
-            raise AdmissionError(UNAVAILABLE)
-        self._store.transact(
-            (
-                _change(
-                    admission_state_key(pending.admission_key),
-                    {"state": state},
-                    {
-                        "state": AdmissionRecordState.PENDING,
-                        "resourceId": pending.document_id,
-                        DUE_TIME: pending.due_at,
-                    },
-                    remove=DUE_ATTRIBUTES,
-                ),
-                StateDelete(
-                    identity.reservation_key,
-                    (
-                        StateCondition(
-                            equal={
-                                "state": ReservationState.RESERVED,
-                                "ownerAdmissionKey": pending.admission_key,
-                                "resourceId": pending.document_id,
-                            }
-                        ),
-                    ),
-                ),
-                abandon_correction(identity, pending.admission_key, pending.target),
-            )
-        )
+    def abandon(self, pending: PendingAdmission, *, superseded: bool = False) -> None:
+        self._store.transact(abandonment_writes(pending, self._store, self._observer, superseded))
 
 
 def _pending_correction(
@@ -405,57 +284,3 @@ def _pending_correction(
         due if type(due) is int else None,
         correction,
     )
-
-
-def _create(key: StateKey, attributes: dict[str, StateValue]) -> StatePut:
-    return StatePut(StateItem(key, attributes), (ABSENT,))
-
-
-def _change(
-    key: StateKey,
-    attributes: dict[str, StateValue],
-    previous: dict[str, StateScalar],
-    *,
-    remove: frozenset[str] = frozenset(),
-) -> StatePatch:
-    return StatePatch(
-        key, StateChanges(assign=attributes, remove=remove), (StateCondition(equal=previous),)
-    )
-
-
-def _pending_header(
-    request: InvoiceRequest, anchor: AdmissionAnchor, limit: NoteReservation | None
-) -> StatePut:
-    return _create(
-        document_header_key(anchor.document_id),
-        {
-            **credit_invoice_snapshot(request.payload),
-            **(_credit_reference(request, limit) if limit is not None else {}),
-            "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
-            "fiscalEnvironment": request.scope.environment,
-            "issuerId": request.scope.issuer_id,
-            "admissionKey": request.admission_key,
-            "externalId": request.external_id,
-            "activationGeneration": anchor.activation_generation,
-            **({"clientId": anchor.client_id} if anchor.client_id is not None else {}),
-            "revision": INITIAL_REVISION,
-            "seriesKey": request.number.series.partition,
-            "sequential": request.number.sequential,
-            "issueDate": request.number.issue_date.isoformat(),
-        },
-    )
-
-
-def _credit_reference(request: InvoiceRequest, limit: NoteReservation) -> dict[str, StateValue]:
-    identifier = request.payload.get(MODIFIED_DOCUMENT_ID)
-    if not isinstance(identifier, str):
-        raise AdmissionError(UNAVAILABLE)
-    return {
-        MODIFIED_DOCUMENT_ID: identifier,
-        NOTE_FIELDS[limit.counter]: limit.amounts[limit.counter],
-        **{
-            f"{NOTE_VAT_BASE}{field.removeprefix(RESERVED_VAT_BASE)}": cents
-            for field, cents in limit.amounts.items()
-            if field.startswith(RESERVED_VAT_BASE)
-        },
-    }

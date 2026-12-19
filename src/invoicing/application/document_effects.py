@@ -2,6 +2,8 @@ from datetime import datetime
 from secrets import randbits
 
 from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
+from invoicing.application.admission.admission_records import batch_header_key, document_header_key
+from invoicing.application.batch_counters import combine, transition
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import DUE_PARTITION, DUE_TIME, due_shard, epoch_ms
 from invoicing.application.feed.feed_event_type import FeedEventType
@@ -26,6 +28,7 @@ from invoicing.ports.state.state_value import StateValue
 
 ABSENT = StateCondition(item_exists=False)
 INVOICE_OPERATION = "INVOICE"
+IMPORT_OPERATION = "IMPORT"
 
 
 def append_feed(
@@ -37,6 +40,7 @@ def append_feed(
     missing_sequential: int | None = None,
     following: tuple[DocumentProgress, FiscalStatus] | None = None,
     event_type: FeedEventType | None = None,
+    error_code: str | None = None,
 ) -> tuple[StateOperation, ...]:
     head = feed_head(document.target)
     current = store.get_strong(head)
@@ -44,21 +48,31 @@ def append_feed(
     if type(previous) is not int:
         raise AdmissionError(UNAVAILABLE)
     sequence = previous + 1
-    event, projection = _feed_records(document, status, at, sequence, missing_sequential)
+    event, projection = _feed_records(
+        document, status, at, sequence, missing_sequential, error_code
+    )
     if event_type is not None:
         typed_event = StateItem(event.key, {**event.state_item.attributes, "eventType": event_type})
         return _advance_feed_head(head, current, previous, sequence), StatePut(
             typed_event, (ABSENT,)
         )
     first = event, projection
+    changes = (
+        transition(store, document, status, error_code) if status != FiscalStatus.ACCEPTED else ()
+    )
     if following is None:
-        return _advance_feed_head(head, current, previous, sequence), *first
+        return _advance_feed_head(head, current, previous, sequence), *first, *changes
     successor, successor_status = following
     if successor.target != document.target or successor.identifier == document.identifier:
         raise ValueError("Grouped feed transitions require distinct documents in the same scope")
     following_sequence = sequence + 1
     second = _feed_records(successor, successor_status, at, following_sequence, None)
-    return _advance_feed_head(head, current, previous, following_sequence), *first, *second
+    return (
+        _advance_feed_head(head, current, previous, following_sequence),
+        *first,
+        *second,
+        *combine(changes, transition(store, successor, successor_status)),
+    )
 
 
 def _feed_records(
@@ -67,11 +81,13 @@ def _feed_records(
     at: datetime,
     sequence: int,
     missing_sequential: int | None,
+    error_code: str | None = None,
 ) -> tuple[StatePut, StatePut]:
     partition = feed_head(document.target).partition_key
     fields: dict[str, StateValue] = {
         "eventId": encode_ulid(at, randbits(ULID_ENTROPY_BITS)),
         "seq": sequence,
+        **({"errorCode": error_code} if error_code else {}),
         "documentId": document.identifier,
         "fiscalStatus": status,
         "revision": document.revision,
@@ -117,11 +133,17 @@ def _advance_feed_head(
 
 
 def enqueue_turn(
-    document: DocumentProgress, at: datetime, *, operation: str = INVOICE_OPERATION
+    document: DocumentProgress,
+    at: datetime,
+    *,
+    operation: str = INVOICE_OPERATION,
+    intent_id: str | None = None,
 ) -> StatePut:
-    intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
+    if intent_id is None:
+        intent_id = encode_ulid(at, randbits(ULID_ENTROPY_BITS))
+    header = batch_header_key if operation == IMPORT_OPERATION else document_header_key
     record = StateItem(
-        StateKey(f"DOC#{document.identifier}", f"INTENT#{intent_id}"),
+        StateKey(header(document.identifier).partition_key, f"INTENT#{intent_id}"),
         {
             "intentId": intent_id,
             "issuerId": document.target.issuer_id,
