@@ -469,3 +469,5 @@
 §7.4 · `test_replacement_revokes_writers_before_switch_on_resume_and_return` recorre el orquestador con una recuperación sintética. Rechaza una clave de generación distinta, comprueba la identidad antes de registrar la aprobación, alcanza el cambio con el destino correcto y rechaza la reanudación y el retorno tras sustituirlo. Comprueba además la revocación de la referencia de escritura.
 
 §7.4 · `test_transport_segregates_each_run_without_consumers_or_grants` y `test_transport_rejects_missing_or_reused_identity` verifican inventarios disjuntos, TLS, cifrado, restricciones de cada cola de fallos, ausencia de conexiones y denegación de acciones de mensajes durante la preparación.
+
+§7.4 · `test_contained_copy_changes_only_the_stream_contract`, `test_contained_template_rejects_drift` y `test_live_containment_rejects_drift` verifican el vínculo de la copia, las reservas a cero, la posición inicial y la ausencia de variables imprevistas en la preparación del cambio.
