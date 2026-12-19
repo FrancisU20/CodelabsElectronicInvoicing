@@ -137,3 +137,31 @@ ssh-keygen -Y verify -f "$APPROVED_SIGNERS" -I rehearsal-owner -n invoicing-rehe
 No emitir una aprobación de prueba contra un destino real. Mientras el operador pueda sustituir el verificador o ejecutar el efecto por otra vía, mantener las cuatro compuertas cerradas.
 
 El valor de `approval_digest` se calcula como SHA-256 hexadecimal en minúsculas de los bytes exactos del manifiesto cuya firma verificó el custodio. No volver a serializarlo. El SHA-256 del expediente es otro campo dentro del manifiesto y se compara con la versión fijada. Antes de operar probar dos consumos simultáneos y un fallo entre la acción y su constancia. Para `verify_return` se conserva la huella del manifiesto SWITCH. Antes de cambiar de vuelta se exige la autorización RETURN independiente con su propia huella.
+
+### Componente del custodio para B1
+
+La única entrada prevista es `OwnerCustodian.consume(manifest, signature)`. El custodio genera el reto mediante `Approval.manifest()` con su inventario, entrega esos bytes exactos y la evidencia al titular y conserva el reto. Antes de firmar, comprobar la versión, la huella del expediente y cada campo en el dispositivo separado. La vigencia usa segundos UTC e intervalo cerrado al inicio y abierto al final. La generación de ingreso de SWITCH y RETURN corresponde al ingreso reabierto. RETURN también exige la generación posterior de los trabajadores.
+
+El custodio instala por un canal separado las rutas absolutas de firmantes y revocaciones. Mantener un único titular habilitado con la identidad y el espacio de nombres de la guía. Proteger los archivos, el reloj, el ejecutable, el diario y el registro frente a sustitución. El registro condicional externo queda excluido de las restauraciones. Leer cada identidad física con una consulta independiente a la tabla indicada y calcular la misma huella de recurso e identificador que usa el adaptador de recuperación. Nunca derivarla del manifiesto recibido.
+
+| Estado | Acción |
+|---|---|
+| Sin constancia | Comprobar firma, reto, evidencia, predecesor, identidad y tiempo antes de reservar la operación y su identificador. |
+| STARTED | Detener el avance y conciliar el efecto físico y el diario. No liberar la reserva ni repetir la acción a ciegas. |
+| COMPLETED | Consultar el resultado. Reanudar VALIDATE solo con el mismo diario y destino revalidados, antes del cambio de ruta. |
+
+Falta instalar el adaptador independiente de inventario y retorno. Debe observar las dos rutas y volver a exigir sus precondiciones al efectuar el retorno. Impedir rutas directas al orquestador y al registro. La biblioteca por sí sola carece de esa separación.
+
+### Alta independiente antes del primer ensayo
+
+El titular utiliza un dispositivo separado. El custodio externo administra el verificador fuera del alcance de la administración actual. Completar una sola vez el alta y repetirla al cambiar de clave, administrador, mecanismo de ejecución o frontera de permisos.
+
+1. El titular crea una clave específica en su dispositivo. Entrega al custodio únicamente la parte pública por el canal privado acordado. Ambos comparan la huella completa por un segundo canal autenticado. Si no coincide, detener el alta.
+2. El custodio fija la clave, el nombre y el espacio de nombres, crea el registro de revocaciones y protege los archivos contra escritura y sustitución. Prueba la posesión con un reto aleatorio de alta distinto de un manifiesto de operación. No entregar ese reto al ejecutor.
+3. El custodio verifica la revisión instalada y aporta evidencia de que el operador, incluso desde sus sesiones administrativas, no puede alterar el código, la confianza, el registro, los roles ni los controles superiores. Probar también la denegación de acceso directo al efecto y al cambio de generación. Revisar por separado quién puede asumir cada rol.
+4. En un entorno de prueba del custodio, comprobar revocación con una clave de prueba, documento alterado, expiración, doble solicitud, interrupción y sustitución de destino. La revocación de ensayo debe usar una lista separada de la de operación.
+5. El custodio conserva las evidencias completas en su archivo protegido. El reporte compartido recoge solo la revisión, el alcance, el resultado de cada denegación y las referencias opacas a las constancias. Una ausencia de evidencia mantiene B1 y B6 pendientes.
+
+El alta acredita la vía de aprobación. Cada ejecución requiere después su propio expediente de FREEZE, VALIDATE, SWITCH y RETURN. Ante pérdida del dispositivo, revocar por el canal independiente y bloquear nuevas acciones hasta completar el alta de la nueva clave.
+
+Antes de reservar se consultan las dependencias en el diario del orquestador y el estado del ingreso en el inventario independiente. La pausa de FREEZE debe haber superado el tiempo de drenaje. Durante la ejecución el orquestador vuelve a verificar sus condiciones. Tratar únicamente COMPLETED como resultado terminado. Si la firma caduca antes de reanudar una validación, mantener el bloqueo y conciliar con el custodio. No sustituir la reserva. El custodio limita la vigencia al intervalo de operación acordado y debe verificar la generación de retorno en el cambio efectivo.

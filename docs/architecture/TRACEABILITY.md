@@ -471,3 +471,7 @@
 §7.4 · `test_transport_segregates_each_run_without_consumers_or_grants` y `test_transport_rejects_missing_or_reused_identity` verifican inventarios disjuntos, TLS, cifrado, restricciones de cada cola de fallos, ausencia de conexiones y denegación de acciones de mensajes durante la preparación.
 
 §7.4 · `test_contained_copy_changes_only_the_stream_contract`, `test_contained_template_rejects_drift` y `test_live_containment_rejects_drift` verifican el vínculo de la copia, las reservas a cero, la posición inicial y la ausencia de variables imprevistas en la preparación del cambio.
+
+§7.4 · `test_concurrent_approvals_execute_freeze_once`, `test_interrupted_completion_never_repeats_the_effect`, `test_status_reads_claim_between_strong_reads`, `test_validation_requires_matching_freeze_and_destination` y `test_return_requires_its_own_authorization_and_completed_switch` cubren el consumo condicional, la reanudación y la secuencia de autorizaciones del custodio. `test_owner_signature.py` verifica el contrato local del verificador y la exigencia de revocaciones.
+
+§7.4 · `test_premature_freeze_does_not_reserve_authorization` y el caso `missing_table` de validación comprueban que una solicitud prematura deja libre la reserva. `test_return_orders_checks_before_single_effect` exige verificar el retorno antes de su único efecto, incluso ante una interrupción al registrar el cierre.
