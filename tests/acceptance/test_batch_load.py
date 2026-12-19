@@ -192,7 +192,7 @@ def test_import_halt_requires_a_selected_dev_certification_run(
 ) -> None:
     settings = {"DEPLOYMENT_ENVIRONMENT": deployment}
     if configured:
-        settings[HALT_SETTING] = f"{RUN}:5000"
+        settings[HALT_SETTING] = f"{RUN}:250"
     assert restart_run(settings, fiscal) == expected
 
 

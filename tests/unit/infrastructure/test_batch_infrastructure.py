@@ -261,7 +261,7 @@ def test_load_restart_switch_exists_only_in_dev_with_context(
         }
 
     assert switches(infrastructure) == {}
-    assert switches(enabled) == {WORKER: f"{run}:5000"}
+    assert switches(enabled) == {WORKER: f"{run}:250"}
 
 
 @pytest.mark.arch("§8 §11")

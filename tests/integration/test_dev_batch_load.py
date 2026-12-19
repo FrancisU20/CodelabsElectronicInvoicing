@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from invoicing.application.admission.admission_records import batch_header_key
-from invoicing.application.admission.batch_envelope import MANIFEST_MAX_ROWS
+from invoicing.application.admission.batch_envelope import BATCH_MAX_ROWS
 from invoicing.application.batch_counters import (
     COUNTER,
     ROW_STATE,
@@ -46,7 +46,7 @@ from tests.integration.load_sampling import sample
 from tests.integration.load_telemetry import LoadTelemetry
 from tests.integration.test_dev_pilot import _client, _dev_pilot_url
 
-SIZE = MANIFEST_MAX_ROWS
+SIZE = BATCH_MAX_ROWS
 CASHIER_SAMPLES = 20
 
 
