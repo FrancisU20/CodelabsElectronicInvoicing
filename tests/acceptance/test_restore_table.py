@@ -1,6 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 from mypy_boto3_dynamodb.type_defs import (
@@ -14,9 +14,11 @@ from invoicing.application.feed.change_feed import ChangeFeed
 from invoicing.application.feed.feed_error import FeedError
 from invoicing.application.feed.feed_keys import feed_head
 from invoicing.application.feed.pending_feed import GROUP, pending_partition
+from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
@@ -28,6 +30,8 @@ from tests.fakes.memory_table_recovery import MemoryTableRecovery
 
 pytestmark = pytest.mark.arch("§6.1 §7.1 §7.4")
 SOURCE = "frozen"
+DESTINATION = RUN.table_name(SOURCE)
+ORIGIN: TableDescriptionTypeDef = {"TableName": SOURCE, "TableArn": SOURCE, "TableId": "original"}
 TARGET = AdmissionTarget("issuer-test", RUN.environment)
 HEAD = feed_head(TARGET)
 SNAPSHOT = StateItem(HEAD, {"lastSeq": 0, "feedGeneration": 1})
@@ -99,6 +103,8 @@ def _index(failure: str) -> GlobalSecondaryIndexDescriptionTypeDef:
 def _table(failure: str) -> TableDescriptionTypeDef:
     return {
         "TableArn": "destination",
+        "TableName": DESTINATION,
+        "TableId": "restored",
         "RestoreSummary": {
             "SourceTableArn": SOURCE,
             "RestoreDateTime": POINT,
@@ -129,9 +135,14 @@ def _client(failure: str) -> Mock:
     client.exceptions.TableAlreadyExistsException = FileExistsError
     client.restore_table_to_point_in_time.side_effect = FileExistsError
     client.describe_table.side_effect = [
-        {"Table": {"TableArn": SOURCE}},
+        {"Table": ORIGIN},
         {"Table": _table(failure)},
-    ] * 2
+        {"Table": _table(failure)},
+        {"Table": ORIGIN},
+        {"Table": _table(failure)},
+        {"Table": ORIGIN},
+        {"Table": _table(failure)},
+    ]
     client.describe_time_to_live.return_value = {
         "TimeToLiveDescription": {
             "TimeToLiveStatus": "ENABLED",
@@ -154,7 +165,9 @@ def test_restore_gate_requires_the_complete_destination_inventory(
     coordinator: RestoreOrchestrator, failure: str
 ) -> None:
     client = _client(failure)
-    tables = DynamoTableRecovery(client, lambda table, stream: failure != "IAM")
+    tables = DynamoTableRecovery(
+        client, lambda table, stream: failure != "IAM", coordinator.evidence
+    )
     restore = TableRestore(tables, SOURCE, RUN)
     coordinator.restore_table(restore)
     client.restore_table_to_point_in_time.assert_called_once_with(
@@ -170,11 +183,14 @@ def test_restore_gate_requires_the_complete_destination_inventory(
 def test_restore_requires_the_original_point_when_the_destination_exists() -> None:
     client = _client("")
     tables = DynamoTableRecovery(
-        client, lambda table, stream: (table, stream) == ("destination", "stream")
+        client,
+        lambda table, stream: (table, stream) == ("destination", "stream"),
+        RestoreEvidence(RUN, MemoryObjectStore()),
     )
-    tables.validate(SOURCE, "destination", POINT)
+    tables.restore(SOURCE, DESTINATION, POINT)
+    tables.validate(SOURCE, DESTINATION, POINT)
     with pytest.raises(ValueError, match="PITR"):
-        tables.restore(SOURCE, "destination", POINT - timedelta(seconds=1))
+        tables.restore(SOURCE, DESTINATION, POINT - timedelta(seconds=1))
 
 
 def test_restore_rejects_pending_changes_before_rotation() -> None:
@@ -185,3 +201,98 @@ def test_restore_rejects_pending_changes_before_rotation() -> None:
     with pytest.raises(ValueError, match="isolated projection"):
         restore.validate()
     assert tables.restored.get_strong(HEAD) == SNAPSHOT
+
+
+def _restart(client: Mock, objects: MemoryObjectStore) -> DynamoTableRecovery:
+    return DynamoTableRecovery(client, lambda table, stream: True, RestoreEvidence(RUN, objects))
+
+
+def _capture(client: Mock, objects: MemoryObjectStore) -> None:
+    creating = _table("")
+    creating["TableStatus"] = "CREATING"
+    creating["RestoreSummary"]["RestoreInProgress"] = True
+    client.restore_table_to_point_in_time.side_effect = None
+    client.restore_table_to_point_in_time.return_value = {"TableDescription": creating}
+    client.describe_table.side_effect = [{"Table": ORIGIN}, {"Table": creating}]
+    with pytest.raises(ValueError, match="completed PITR"):
+        _restart(client, objects).restore(SOURCE, DESTINATION, POINT)
+
+
+def test_restore_reuses_creation_proof_after_summary_disappears() -> None:
+    objects = MemoryObjectStore()
+    client = _client("")
+    _capture(client, objects)
+    active = _table("")
+    del active["RestoreSummary"]
+    client.describe_table.side_effect = [{"Table": ORIGIN}, {"Table": active}] * 2
+    resumed = _restart(client, objects)
+    resumed.restore(SOURCE, DESTINATION, POINT)
+    resumed.validate(SOURCE, DESTINATION, POINT)
+    client.restore_table_to_point_in_time.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "replaced", "source", "progress", "point", "identity"]
+)
+def test_validate_rejects_unproven_or_replaced_destination(failure: str) -> None:
+    objects = MemoryObjectStore()
+    client = _client("")
+    _capture(client, objects)
+    active = _table("")
+    origin = ORIGIN.copy()
+    match failure:
+        case "missing":
+            objects = MemoryObjectStore()
+            del active["RestoreSummary"]
+        case "replaced":
+            active["TableId"] = "different"
+        case "source":
+            origin["TableId"] = "changed"
+        case "progress":
+            active["RestoreSummary"]["RestoreInProgress"] = True
+        case "point":
+            active["RestoreSummary"]["RestoreDateTime"] = POINT - timedelta(seconds=1)
+        case "identity":
+            del active["TableId"]
+    client.describe_table.side_effect = [{"Table": origin}, {"Table": active}]
+    with pytest.raises(ValueError, match="PITR"):
+        _restart(client, objects).validate(SOURCE, DESTINATION, POINT)
+
+
+@pytest.mark.parametrize("failure", ["generation", "environment", "objects"])
+def test_restore_rejects_mismatched_evidence_before_creation(
+    coordinator: RestoreOrchestrator, failure: str
+) -> None:
+    record = coordinator.evidence
+    match failure:
+        case "generation":
+            record = replace(record, run=replace(RUN, generation=RUN.generation + 1))
+        case "environment":
+            record = replace(record, run=replace(RUN, environment=FiscalEnvironment.PRODUCTION))
+        case "objects":
+            record = replace(record, objects=MemoryObjectStore())
+    client = _client("")
+    tables = DynamoTableRecovery(client, lambda table, stream: True, record)
+    with pytest.raises(ValueError, match="PITR context"):
+        coordinator.restore_table(TableRestore(tables, SOURCE, RUN))
+    client.restore_table_to_point_in_time.assert_not_called()
+
+
+def test_completed_restore_rechecks_physical_destination(
+    coordinator: RestoreOrchestrator,
+) -> None:
+    client = _client("")
+    tables = DynamoTableRecovery(client, lambda table, stream: True, coordinator.evidence)
+    recovery = TableRestore(tables, SOURCE, RUN)
+    coordinator.restore_table(recovery)
+    with patch.object(TableRestore, "validate", return_value=1):
+        coordinator.validate_table(recovery, APPROVAL)
+    replaced = _table("")
+    replaced["TableId"] = "replacement"
+    del replaced["RestoreSummary"]
+    client.describe_table.side_effect = [{"Table": ORIGIN}, {"Table": replaced}] * 2
+    with pytest.raises(ValueError, match="PITR"):
+        coordinator.restore_table(recovery)
+    with pytest.raises(ValueError, match="PITR"):
+        coordinator.validate_table(recovery, APPROVAL)
+    client.restore_table_to_point_in_time.assert_called_once()

@@ -2,11 +2,18 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol
 
+from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateStore
 
 
 class TableRecovery(Protocol):
+    def require_context(
+        self, objects: ObjectStore, prefix: str, generation: int, point: datetime
+    ) -> None: ...
+
+    def verify_origin(self, source: str, destination: str, point: datetime) -> None: ...
+
     def restore(self, source: str, destination: str, point: datetime) -> None: ...
 
     def validate(self, source: str, destination: str, point: datetime) -> None: ...

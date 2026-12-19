@@ -45,3 +45,7 @@ Operaciones comprueba la conciliación, la lista de series excluidas, el destino
 | Destino confirmado | Cambiar workers y generación, comprobar que los anteriores no procesan trabajo y habilitar solo series conciliadas. Rehabilitar la regla `AdmissionSweep` solo tras verificar que la función de barrido apunta a la tabla y generación nuevas. Reanudar publicadores y acordar el reinicio del ERP. Verificar replay, feed sin huecos, efectos únicos, colas y alarmas antes de cerrar. |
 
 Entregar a Operaciones la relación de exclusiones. Un cierre parcial mantiene las series afectadas bloqueadas y el incidente abierto. El recorrido sintético está en [T5.14](../reports/T5.14.md).
+
+## Evidencia de origen durante la restauración
+
+Construir DynamoTableRecovery con la propiedad evidence de RestoreOrchestrator. Conservar table/provenance.json bajo el prefijo inmutable de la ejecución. El adaptador vincula la identidad física de ambas tablas, el instante y la generación mientras el servicio proporciona el resumen. Reanudar TABLE con idénticos parámetros hasta que el destino quede activo. Verificar de nuevo todas las condiciones de VALIDATE. Ante ausencia simultánea de resumen y constancia, identidad distinta o contradicción, mantener el bloqueo. No rellenar manualmente la evidencia. Conservar los recursos y solicitar una nueva ejecución autorizada si no puede acreditarse el origen.

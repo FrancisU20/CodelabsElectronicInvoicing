@@ -25,7 +25,7 @@ class TableRestore:
 
     @property
     def destination(self) -> str:
-        return f"{self.source}-restore-{self.run.run_id.hex}"
+        return self.run.table_name(self.source)
 
     def restore(self) -> int:
         self.tables.restore(self.source, self.destination, self.run.point)
