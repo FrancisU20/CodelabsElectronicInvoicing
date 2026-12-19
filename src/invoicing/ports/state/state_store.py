@@ -11,11 +11,16 @@ from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
 
+TRANSACTION_ITEM_LIMIT = 100
+
 type StateOperation = StateCheck | StateDelete | StatePatch | StatePut
 
 
 class StateStore(Protocol):
     deferred_feed: bool
+
+    @property
+    def transaction_limit(self) -> int: ...
 
     def get_strong(self, key: StateKey) -> StateItem | None: ...
 

@@ -5,10 +5,10 @@ from uuid import UUID
 from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_key import StateKey
-from invoicing.ports.state.state_store import StateOperation
+from invoicing.ports.state.state_store import TRANSACTION_ITEM_LIMIT, StateOperation
 
 CONTROL = StateKey("RESTORE#CONTROL", "WRITER")
-MAX_BUSINESS_ACTIONS = 99
+MAX_BUSINESS_ACTIONS = TRANSACTION_ITEM_LIMIT - 1
 
 
 @dataclass(frozen=True, slots=True)

@@ -11,10 +11,11 @@ from invoicing.application.restore.switch_package import SwitchPackage
 from invoicing.application.restore.switch_plan import SwitchPlan
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
+from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_restore_ingress import IngressRig
 from tests.acceptance.test_restore_orchestrator import APPROVAL, RUN
 from tests.acceptance.test_restore_reopen import restore as restore
-from tests.acceptance.test_restore_table import SOURCE
+from tests.acceptance.test_restore_table import SNAPSHOT, SOURCE
 from tests.fakes.switch_inventory import MemorySwitchReader
 
 pytestmark = pytest.mark.arch("§7.4 §17 P-02 P-12")
@@ -332,3 +333,103 @@ def test_completed_switch_rejects_generation_key_substitution(
         worker.switch(rig.cut.recovery, changed, lambda: TARGET, approval_digest=APPROVAL)
     with pytest.raises(ValueError, match="Conflicting"):
         worker.verify_return(rig.cut.recovery, changed, Mock(), approval_digest=APPROVAL)
+
+
+@pytest.mark.parametrize("generation", [None, RUN.generation + 1, 9])
+def test_switch_rejects_unbound_generation_before_recording_approval(
+    restore: tuple[IngressRig, MailReopening], generation: int | None
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    writer = rig.tables.state(DESTINATION)
+    rig.tables.worker_generation = generation
+    observe = Mock()
+    with (
+        patch.object(rig.tables, "verify_origin", wraps=rig.tables.verify_origin) as verify,
+        pytest.raises(ValueError, match="worker generation"),
+    ):
+        worker.switch(rig.cut.recovery, PLAN, observe, approval_digest=APPROVAL)
+    verify.assert_not_called()
+    assert worker.evidence.read("switch/approval") is None
+    observe.assert_not_called()
+    with pytest.raises(PermissionError):
+        writer.transact((StatePut(SNAPSHOT),))
+
+
+@pytest.mark.parametrize("returning", [False, True])
+def test_completed_switch_rejects_changed_writer_on_resume_and_return(
+    restore: tuple[IngressRig, MailReopening], returning: bool
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    worker.switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+    rig.tables.worker_generation = 9
+    observe = Mock()
+    with (
+        patch.object(rig.tables, "verify_origin", wraps=rig.tables.verify_origin) as verify,
+        pytest.raises(ValueError, match="worker generation"),
+    ):
+        if returning:
+            worker.verify_return(rig.cut.recovery, PLAN, observe, approval_digest=APPROVAL)
+        else:
+            worker.switch(rig.cut.recovery, PLAN, observe, approval_digest=APPROVAL)
+    verify.assert_not_called()
+    observe.assert_not_called()
+    with pytest.raises(PermissionError):
+        rig.tables.state(DESTINATION)
+
+
+def test_substituted_writer_and_plan_cannot_consume_the_original_approval(
+    restore: tuple[IngressRig, MailReopening],
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    rig.tables.worker_generation = 9
+    routes = tuple((name, table, 9) for name, table, _ in TARGET.routes)
+    changed = replace(TARGET, routes=routes, streams=((DESTINATION_STREAM[0], routes[-1]),))
+    observe = Mock()
+    with pytest.raises(ValueError, match="PITR"):
+        worker.switch(
+            rig.cut.recovery, replace(PLAN, expected=changed), observe, approval_digest=APPROVAL
+        )
+    assert worker.evidence.read("switch/approval") is None
+    observe.assert_not_called()
+    rig.tables.worker_generation = 8
+    assert worker.switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL) == 3
+
+
+@pytest.mark.parametrize("step", [RestoreStep.DELIVERIES, RestoreStep.REFERENCES, SWITCH])
+def test_restart_without_validation_blocks_replay_and_switch(
+    restore: tuple[IngressRig, MailReopening], step: RestoreStep
+) -> None:
+    rig, mail = restore
+    rig.worker().reopen(mail)
+    rig.objects.mark_deleted(RUN.prefix + "validate/completed.json")
+    restarted = rig.worker()
+    observe = Mock()
+    with pytest.raises(ValueError, match="validation prerequisites"):
+        if step == SWITCH:
+            restarted.switch(rig.cut.recovery, PLAN, observe, approval_digest=APPROVAL)
+        else:
+            restarted.execute(step, observe)
+    observe.assert_not_called()
+    assert restarted.evidence.read("switch/approval") is None
+
+
+def test_return_requires_preserved_validation_before_observing_routes(
+    restore: tuple[IngressRig, MailReopening],
+) -> None:
+    rig, mail = restore
+    rig.worker().reopen(mail)
+    recovery = rig.cut.recovery
+    rig.worker().switch(recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+    rig.objects.mark_deleted(RUN.prefix + "validate/completed.json")
+    observe = Mock()
+    with pytest.raises(ValueError, match="validation prerequisites"):
+        rig.worker().verify_return(recovery, PLAN, observe, approval_digest=APPROVAL)
+    observe.assert_not_called()
+    with pytest.raises(PermissionError):
+        rig.tables.state(DESTINATION)

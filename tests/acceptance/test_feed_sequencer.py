@@ -23,7 +23,15 @@ from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
+from tests.acceptance.test_restore_orchestrator import POINT
+from tests.acceptance.test_restore_table import (
+    DESTINATION,
+    SOURCE,
+    _client,
+    _protected_destination,
+)
 from tests.fakes.memory_clock import MemoryClock
+from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
 
 pytestmark = pytest.mark.arch("§4.1 §6.1 §7.4 §17 P-11")
@@ -231,3 +239,49 @@ def test_replaced_lease_cannot_commit_or_remove_the_new_owner() -> None:
         assert FeedProjector(store, MemoryClock(NOW)).project(key, ENVIRONMENT) == 0
     assert store.get_strong(writer) and store.get_strong(key)
     assert store.get_strong(feed_head(TARGET)) is None
+
+
+@pytest.mark.parametrize("limit,first", [(100, 33), (99, 31)])
+def test_projection_reserves_writer_check_without_splitting_a_pair(limit: int, first: int) -> None:
+    store = MemoryStateStore(deferred_feed=True, transaction_limit=limit)
+
+    def submit(position: int) -> None:
+        document = DocumentProgress(TARGET, str(position), 1)
+        store.transact(append_feed(store, document, ACCEPTED, NOW))
+
+    tuple(map(submit, range(31)))
+    store.transact(
+        append_feed(
+            store,
+            FIRST,
+            ACCEPTED,
+            NOW + timedelta(seconds=1),
+            following=(SECOND, FiscalStatus.ORDER_HOLD),
+        )
+    )
+    projector = FeedProjector(store, MemoryClock(NOW))
+    assert projector.project(_pending(store)[0].key, ENVIRONMENT) == first
+    remaining = _pending(store)
+    assert sum(projector.project(group.key, ENVIRONMENT) for group in remaining) == 33 - first
+    assert len(_feed(store).changes(TARGET, None, 100).entries) == 33
+
+
+def test_rehearsal_projector_checks_generation_on_claim_and_publication() -> None:
+    store = MemoryStateStore(deferred_feed=True)
+    store.transact(append_feed(store, FIRST, ACCEPTED, NOW))
+    (group,) = _pending(store)
+    encoded = {
+        **key_fields(group.key),
+        **{field: serialize(value) for field, value in group.attributes.items()},
+    }
+    client = _client("")
+    recovery = _protected_destination(client, MemoryObjectStore())
+    recovery.validate(SOURCE, DESTINATION, POINT)
+    destination = recovery.state(DESTINATION)
+    client.get_item.side_effect = [{"Item": encoded}, {}]
+    client.query.return_value = {"Items": [encoded]}
+    assert FeedProjector(destination, MemoryClock(NOW)).project(group.key, ENVIRONMENT) == 1
+    claim, publication = client.transact_write_items.call_args_list
+    actions = publication.kwargs["TransactItems"]
+    assert claim.kwargs["TransactItems"][-1]["ConditionCheck"] == actions[-1]["ConditionCheck"]
+    assert any(action.get("Delete", {}).get("Key") == key_fields(group.key) for action in actions)

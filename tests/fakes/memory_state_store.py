@@ -13,20 +13,26 @@ from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
-from invoicing.ports.state.state_store import StateOperation
+from invoicing.ports.state.state_store import TRANSACTION_ITEM_LIMIT, StateOperation
 from invoicing.ports.state.state_value import StateValue
 from tests.fakes.scripted_write_conflicts import ScriptedWriteConflicts
 
-TRANSACTION_ITEM_LIMIT = 100
 DUE_PAGE_SIZE = 100
 
 
 class MemoryStateStore:
-    def __init__(self, *, deferred_feed: bool = False) -> None:
+    def __init__(
+        self, *, deferred_feed: bool = False, transaction_limit: int = TRANSACTION_ITEM_LIMIT
+    ) -> None:
+        self._transaction_limit = transaction_limit
         self.deferred_feed = deferred_feed
         self._items: dict[StateKey, StateItem] = {}
         self._lock = Lock()
         self._conflicts = ScriptedWriteConflicts()
+
+    @property
+    def transaction_limit(self) -> int:
+        return self._transaction_limit
 
     def arm_write_conflicts(self, count: int) -> None:
         with self._lock:
@@ -69,8 +75,10 @@ class MemoryStateStore:
         with self._lock:
             self._conflicts.raise_if_armed()
             keys = {operation.key for operation in operations}
-            if not 1 <= len(operations) <= TRANSACTION_ITEM_LIMIT or len(keys) != len(operations):
-                raise ValueError("Transaction requires 1 to 100 distinct item keys")
+            if not 1 <= len(operations) <= self.transaction_limit or len(keys) != len(operations):
+                raise ValueError(
+                    f"Transaction requires 1 to {self.transaction_limit} distinct item keys"
+                )
             if not all(self._allows(operation) for operation in operations):
                 raise PreconditionFailed("State transaction condition failed")
             replacements = {

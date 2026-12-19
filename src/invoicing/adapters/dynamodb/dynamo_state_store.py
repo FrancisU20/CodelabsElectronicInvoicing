@@ -1,7 +1,7 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
+from invoicing.adapters.dynamodb.rehearsal_writer import MAX_BUSINESS_ACTIONS, RehearsalWriter
 from invoicing.adapters.dynamodb.state_codec import SORT_KEY, key_fields, read_item, read_key
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
@@ -10,7 +10,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_range import StateRange
-from invoicing.ports.state.state_store import StateOperation
+from invoicing.ports.state.state_store import TRANSACTION_ITEM_LIMIT, StateOperation
 from invoicing.ports.write_conflict import WriteConflict
 
 from .transaction_item import transaction_item
@@ -38,6 +38,19 @@ class DynamoStateStore:
         self._writer = table if isinstance(table, RehearsalWriter) else None
         self._table = table if isinstance(table, str) else table.table
         self._metric = metric
+        self._writable: Callable[[], bool] | None = None
+
+    @classmethod
+    def recovery(
+        cls, client: "DynamoDBClient", table: str | RehearsalWriter, writable: Callable[[], bool]
+    ) -> "DynamoStateStore":
+        store = cls(client, table, deferred_feed=isinstance(table, RehearsalWriter))
+        store._writable = writable
+        return store
+
+    @property
+    def transaction_limit(self) -> int:
+        return MAX_BUSINESS_ACTIONS if self._writer else TRANSACTION_ITEM_LIMIT
 
     def get_strong(self, key: StateKey) -> StateItem | None:
         response = self._client.get_item(
@@ -96,6 +109,8 @@ class DynamoStateStore:
         return DuePage(tuple(map(read_key, response.get("Items", ()))), next_cursor)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
+        if self._writable is not None and not self._writable():
+            raise PermissionError("Inactive recovery writer")
         self._commit(self._writer.protect(operations) if self._writer else operations)
         if self._metric is not None and any(
             operation.key.partition_key.startswith(FEED_PREFIX) for operation in operations
