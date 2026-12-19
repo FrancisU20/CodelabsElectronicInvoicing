@@ -461,3 +461,5 @@
 §1.1 y §7.4 · `test_rehearsal_simulators_are_disconnected_and_partitioned` verifica dos simuladores con concurrencia cero, URL protegida, recursos propios y restricciones de partición diferenciadas. La evidencia del origen vacío y la separación de la preparación frente a las compuertas constan en [T5.15](../reports/T5.15.md).
 
 §1.2 y §7.4 · `test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package` y `test_simulator_execution_rejects_invalid_rehearsal_asset` cubren el activo exacto, la autorización de URL del SRI simulado y los límites del rol de despliegue aislado.
+
+§7.4 · `test_rehearsal_workers.py` comprueba la separación de las 18 funciones vinculadas y dos sin tabla, roles sin escritura, asignación única apagada, rechazo de una ruta de otra cuenta, región u origen, y rechazo del ensamblado pasivo como evidencia de SWITCH.
