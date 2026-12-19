@@ -21,6 +21,9 @@ class RehearsalWriter:
     def __post_init__(self) -> None:
         if (
             not fullmatch(r"[a-zA-Z0-9_.-]+-restore-" + self.run_id.hex, self.table)
+            or self.table.removesuffix("-restore-" + self.run_id.hex).endswith(
+                "-restore-" + self.run_id.hex
+            )
             or not fullmatch("[a-f0-9]{64}", self.identity)
             or type(self.generation) is not int
             or self.generation < 1
