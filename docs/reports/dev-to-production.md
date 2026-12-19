@@ -16,15 +16,15 @@ Los números de esta lista identifican trabajos de cierre. La [matriz de aceptac
 
 | Punto | Resultado | Evidencia y condición pendiente |
 |---|---|---|
-| 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [verificador de cambio y retorno](issue-232.md) con lectura de la ruta actual. Las 20 funciones coinciden con el inventario. Falta una generación verificable de trabajadores. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
+| 1. Recuperación formal | Parcial | [Dos copias técnicas](T5.15.md) y [verificador de cambio y retorno](issue-232.md) con lectura de la ruta actual. Las 20 funciones coinciden con el inventario. El control local de #242 está integrado. Ninguna de las 18 configuraciones con tabla declara una variable de generación. Falta acreditar procedencia, destino único y ensayo integral de recuperación con responsables y dictamen de 5c. No se ejecutó la conmutación |
 | 2. Custodia de firma | Comprobada en dev | [Alta, renovación, cambio y firma](issue-215.md). Dos facturas autorizadas por el simulador, una por modalidad. XML archivado y certificado verificados |
 | 3. Indisponibilidad prolongada | Comprobada con simulador | Dos horas reales de respuestas demoradas. Una recepción y recuperación automática. NO_MATCHES se comprobó por separado con reloj controlado |
 | 4. Alerta a los 60 minutos | Comprobada en dev | Alerta a los 3.624,799 segundos. Acción de CloudWatch correcta y entrega registrada por SNS |
 | 5. Corrección por API | Comprobada en dev | Revisión 2 autorizada con la misma clave fiscal. Repetición idempotente y perfil restituido |
 | 6. Fallo de correo y cuota | Comprobados en dos recorridos | Reentrega ambigua y resolución por evento en la aplicación desplegada. Agotamiento y recarga en almacenamiento aislado. El simulador de dev no consulta el saldo de Brevo. [P-13](T5.16.md) cubierto para dev |
 | 7. Bloqueo y expiración | Comprobados en dev | El cliente bloqueado no pudo emitir otro enlace. El anterior expiró en S3. Se verificó la recuperación del acceso |
-| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Se midió también la duración facturable de Lambda. [T4.27](T4.27.md) contrasta 19 minutos de DynamoDB con una referencia. Cost Explorer solo entregó datos diarios estimados. Falta conciliar consumo atribuible y tarifas aplicables |
-| 9. Aceptación integral | Abierta | [Revisión técnica](T5.16.md) con evidencia suficiente para 9 de 15 casos. Cinco requieren recuperación física y uno costo integral. Falta el dictamen del candidato |
+| 8. Costo por mil | Parcial | [Componente PUT](stage-4-dev-evidence.md) estimado en USD 0,06542 por mil. Se midió también la duración facturable de Lambda. [T4.27](T4.27.md) compara también 36 minutos con drenaje y referencia posterior, con distinta configuración del corte. Cost Explorer solo entregó datos diarios estimados. Falta conciliar consumo atribuible y tarifas aplicables |
+| 9. Aceptación integral | Abierta | [Revisión técnica](T5.16.md) con evidencia suficiente para 9 de 15 casos. Cinco requieren recuperación física y uno costo integral. El paquete comparado coincide con los archivos Python de `src/invoicing` de `0e56f30`. La revisión `8299b66` cambia o añade 19 archivos Python en ese directorio. Falta el dictamen del candidato |
 
 ## Evidencia anterior
 
