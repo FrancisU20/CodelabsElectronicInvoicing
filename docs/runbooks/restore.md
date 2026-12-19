@@ -165,3 +165,42 @@ El titular utiliza un dispositivo separado. El custodio externo administra el ve
 El alta acredita la vía de aprobación. Cada ejecución requiere después su propio expediente de FREEZE, VALIDATE, SWITCH y RETURN. Ante pérdida del dispositivo, revocar por el canal independiente y bloquear nuevas acciones hasta completar el alta de la nueva clave.
 
 Antes de reservar se consultan las dependencias en el diario del orquestador y el estado del ingreso en el inventario independiente. La pausa de FREEZE debe haber superado el tiempo de drenaje. Durante la ejecución el orquestador vuelve a verificar sus condiciones. Tratar únicamente COMPLETED como resultado terminado. Si la firma caduca antes de reanudar una validación, mantener el bloqueo y conciliar con el custodio. No sustituir la reserva. El custodio limita la vigencia al intervalo de operación acordado y debe verificar la generación de retorno en el cambio efectivo.
+
+### Prueba de posesión del titular sin autorizar operaciones
+
+Ejemplo para equipos con OpenSSH compatible con `ssh-keygen -Y`. Consultar el [manual de OpenSSH](https://man.openbsd.org/ssh-keygen.1). Usar un directorio privado nuevo en cada extremo. Si ya hay archivos del mismo nombre, detenerse. Preferir un dispositivo con presencia física. Para una clave de archivo en un equipo separado con disco cifrado, el titular ejecuta lo siguiente y establece una frase de paso única cuando se le solicite.
+
+```sh
+umask 077
+ssh-keygen -t ed25519 -C rehearsal-owner -f ./approval
+ssh-keygen -lf ./approval.pub
+```
+
+Enviar solo `approval.pub` al custodio. El custodio ejecuta el segundo comando sobre la copia y ambos cotejan toda la huella por llamada autenticada. El titular conserva `approval` y la frase de paso fuera del alcance del operador y el custodio. No usar el chat ni el repositorio para intercambiar archivos.
+
+El custodio comprueba que es una sola clave pública y que no ha sido revocada. En el directorio nuevo prepara un registro temporal exclusivo de alta. El custodio debe disponer del registro de revocaciones vigente en una ruta protegida indicada por REVOKED_KEYS. Si falta, detener el alta.
+
+```sh
+umask 077
+printf 'rehearsal-owner namespaces="invoicing-rehearsal-enrollment-v1" %s\n' "$(cat ./approval.pub)" > ./enrollment_signers
+test -r "${REVOKED_KEYS:?}" || exit 1
+printf 'ENROLLMENT ONLY %s\n' "$(openssl rand -hex 32)" > ./challenge.txt
+```
+
+El custodio registra el reto pendiente, su vencimiento y su destinatario por el canal independiente. Envía `challenge.txt` al titular. El titular comprueba que solo hay una línea con el prefijo de alta y 64 caracteres hexadecimales, confirma el reto con el custodio y firma en su dispositivo.
+
+```sh
+ssh-keygen -Y sign -f ./approval -n invoicing-rehearsal-enrollment-v1 ./challenge.txt
+```
+
+El titular devuelve únicamente `challenge.txt.sig`. El custodio contrasta la firma contra su archivo original y la lista vigente.
+
+```sh
+ssh-keygen -Y verify -f ./enrollment_signers -I rehearsal-owner -n invoicing-rehearsal-enrollment-v1 -r "${REVOKED_KEYS:?}" -s ./challenge.txt.sig < ./challenge.txt
+```
+
+Exigir salida exitosa, reto vigente y consumo único. Registrar la prueba de posesión por separado. La lista temporal no sirve para operaciones. Mantener cerradas las compuertas hasta comprobar la instalación, la separación administrativa y las denegaciones del alta independiente.
+
+### Simuladores para repetir un corte
+
+Para preparar la plantilla local usar `create_rehearsal_simulators(targets, names=SimulatorNames(source, run))` con los UUID contrastados del expediente. Conservar el mismo par en reintentos y una ejecución distinta por copia. Comprobar contra el inventario que ningún identificador se reutiliza para otro origen. La variante sin parámetros conserva la pila pasiva inicial. No reutilizar los permisos de esa pila ni conectar el remitente ordinario a los recursos de ensayo. Antes de instalar se requiere revisar el diff, los permisos y las rutas por ejecución.

@@ -1,6 +1,7 @@
 from json import dumps
 from pathlib import Path
 from typing import cast
+from uuid import UUID
 
 import pytest
 from aws_cdk import App, Stack, Stage
@@ -10,6 +11,7 @@ from infra.deployment_names import DEV_SIMULATOR_FUNCTIONS, DEV_SIMULATORS
 from infra.rehearsal_simulators import create_rehearsal_simulators
 from infra.settings import SETTINGS_VARIABLE, Targets
 from infra.simulator_bootstrap_policy import simulator_execution_policy
+from infra.simulator_names import SimulatorNames
 
 
 @pytest.mark.arch("§1.1")
@@ -174,3 +176,67 @@ def test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package() -> No
 def test_simulator_execution_rejects_invalid_rehearsal_asset(asset: str) -> None:
     with pytest.raises(ValueError, match="package"):
         simulator_execution_policy("1" * 12, "us-east-1", rehearsal_asset=asset)
+
+
+@pytest.mark.arch("§1.1 §7.4")
+@pytest.mark.parametrize(("source", "run"), [(0, 1), (1, 0), (1, 1)])
+def test_rehearsal_rejects_missing_or_reused_simulator_identity(source: int, run: int) -> None:
+    with pytest.raises(ValueError, match="distinct simulator run"):
+        SimulatorNames(UUID(int=source), UUID(int=run))
+
+
+@pytest.mark.arch("§1.1 §7.4")
+def test_same_cut_simulators_separate_state_receipts_and_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    example = Path(__file__).resolve().parents[3] / "infra" / "targets.example.json"
+    monkeypatch.setenv(SETTINGS_VARIABLE, example.read_text())
+    targets = Targets.from_environment()
+    first, second = UUID(int=2), UUID(int=3)
+
+    def inventory(run: UUID, other: UUID) -> None:
+        names = SimulatorNames(UUID(int=1), run)
+        app = create_rehearsal_simulators(targets, names=names)
+        stack = app.node.find_child(names.stack)
+        assert isinstance(stack, Stack) and stack.account == targets.dev_account
+        template = Template.from_stack(stack)
+        contents = dumps(template.to_json())
+        assert all(
+            value not in contents
+            for value in (
+                other.hex,
+                "invoicing-dev",
+                "Fn::ImportValue",
+                "invoicing-rehearsal-simulators",
+            )
+        )
+        template.resource_count_is("AWS::Lambda::Permission", 0)
+        template.resource_count_is("AWS::Lambda::EventSourceMapping", 0)
+        template.has_resource_properties("AWS::Lambda::Url", {"AuthType": "AWS_IAM"})
+        template.has_resource_properties(
+            "AWS::DynamoDB::Table", {"TableName": names.stack, "DeletionProtectionEnabled": True}
+        )
+        template.has_resource_properties("AWS::S3::Bucket", {"BucketName": names.receipts})
+        assert run.hex in names.receipts and len(names.receipts) <= 63
+        _assert_passive_channels(template, names)
+
+    inventory(first, second)
+    inventory(second, first)
+
+
+def _assert_passive_channels(template: Template, names: SimulatorNames) -> None:
+    def check(name: str) -> None:
+        assert names.run.hex in name and len(name) <= 64
+        template.has_resource_properties("AWS::IAM::Role", {"RoleName": name})
+        template.has_resource_properties(
+            "AWS::Logs::LogGroup", {"LogGroupName": f"/aws/lambda/{name}"}
+        )
+        template.has_resource_properties(
+            "AWS::Lambda::Function", {"FunctionName": name, "ReservedConcurrentExecutions": 0}
+        )
+
+    check(names.function("email"))
+    check(names.function("sri"))
+    policies = template.find_resources("AWS::IAM::Policy")
+    assert len(policies) == 2
+    assert all(_isolated_policy(name, dumps(policy)) for name, policy in policies.items())
