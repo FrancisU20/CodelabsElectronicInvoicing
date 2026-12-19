@@ -5,6 +5,8 @@ import pytest
 
 from invoicing.adapters.recovery.stage2_package import FUNCTION, MAPPING, TABLE, read_package
 from invoicing.adapters.recovery.stage2_topology import Stage2Topology
+from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.ports.services.ingress_mode import IngressMode
 
 pytestmark = pytest.mark.arch("§7.4 §17 P-12")
 PREFIX = "synthetic-"
@@ -14,6 +16,20 @@ NAMES = (*WORKERS, "ride-generator")
 FUNCTIONS = tuple(PREFIX + name for name in NAMES)
 DESTINATION = "restored"
 STREAM = "destination-stream"
+SOURCE = "source"
+GENERATION = "SYNTHETIC_GENERATION"
+LATEST = "$LATEST"
+ROUTES = tuple((name, DESTINATION, 8) for name in WORKERS)
+INVENTORY = SwitchInventory(
+    routes=ROUTES,
+    streams=((STREAM, ROUTES[-1]),),
+    ingress_generation=4,
+    ingress_mode=IngressMode.S3_THEN_TABLE,
+    previous_writers=0,
+    unpublished_events=0,
+    admissions_paused=True,
+    sweep_paused=True,
+)
 
 
 def _template(consumer: str = PUBLISHER) -> bytes:
@@ -41,8 +57,8 @@ def _functions(names: tuple[str, ...], stream: str) -> Mock:
     client = Mock()
     functions = Mock()
     functions.paginate.return_value = [
-        {"Functions": [{"FunctionName": name} for name in names[:-1]]},
-        {"Functions": [{"FunctionName": names[-1]}]},
+        {"Functions": [{"FunctionName": name, "Version": LATEST} for name in names[:-1]]},
+        {"Functions": [{"FunctionName": names[-1], "Version": LATEST}]},
     ]
     mappings = Mock()
     mappings.paginate.return_value = [
@@ -61,10 +77,13 @@ def _functions(names: tuple[str, ...], stream: str) -> Mock:
         {
             "FunctionName": name,
             "FunctionArn": name,
+            "Version": LATEST,
             "State": "Active",
             "LastUpdateStatus": "Successful",
             "Environment": {
-                "Variables": {} if name == PREFIX + "ride-generator" else {TABLE: DESTINATION}
+                "Variables": {}
+                if name == PREFIX + "ride-generator"
+                else {TABLE: DESTINATION, GENERATION: "8"}
             },
         }
         for name in names
@@ -78,7 +97,7 @@ def test_package_and_live_topology_require_the_declared_consumer() -> None:
     package = read_package(_template(), PREFIX)
     assert package.workers == frozenset(WORKERS)
     topology = Stage2Topology(_functions(FUNCTIONS, STREAM), lambda: FUNCTIONS, PREFIX)
-    topology.verify(package, DESTINATION, STREAM)
+    topology.verify(package, SOURCE, INVENTORY, GENERATION)
 
 
 @pytest.mark.parametrize(
@@ -95,7 +114,7 @@ def test_topology_rejects_drift_across_pages(
     package = read_package(_template(), PREFIX)
     topology = Stage2Topology(_functions(names, stream), lambda: FUNCTIONS, PREFIX)
     with pytest.raises(ValueError, match=failure):
-        topology.verify(package, DESTINATION, STREAM)
+        topology.verify(package, SOURCE, INVENTORY, GENERATION)
 
 
 def test_topology_propagates_denied_configuration_read() -> None:
@@ -104,7 +123,7 @@ def test_topology_propagates_denied_configuration_read() -> None:
     package = read_package(_template(), PREFIX)
     topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
     with pytest.raises(PermissionError):
-        topology.verify(package, DESTINATION, STREAM)
+        topology.verify(package, SOURCE, INVENTORY, GENERATION)
 
 
 @pytest.mark.parametrize(
@@ -116,7 +135,7 @@ def test_topology_requires_stable_function_revisions(field: str, value: str) -> 
     client.get_function_configuration.side_effect = [{**first, field: value}, *rest]
     topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
     with pytest.raises(ValueError, match="Unstable"):
-        topology.verify(read_package(_template(), PREFIX), DESTINATION, STREAM)
+        topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
 
 
 def test_topology_detects_old_stream_using_qualified_publisher() -> None:
@@ -127,4 +146,61 @@ def test_topology_detects_old_stream_using_qualified_publisher() -> None:
     )
     topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
     with pytest.raises(ValueError, match="stream mapping"):
-        topology.verify(read_package(_template(), PREFIX), DESTINATION, STREAM)
+        topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
+
+
+@pytest.mark.parametrize("generation", [None, "7", "08", "4"])
+def test_worker_generation_must_match_independently_of_ingress(generation: str | None) -> None:
+    client = _functions(FUNCTIONS, STREAM)
+    first, *remaining = client.get_function_configuration.side_effect
+    variables = first["Environment"]["Variables"]
+    if generation is None:
+        del variables[GENERATION]
+    else:
+        variables[GENERATION] = generation
+    client.get_function_configuration.side_effect = [first, *remaining]
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    with pytest.raises(ValueError, match="worker generation"):
+        topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
+
+
+@pytest.mark.parametrize(
+    ("name", "table", "version"),
+    [
+        (PREFIX + "api", DESTINATION, "1"),
+        (PREFIX + "ride-generator", SOURCE, "1"),
+        ("external", SOURCE, LATEST),
+        ("external", f"synthetic:table/{SOURCE}", LATEST),
+        ("external", f"synthetic:table/{DESTINATION}", LATEST),
+    ],
+)
+def test_previous_or_external_writers_block_switch(name: str, table: str, version: str) -> None:
+    client = _functions(FUNCTIONS, STREAM)
+    pages = client.get_paginator("list_functions").paginate.return_value
+    pages.append({"Functions": [{"FunctionName": name, "Version": version}]})
+    current = list(client.get_function_configuration.side_effect)
+    previous = {
+        **current[0],
+        "FunctionName": name,
+        "FunctionArn": name,
+        "Version": version,
+        "Environment": {"Variables": {TABLE: table, GENERATION: "8"}},
+    }
+    client.get_function_configuration.side_effect = [*current, previous]
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    with pytest.raises(ValueError, match="table consumer"):
+        topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
+
+
+def test_stateless_published_version_requires_qualified_read() -> None:
+    client = _functions(FUNCTIONS, STREAM)
+    listing = client.get_paginator("list_functions").paginate
+    name = PREFIX + "ride-generator"
+    listing.return_value.append({"Functions": [{"FunctionName": name, "Version": "2"}]})
+    current = list(client.get_function_configuration.side_effect)
+    published = {**current[-1], "Version": "2"}
+    client.get_function_configuration.side_effect = [*current, published]
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
+    listing.assert_called_once_with(FunctionVersion="ALL")
+    client.get_function_configuration.assert_called_with(FunctionName=name, Qualifier="2")

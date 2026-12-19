@@ -42,11 +42,17 @@ PACKAGE = SwitchPackage(
 )
 
 
-def _verify_topology(package: SwitchPackage, table: str, stream: str) -> None:
+def _verify_topology(
+    package: SwitchPackage, source: str, inventory: SwitchInventory, generation_key: str
+) -> None:
+    assert generation_key == "SYNTHETIC_GENERATION"
+    assert source == SOURCE and inventory == TARGET
+    table = inventory.require_target(RUN.generation + 1)
+    stream = package.require_routes(inventory)
     assert package == PACKAGE and table == DESTINATION and stream == DESTINATION_STREAM[0]
 
 
-PLAN = SwitchPlan(PACKAGE, TARGET, _verify_topology)
+PLAN = SwitchPlan(PACKAGE, TARGET, "SYNTHETIC_GENERATION", _verify_topology)
 
 
 def test_switch_requires_catch_up_and_immutable_approval(
@@ -312,3 +318,17 @@ def test_live_topology_is_required_after_a_completed_switch(
     denied = replace(PLAN, verify_topology=Mock(side_effect=PermissionError))
     with pytest.raises(PermissionError):
         rig.worker().switch(rig.cut.recovery, denied, lambda: TARGET, approval_digest=APPROVAL)
+
+
+def test_completed_switch_rejects_generation_key_substitution(
+    restore: tuple[IngressRig, MailReopening],
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    worker.switch(rig.cut.recovery, PLAN, lambda: TARGET, approval_digest=APPROVAL)
+    changed = replace(PLAN, generation_key="OTHER_SETTING")
+    with pytest.raises(ValueError, match="Conflicting"):
+        worker.switch(rig.cut.recovery, changed, lambda: TARGET, approval_digest=APPROVAL)
+    with pytest.raises(ValueError, match="Conflicting"):
+        worker.verify_return(rig.cut.recovery, changed, Mock(), approval_digest=APPROVAL)
