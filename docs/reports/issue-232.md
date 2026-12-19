@@ -20,12 +20,33 @@ Este diseño y su modelo en memoria no alteran la aplicación, las políticas ni
 - Antes del primer trabajo nuevo se puede evaluar el retorno solo con prueba de cero admisiones, cero escrituras nuevas de negocio y cero efectos sin conciliar. Pausar y drenar de nuevo correo, reconciliar g+1 y verificar el origen con el mismo contrato y una generación vigente antes de abrir. Conservar las evidencias.
 - Una decisión COMMITTED basta para impedir el retorno directo, aunque el feed siga vacío. Si se escribió en destino, conservar el diario y recuperar hacia delante desde un corte nuevo.
 
-## Verificación y límites
+## Verificación inicial en memoria
 
-`test_restore_switch.py` usa el orquestador real y dobles sintéticos. Prueba el orden de CATCH_UP y SWITCH, el rechazo de autorización ausente o sustituida y el reintento tras un inventario parcial. El modelo `SwitchInventory` representa tres funciones y un stream para aislar las reglas de comparación. La comprobación posterior al conteo y la decisión de retorno existen solo en las pruebas. La captura real de evidencia, la rotación y la exclusión de escritores siguen pendientes.
+`test_restore_switch.py` usa el orquestador real y dobles sintéticos. Prueba el orden de CATCH_UP y SWITCH, el rechazo de autorización ausente o sustituida y el reintento tras un inventario parcial. El modelo `SwitchInventory` representa tres funciones y un stream para aislar las reglas de comparación. En esta primera versión, la comprobación posterior al conteo y la decisión de retorno existían solo en pruebas. La captura real de evidencia, la rotación y la exclusión de escritores siguen pendientes.
 
 En cada copia independiente pasaron los 24 casos antes de mutar el modelo. Omitir las rutas produjo cuatro fallos. Comparar solo el origen del stream produjo dos. Ignorar los escritores anteriores produjo dos. Ignorar las admisiones comprometidas produjo dos. Omitir la verificación de inventario antes del retorno produjo uno.
 
 ## Preguntas para el arquitecto
 
 Antes de implementar, definir cómo seleccionar el destino y excluir de forma efectiva una generación obsoleta en cada canal, cómo demostrar el drenaje y quién custodia el inventario aprobado. El ensayo formal requiere dictamen de 5c, responsables, autorizaciones y entorno aislado con ERP simulado. No reutilizar copias sin evidencia contemporánea de procedencia.
+
+
+## Implementación del verificador · §7.4
+
+El [orquestador](../../src/invoicing/application/restore/restore_orchestrator.py) reserva SWITCH para su método específico. La entrada genérica ya no acepta callbacks para ese paso. El llamador aporta la misma restauración, el plan revisado, una función de observación y la huella de la tercera aprobación. El [inventario](../../src/invoicing/application/restore/switch_inventory.py) se trasladó de los dobles a la aplicación. El cambio afecta al consumidor interno de pruebas. No modifica la API de facturación.
+
+La aprobación y la huella del inventario se fijan juntas antes de registrar el inicio. El orden de enumeración no altera la huella. La verificación exige destino de la ejecución, generación de ingreso g+1, barrido, generación uniforme de trabajadores y coincidencia de rutas y asignaciones. Se revalida la procedencia física mediante el control de #225 y se lee el estado de correo sin caché. Se registra por observación obtenida una huella, la hora y el resultado de la comparación. Un fallo de lectura se propaga. Una reanudación exige los controles actuales aun después de completar el paso. Las aprobaciones históricas sin inventario asociado no son compatibles.
+
+En siete copias independientes pasaron primero los 33 casos de conmutación. Los fallos detectados al modificar la verificación fueron los siguientes.
+
+| Alteración | Casos que fallaron |
+|---|---:|
+| Omitir la relectura al completar | 18 |
+| Leer el control de correo con caché | 1 |
+| Omitir la verificación del origen físico | 1 |
+| Desvincular inventario y aprobación | 1 |
+| Ignorar las asignaciones de Streams | 5 |
+| Ignorar los escritores anteriores | 2 |
+| Permitir el retorno tras una admisión comprometida | 2 |
+
+La aplicación depende de que Operaciones entregue un inventario independiente y completo y de que la función de observación lea el estado efectivo. El código no cambia rutas ni suspende consumidores. El control de retorno evalúa una fotografía y los conteos aportados, sin ejecutar la reversión. Quedan pendientes la integración de infraestructura, la lectura operativa de generaciones y el ensayo físico. No desplegar la versión anterior para reanudar una ejecución iniciada con este control. Conservar el expediente y mantener la congelación si no se puede verificar.

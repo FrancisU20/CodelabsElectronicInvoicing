@@ -56,4 +56,22 @@ Se preparó un emisor sintético sin permiso de emisión y sin certificado regis
 
 Se comprobó la vigencia del DER localmente. El rechazo genérico es compatible con la ausencia de constancia y por sí solo no identifica la rama interna. No aparecieron versiones, auditorías ni aprobaciones en la partición correspondiente. Se verificó la deshabilitación de los dos perfiles nuevos y sus dos concesiones. Se conservó el perfil sintético aislado. No se transmitieron claves privadas ni contraseñas de firma. No se modificaron certificados de otros emisores ni IAM.
 
-La activación, rotación y cambio de modalidad siguen pendientes de constancias independientes de representación y drenaje. Estos rechazos no acreditan la firma en dev.
+En ese primer ensayo la activación, rotación y cambio de modalidad quedaron pendientes de las constancias de representación y drenaje. El ensayo posterior se detalla a continuación. Estos rechazos no acreditan la firma en dev.
+
+## Alta, renovación y paso al cliente · AWS dev, 19 de diciembre de 2026 UTC
+
+Se comprobó por STS el destino de dev y se cotejaron los simuladores. El emisor aislado tenía solo su identificador fiscal sintético, sin acceso de emisión, versiones ni constancias previas. Se verificaron tres certificados de ensayo autofirmados de 90 días, sus firmas propias y vigencia. Tras la revisión independiente del responsable se registraron tres constancias CERT limitadas al emisor, modalidad y huella durante una hora. No representan una cadena de confianza fiscal.
+
+| Operación por API | Resultado observado |
+|---|---|
+| Alta en custodia de Codelabs | prepare, upload, password y activate devolvieron 200. Versión activa y huella esperada, política 1 |
+| Renovación en Codelabs | Las cuatro operaciones devolvieron 200. Otra versión y huella, política 1 |
+| Pausa | 200. La pausa almacenada coincidió con la respuesta |
+| Cambio al cliente tras acreditar el drenaje | prepare y activate devolvieron 200. Se comprobó la firma del desafío y la versión activa con la tercera huella, política 2 y pausa retirada |
+| Consulta del conector | 200 y sin solicitudes pendientes |
+
+Se verificaron antes de aprobar el drenaje y otra vez antes de registrar DRAIN la ausencia de permisos de emisión, claves de negocio y de lote, versiones de objetos o marcadores en el diario de admisión del emisor y solicitudes de firma. La partición de custodia solo contenía dos versiones y nueve auditorías. El responsable aprobó el drenaje de esa pausa. La constancia quedó limitada a 15 minutos y se vinculó mediante una condición sobre el perfil pausado.
+
+Los accesos de administración y conector se habilitaron por separado durante las operaciones correspondientes. Al terminar se comprobaron deshabilitados los dos perfiles técnicos y sus dos concesiones. Se conservan las dos versiones cifradas de ensayo en custodia de Codelabs. La clave privada del cliente se usó solo en memoria para responder al desafío y se descartó al cerrar el proceso. El perfil sintético quedó en modalidad cliente sin acceso de emisión. Para otro ensayo de firma se necesita renovar ese material.
+
+No se emitió una factura con ese perfil. El desafío acredita posesión de la clave y deja pendiente la prueba de firma de un comprobante completo por las dos modalidades en dev. No hubo cambios en IAM ni en los certificados de otros emisores.

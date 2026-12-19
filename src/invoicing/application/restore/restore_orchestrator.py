@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 from json import loads
 from re import fullmatch
+from uuid import uuid4
 
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.restore.freeze_proof import FreezeProof
@@ -11,6 +12,7 @@ from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
+from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.table_restore import TableRestore
 from invoicing.domain.hashing.canonical_json import canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
@@ -130,9 +132,66 @@ class RestoreOrchestrator:
         ):
             raise ValueError("Provider opened without recovery evidence")
 
+    def switch(
+        self,
+        recovery: TableRestore,
+        expected: SwitchInventory,
+        observe: Callable[[], SwitchInventory],
+        *,
+        approval_digest: str,
+    ) -> int:
+        table = expected.require_target(self.run.generation + 1)
+        if table != recovery.destination or recovery.run != self.run:
+            raise ValueError("Wrong switch destination")
+        plan = expected.digest()
+
+        def verify() -> int:
+            if self._count(RestoreStep.TABLE) is None:
+                raise ValueError("Missing table restore")
+            self._bind_table(recovery)
+            if self._count(RestoreStep.SWITCH) is not None and not self.evidence.read(
+                "switch/verified"
+            ):
+                raise ValueError("Missing switch verification")
+            count = self._observe_switch(expected, observe)
+            self.evidence.bind("switch/verified", {"digest": plan, "count": count})
+            return count
+
+        return self._execute(RestoreStep.SWITCH, verify, approval_digest, plan=plan)
+
+    def _observe_switch(
+        self, expected: SwitchInventory, observe: Callable[[], SwitchInventory]
+    ) -> int:
+        observed = observe()
+        control = self._controls.read_current_email_control()
+        verified = False
+        try:
+            if (
+                control.ingress_generation != expected.ingress_generation
+                or control.ingress_mode != IngressMode.S3_THEN_TABLE
+                or control.mode != EmailControlMode.OPEN
+                or not control.ses_enabled
+                or not control.brevo_enabled
+            ):
+                raise ValueError("Unsafe switch ingress")
+            count = observed.verify(expected)
+            verified = True
+            return count
+        finally:
+            self.evidence.bind(
+                f"switch/observations/{uuid4().hex}",
+                {
+                    "at": self._clock.now().isoformat(),
+                    "digest": observed.digest(),
+                    "verified": verified,
+                },
+            )
+
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""
     ) -> int:
+        if step == RestoreStep.SWITCH:
+            raise ValueError("Use switch with a live inventory")
         if step == RestoreStep.FREEZE:
             raise ValueError("Use freeze with evidence")
         if step == RestoreStep.CUTOVER:
@@ -141,16 +200,22 @@ class RestoreOrchestrator:
             raise ValueError("Use reopen after C1 prerequisites")
         return self._execute(step, apply, approval_digest)
 
-    def _execute(self, step: RestoreStep, apply: Callable[[], int], approval: str) -> int:
+    def _execute(
+        self, step: RestoreStep, apply: Callable[[], int], approval: str, *, plan: str = ""
+    ) -> int:
         if step in MANUAL and not fullmatch("[a-f0-9]{64}", approval):
             raise ValueError("Missing manual approval digest")
         self._bind_run()
         if any(self._count(required) is None for required in DEPENDENCIES[step]):
             raise ValueError("Incomplete restore prerequisites")
-        if step in MANUAL:
+        if step == RestoreStep.SWITCH:
+            self.evidence.bind("switch/approval", {"digest": approval, "plan": plan})
+        elif step in MANUAL:
             self.evidence.bind(f"{step}/approval", {"digest": approval})
         completed = self._count(step)
         if completed is not None:
+            if step == RestoreStep.SWITCH and apply() != completed:
+                raise ValueError("Conflicting restore counts")
             return completed
         if step not in (RestoreStep.CUTOVER, RestoreStep.CATCH_UP, RestoreStep.SWITCH):
             self._require_pause()
