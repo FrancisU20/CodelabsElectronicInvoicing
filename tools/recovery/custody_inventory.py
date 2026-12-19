@@ -1,0 +1,23 @@
+from typing import Protocol
+
+from invoicing.application.restore.freeze_proof import FreezeProof
+from invoicing.application.restore.restore_orchestrator import ReturnReading
+from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.ports.services.email_control import EmailControl
+from tools.recovery.approval import Approval
+
+
+class CustodyInventory(Protocol):
+    def current(self) -> Approval: ...
+
+    def read_current_email_control(self) -> EmailControl: ...
+
+    def table_identity(self, table: str) -> str: ...
+
+    def freeze_proof(self) -> FreezeProof: ...
+
+    def switch_reading(self) -> SwitchInventory: ...
+
+    def return_reading(self) -> ReturnReading: ...
+
+    def restore_source(self, approval: Approval) -> None: ...
