@@ -27,3 +27,15 @@ Antes de reutilizar la pila se exige la conciliación del intervalo, el drenaje 
 Cada ejecución usa colas independientes. Se conserva el plazo de visibilidad del trabajador y el límite de recepciones del servicio. Se separa la creación de las colas de la asignación de consumidores porque esta última también concede permisos. Las cinco colas de fallos de trabajo admiten como origen únicamente su cola correspondiente. La de fallos del stream no acepta otras colas como origen. En preparación se deniegan las operaciones de mensajes, purga e inicio de movimiento en las once colas.
 
 El nombre de ejecución determina el inventario. El expediente vincula por separado la identidad física del origen con la ejecución. Las alarmas locales de mensajes visibles carecen de suscripciones en la fase inerte. No se puede habilitar tráfico sin revisar las acciones, el aislamiento de efectos, las asignaciones y el drenaje. La segunda ejecución requiere su propio control.
+
+## Aprobaciones exclusivas del titular
+
+Se adopta para el ensayo una autorización distinta por ejecución y compuerta. El titular revisa el expediente y firma desde un dispositivo que el operador no controla. La clave de aprobación es independiente de la firma fiscal. Preferir un dispositivo que requiera presencia física y no permita exportar la clave. Dos permisos federados del mismo usuario no acreditan una aprobación independiente.
+
+Un custodio externo al operador verifica la firma, la identidad, la vigencia y el contenido contra un expediente de versión fija. El registro inicial de la clave pública, su huella, la revocación y la sustitución requieren un canal independiente. El operador no puede elegir la lista de claves ni administrar el verificador. Este debe rechazar claves retiradas, autorizaciones ajenas a la ejecución y cambios de evidencia. Quedan fuera del repositorio y del chat las claves, firmas y expedientes operativos.
+
+El custodio es la única autoridad que registra y consume una autorización. El ejecutor recupera una constancia vinculada al efecto exacto. Un reintento lee su resultado y revalida el destino antes de continuar. La firma de SWITCH sigue vinculada al plan usado por `verify_return`. Autorizar el retorno efectivo exige una nueva firma RETURN, tras observar el estado de ambas rutas y la ausencia de compromisos y efectos pendientes.
+
+La protección debe impedir que el operador sustituya código, permisos o claves del custodio, lo suplante, registre constancias o invoque directamente el efecto. Acreditar la separación también frente al acceso administrativo y a las sesiones capaces de cambiar los controles de la organización. La política del primer transporte solo protege sus recursos. No satisface este requisito de custodia.
+
+El diseño queda pendiente de implantación y prueba de denegaciones. Hoy `RestoreOrchestrator` comprueba el formato y conserva el digest. Esa comprobación no autentica a quien aprueba y no impide por sí sola una ejecución directa.
