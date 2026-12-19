@@ -232,7 +232,7 @@ class RestoreOrchestrator:
         self._bind_table(recovery)
         stream = plan.package.require_routes(plan.expected)
         recovery.tables.require_stream(recovery.destination, stream)
-        plan.verify_topology(plan.package, recovery.destination, stream)
+        plan.verify_topology(plan.package, recovery.source, plan.expected, plan.generation_key)
         completed = self._count(RestoreStep.SWITCH)
         if completed is not None and self.evidence.read("switch/verified") != canonical_json_bytes(
             {"digest": plan.expected.digest(), "count": completed}

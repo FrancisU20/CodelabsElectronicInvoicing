@@ -10,7 +10,8 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 class SwitchPlan:
     package: SwitchPackage
     expected: SwitchInventory
-    verify_topology: Callable[[SwitchPackage, str, str], None]
+    generation_key: str
+    verify_topology: Callable[[SwitchPackage, str, SwitchInventory, str], None]
 
     def require_target(self, generation: int) -> str:
         table = self.expected.require_target(generation)
@@ -21,5 +22,6 @@ class SwitchPlan:
         return {
             "digest": approval_digest,
             "plan": self.expected.digest(),
+            "generationKey": self.generation_key,
             "package": self.package.digest,
         }

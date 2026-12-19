@@ -64,3 +64,23 @@ El retorno exige la misma ejecución y aprobación, SWITCH completado, revisión
 En nueve copias independientes pasaron primero los 73 casos de tabla, conmutación y paquete. Omitir la lectura de topología, ignorar la forma del resultado de retorno, aceptar el estado de correo equivocado, omitir cobertura del paquete, ignorar el origen físico del stream, admitir actualizaciones en curso, ignorar alias o no registrar observaciones produjo un fallo por mutación. Omitir la verificación de un paso ya completado produjo 21 fallos. La suite local sin integración pasó con 1.442 casos, formato, Ruff, mypy estricto y síntesis CDK. Las pruebas locales no acreditan capacidad ni conmutación en AWS.
 
 El [diagnóstico de dev](T5.15.md) verificó las rutas actuales. No hay una fuente desplegada de generación de trabajadores ni una barrera demostrada de exclusión de escritores anteriores. Queda prohibido completar la observación con valores del inventario esperado. No se ejecutó SWITCH ni se modificaron las tablas, permisos, controles de correo o rutas.
+
+## Generación de trabajadores y versiones publicadas
+
+La lectura de la última configuración dejaba fuera versiones publicadas que aún podían escribir. El [adaptador de topología](../../src/invoicing/adapters/recovery/stage2_topology.py) enumera todas las versiones paginadas y consulta cada configuración con su calificador. Comprueba la generación de cada trabajador con estado contra la ruta aprobada. Rechaza versiones adicionales de esos trabajadores y referencias externas al origen o destino por nombre o identificador completo. Permite versiones sin tabla del mapper. El [plan](../../src/invoicing/application/restore/switch_plan.py) vincula el nombre de la variable a la aprobación para impedir su sustitución al reanudar o evaluar el retorno. Los expedientes anteriores sin ese campo quedan bloqueados.
+
+La revisión detectó dos casos reproducibles, la referencia completa de tabla y la sustitución del nombre de la variable. Se comprobó la corrección con referencias sintéticas a ambas tablas y una reanudación y evaluación de retorno con otra clave. Cada mutación se ejecutó en una copia independiente después de pasar los 61 controles de conmutación y paquete.
+
+| Mutación | Fallos |
+|---|---:|
+| Omitir la clave de generación en la aprobación | 1 |
+| Comparar solo nombres simples | 2 |
+| Ignorar la generación de los trabajadores | 4 |
+| Permitir una versión publicada del trabajador | 1 |
+| Buscar consumidores externos solo por el nombre simple del destino | 3 |
+| Omitir la enumeración de todas las versiones | 1 |
+| Consultar siempre la última versión | 1 |
+
+La [guía](../runbooks/restore.md) conserva el requisito de evidencia independiente de drenaje. Una lectura de configuración no impide escrituras en curso. Continúan pendientes la marca efectiva de generación, la exclusión operativa de escritores y los ensayos aislados. Sin cambios en AWS. Las pruebas locales no demuestran capacidad ni recuperación en AWS.
+
+Pasaron Ruff, formato, mypy estricto, 1.453 pruebas locales sin integración y síntesis CDK con destinos de ejemplo.
