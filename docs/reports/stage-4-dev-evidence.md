@@ -449,3 +449,86 @@ Al resintetizar `4f88466` se comprobó que el contenido de aplicación coincidí
 **Lote al corte previo.** 480 AUTHORIZED, 9.517 ORDER_HOLD y 3 SUBMITTING. Se observaron 481 recepciones y el feed en 22.878. Cursores de serie en 154, 96, 107 y 127. De las doce colas, issue-bulk tenía cinco visibles, cero en vuelo y cero retrasados. Su DLQ tenía cuatro visibles y la del reconciliador 30. Las otras nueve estaban vacías. Sin recepción de mensajes ni intervención sobre las colas.
 
 **Pendiente de revisión.** Validar si el alcance del segundo despliegue admite los dos cambios de código adicionales, la sustitución de la versión y el cambio del alias. Quedan pendientes las verificaciones posteriores, la aceptación de H-R9, H-R11 y H-R12 en dev y el cierre del lote. Ninguna prueba local demuestra capacidad en AWS.
+
+### Segundo despliegue de dev · Stage 2 · 16/12/2026
+
+**Alcance autorizado.** Francisco aceptó las diferencias de #207, fusionado como `12387bc`. Para esta recuperación se admiten cambios de código, versión o alias de funciones existentes en dev. Detienen el despliegue los cambios imprevistos de permisos, datos, colas o configuración y cualquier baja salvo una versión antigua de función. Las condiciones de parada de las ventanas se mantienen.
+
+**Aplicación.** STS confirmó dev. Se usó el worktree limpio de `9bbbd65f1249421365d6017520984be9a4c25923` y el mismo ensamblado de CDK 2.1149.0 comparado en #207. Se repitió el cotejo con las plantillas originales antes de ejecutar el despliegue exclusivo de DevStage/invoicing-dev-stage2. Se confirmaron los cambios de código de las 19 funciones, la sustitución de la versión del adaptador, su alias y los cambios previstos de recursión, reserva, variable y alarmas. Sin diferencias de IAM, datos, colas, Foundation, OIDC ni simuladores.
+
+CloudFormation confirmó UPDATE_COMPLETE a las 18:44:12 UTC. La plantilla original posterior coincidió íntegramente con el ensamblado. El alias active pasó de 11 a 12. Se retiró la versión anterior.
+
+| Verificación en dev | Resultado |
+|---|---|
+| Mapping issue-bulk | Mismo UUID `67beea90-9e0c-400f-98d6-de769cdc0ec9`, Disabled y concurrencia máxima 2 antes, en los sondeos durante el despliegue y después |
+| ReconcileDue | Misma regla `invoicing-dev-stage2-ReconcileDueC5A21BB0-0UNctQhskHK8`, DISABLED en los mismos controles |
+| GetFunctionRecursionConfig | Allow en reconciler, batch-importer, admission-sweeper, issue-interactive, issue-bulk y authorization-poller |
+| Reconciliador | Reserva 6 y RECONCILE_FANOUT 4 |
+| AdmissionSweepErrors, AdmissionSweepFailure, BulkBacklog, ReconcilePositionDeferred y reconcilerThrottled | Cinco creadas, cada una con una acción habilitada. Las cinco en OK a las 18:46 UTC |
+
+### Primera ventana tras el segundo despliegue · 16/12/2026
+
+Procedimiento de la [quinta revisión §7](../reviews/stage-4-dev-recovery.md#7-orden-seguro) con el límite D + 1 de la [validación de lecturas](../reviews/stage-4-dev-recovery.md#validación-de-las-lecturas-l1-a-l6). Horas UTC. Ninguna prueba local demuestra capacidad en AWS.
+
+**T−15.** A las 18:44:34, verificación de 10.000 filas y documentos concordantes, secuenciales y claves existentes conservados. Se observaron 481 recepciones únicas, una para el turno 96. El lote tenía 480 AUTHORIZED, 9.517 ORDER_HOLD y tres SUBMITTING. Feed en 22.878. De las doce colas, issue-bulk tenía cinco visibles y cero en vuelo o retrasados, su DLQ cuatro visibles y reconciler-dlq 30. Las otras nueve estaban vacías. D = 4, límite 5. BulkPressure y las alarmas de las dos DLQ seguían en ALARM. Se observaron 18 checkpoints y un consumo acumulado de 300.530 unidades de lectura y 157.554 de escritura.
+
+| Turno | Versión | Fase o estado | Intención INVOICE PUBLISHED | Publicaciones |
+|---:|---:|---|---|---:|
+| 154 | 307 | WAITING_SLOT | 69968f5ee564 | 17 |
+| 96 | 191 | SENDING con resultado archivado y lease vencido | e43939fc9f44 | 1 |
+| 107 | 212 | ORDER_HOLD | 123e84718dfb | 1 |
+| 127 | 253 | WAITING_SLOT | eac2d31745d3 | 17 |
+
+**Apertura.** Tras repetir los controles de identidad, estados, colas, feed y cabezas, la regla se habilitó a las 19:00:00. A las 19:01 y 19:02 se acreditaron cinco invocaciones por minuto, cuatro grupos, 32 posiciones visitadas y ninguna diferida o fallida. Edad máxima de 44 y 42 ms, respectivamente, sin throttles, errores ni descartes. Se solicitó habilitar el mapping a las 19:03:56 con concurrencia 2.
+
+**Mensaje heredado.** La DLQ masiva pasó de cuatro a cinco. La huella adicional `01498cbe0c87` tenía SentTimestamp de las 04:56:21.942, Lineage presente, contador 6 incluida la inspección e intención DONE por lectura fuerte. Se continuó conforme al límite D + 1. Solo se recibió de la DLQ con visibilidad de 60 s. No se borró ni se reencoló ningún mensaje. No hubo un segundo ingreso. La DLQ del reconciliador permaneció en 30.
+
+**Hito.** A las 19:07:38 el turno 96 estaba AUTHORIZED con una sola recepción fiscal y los cuatro cursores habían avanzado a 157, 101, 109 y 132. La misma unicidad se confirmó al final. RecursiveInvocationsDropped no tuvo muestras en ninguno de los tres consumidores en la consulta consolidada.
+
+**Muestreo.** Minutos desde T0. Los totales de CloudWatch se consolidaron después de detener. Cada fila cubre los cinco minutos anteriores. La profundidad se expresa como visibles, en vuelo y retrasados. Los estados son lecturas puntuales. El último intervalo incluye la pausa.
+
+| Minuto | SQS enviados / eliminados / recibidos | BulkFiscalProgress | FeedWriteConflict | Cola masiva | AUTHORIZED | lastSeq | Cursores |
+|---:|---|---:|---:|---|---:|---:|---|
+| 5 | 75 / 74 / 74 | 1 | 0 | 0 / 0 / 5 | 481 | 22.887 | 154 / 97 / 107 / 127 |
+| 10 | 576 / 578 / 607 | 99 | 59 | 2 / 1 / 1 | 579 | 23.491 | 179 / 125 / 127 / 154 |
+| 15 | 488 / 489 / 520 | 119 | 62 | 0 / 2 / 0 | 698 | 24.202 | 200 / 127 / 176 / 201 |
+| 20 | 143 / 145 / 147 | 31 | 12 | 0 / 0 / 0 | 726 | 24.353 | 205 / 129 / 178 / 218 |
+| 25 | 59 / 59 / 65 | 18 | 9 | 0 / 0 / 0 | 744 | 24.460 | 205 / 135 / 183 / 225 |
+| 30 | 178 / 177 / 183 | 57 | 14 | 0 / 1 / 0 | 804 | 24.834 | 235 / 135 / 214 / 225 |
+| 35 | 470 / 469 / 496 | 102 | 53 | 0 / 2 / 0 | 903 | 25.419 | 247 / 149 / 257 / 254 |
+| 40 | 461 / 461 / 486 | 109 | 49 | 0 / 0 / 1 | 1.015 | 26.096 | 301 / 165 / 257 / 297 |
+| 45 | 247 / 249 / 254 | 82 | 11 | Sin lectura | — | — | — |
+| 50 | 409 / 407 / 423 | 121 | 41 | Sin lectura puntual | — | — | — |
+
+| Minuto | Recepciones por serie | Segundos medios entre recepciones por serie | Recepciones/min |
+|---:|---|---|---:|
+| 5 | 0 / 0 / 0 / 1 | — / — / — / — | 0,2 |
+| 10 | 24 / 26 / 20 / 24 | 10,96 / 10,05 / 8,22 / 7,15 | 18,8 |
+| 15 | 23 / 4 / 48 / 45 | 5,48 / 5,37 / 6,18 / 6,72 | 24 |
+| 20 | 5 / 2 / 4 / 21 | 2,25 / 3,72 / 6,22 / 7,42 | 6,4 |
+| 25 | 0 / 6 / 4 / 8 | — / 3,78 / 2,65 / 4,56 | 3,6 |
+| 30 | 29 / 0 / 27 / 0 | 2,46 / — / 2,77 / — | 11,2 |
+| 35 | 12 / 15 / 48 / 28 | 5,40 / 4,52 / 6,22 / 8,71 | 20,6 |
+| 40 | 52 / 13 / 0 / 43 | 4,08 / 5,70 / — / 4,36 | 21,6 |
+
+Se observaron cuatro incrementos de missedDeliveries de las cabezas durante el primer minuto. No hay una hora completa para A4. BulkPressure volvió a OK a las 19:07:02. Las cláusulas de profundidad y amplificación dieron cero y la de estancamiento se activó en dos intervalos de cinco minutos. Se observaron alarmas transitorias de ExpiredIntent y throttles del trabajador de correo. En el corte final solo persistían las dos alarmas de DLQ.
+
+**Detención sin reapertura.** La última lectura automática previa a la interrupción fue a las 19:44:31 para descartes y a las 19:44:37 para las cabezas. El equipo que supervisaba la ventana entró en suspensión por cierre de tapa a las 19:44:44 y despertó a las 19:49:29. La protección local detectó que el último sondeo tenía más de 160 s y solicitó la pausa a las 19:49:35. El monitor principal la registró a las 19:49:38. La pausa fue automática. Se comprobaron el mapping Disabled y la regla DISABLED. El equipo suspendido no podía detener los servicios remotos durante ese intervalo.
+
+Además se confirmó retrospectivamente una condición de parada de §11.6. A las 19:48:18.617 se registró un IntentConsumerFailure en delivery-worker, operación DELIVERY_INITIAL, huella `5519666fa4a3`, WriteConflict y RETRY en recepción 1. En la recepción 2 a las 19:52:48.135 la misma intención registró APPLIED. Esto acredita el procesamiento posterior de la intención, sin acreditar recepción del correo por el destinatario. No se atribuye el conflicto a una escritura concreta. No se abrió otra ventana.
+
+**Balance.** Los minutos 19:00–19:48 sumaron 245 invocaciones del reconciliador, cinco por minuto. Los resúmenes de cuatro grupos por minuto sumaron 32 posiciones por minuto sin posiciones diferidas ni fallidas. Edad máxima de 159 ms. Sin errores, throttles ni descartes asíncronos del reconciliador. El consumidor masivo tuvo 3.255 invocaciones sin errores ni throttles. Sin ReconcileRecordFailure, UNCERTAIN ni ReconcileOverdue. Se registraron 310 FeedWriteConflict. A las 20:06 UTC el consumo acumulado desde el inicio de la recuperación era de 427.646 unidades de lectura y 317.956 de escritura. H-R9 queda pendiente al faltar 11 minutos para los 60 consecutivos. No se extrapola una duración de primera hora incompleta.
+
+**Control posterior.** A las 19:49:50 había 1.213 autorizadas. Tras completarse trabajo en vuelo se verificaron 1.215 AUTHORIZED, 8.782 ORDER_HOLD, dos SIGNED y una SUBMITTING. Aumento neto de 735 autorizaciones. Las 10.000 filas concordaban con sus documentos, sin cambios de secuencial ni sustitución de claves existentes. Se comprobaron 1.216 recepciones únicas y 5.568 posiciones consecutivas de feed entre 21.719 y 27.286, sin ORDER_HOLD duplicados. Los cursores y versiones quedaron en 364/727, 171/340, 318/635 y 366/731. La cola masiva tenía dos visibles y cero en vuelo o retrasados, las DLQ masiva y del reconciliador cinco y 30 visibles respectivamente, las otras nueve colas vacías.
+
+**Pendiente.** Revisar la interrupción de la vigilancia y el WriteConflict de correo antes de otra ventana. El lote sigue abierto con 8.785 pendientes. No se acredita el cierre, la retención, el primer barrido ni el costo H7. Sin cambios de IAM, redrive, borrado, escalera ni P-15.
+
+### Cancelación y aislamiento del ensayo anterior en dev
+
+La decisión posterior del propietario cancela la reanudación de esta carga y sustituye el requisito de cierre para limpiar sus mensajes por una verificación de aislamiento. La prueba quedó incompleta y no acredita P-15. Las cuatro series son de uso exclusivo del ensayo cancelado.
+
+Se verificaron 10.000 filas y sus encabezados, con 2.500 documentos por serie. Una transacción condicional archivó las 14 intenciones pendientes (cuatro de emisión y diez de entrega), retiró sus claves activas y congeló las cuatro series. Se cotejaron las 14 copias con los originales. Se conservaron turnos, secuenciales, retención y estado fiscal. La segunda lectura confirmó 1.215 AUTHORIZED, 8.782 ORDER_HOLD, dos SIGNED y una SUBMITTING. El encabezado del lote se conserva sin simular un cierre.
+
+Se retiraron individualmente dos mensajes de intenciones aisladas, cinco de intenciones ya concluidas de la DLQ masiva y 30 recorridos caducados de la DLQ de reconciliación. La pasada de sustitución cubrió las 32 posiciones sin fallos ni aplazamientos. Las doce colas quedaron sin mensajes visibles, en vuelo ni retrasados. Las alarmas de las colas y de presión volvieron a OK. Sin purga ni redrive. La autorización de retirada quedó agotada.
+
+Al finalizar el aislamiento, el consumidor masivo y ReconcileDue permanecían deshabilitados. Para otra campaña se necesitan series nuevas y comprobar primero que el lote aislado no recupere intenciones activas. Si una restauración toma un punto anterior a la cuarentena, detener la reapertura hasta acreditar de nuevo el aislamiento. La supervisión de otra ventana debe sobrevivir a la suspensión del equipo local.
