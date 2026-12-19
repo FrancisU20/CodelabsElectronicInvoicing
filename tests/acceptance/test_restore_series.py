@@ -12,12 +12,14 @@ from invoicing.application.restore.restore_orchestrator import RestoreOrchestrat
 from invoicing.application.restore.restore_series import RECONCILED_RUN, RestoreSeries
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.series_evidence import SeriesEvidence
+from invoicing.application.restore.table_restore import TableRestore
 from invoicing.application.series.grant_state import GrantState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
 from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
@@ -34,6 +36,7 @@ from tests.acceptance.test_granted_series_turn import (
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_invoice_correction import _correct, _process_revision, _returned
 from tests.acceptance.test_restore_orchestrator import APPROVAL, CONTROL, PROOF, RUN
+from tests.acceptance.test_restore_table import SNAPSHOT, SOURCE
 from tests.acceptance.test_series_turn import CUT, SERIES, SeriesTestRig
 from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.acceptance.test_soap_dispatch import rig as rig
@@ -42,6 +45,7 @@ from tests.fakes.authorized_document import entry as authorization_entry
 from tests.fakes.memory_control_params import MemoryControlParams
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.memory_table_recovery import MemoryTableRecovery
 from tests.fakes.soap_receiver import reception_sequence
 from tests.integration.acceptance_stores import AcceptanceStores
 
@@ -183,3 +187,79 @@ def test_restore_reconciles_an_already_authorized_correction_as_done(rig: Signin
         == FiscalStatus.AUTHORIZED
     )
     assert _counter(restored).next_number == NEXT
+
+
+def test_completed_series_rejects_changed_erp_cut(rig: SigningTestRig) -> None:
+    restored, ledger, recovery = _restored(rig)
+    coordinator = _references(restored)
+    assert recovery.apply(coordinator, (ledger,)) == 1
+    changed = replace(ledger, cut=replace(ledger.cut, evidence="different-cut"))
+    with pytest.raises(ValueError, match="Conflicting restore evidence"):
+        recovery.apply(coordinator, (changed,))
+
+
+@pytest.mark.parametrize(
+    "quarantined,missing_target", [(False, False), (True, False), (True, True)]
+)
+def test_erp_must_cover_every_counter_outside_frozen_quarantine(
+    rig: SigningTestRig, quarantined: bool, missing_target: bool
+) -> None:
+    restored, ledger, recovery = _restored(rig)
+    assert isinstance(restored.state, MemoryStateStore)
+    other = replace(SERIES, point="002")
+    counter = StateItem(other.counter, {"frozen": quarantined})
+    tables = MemoryTableRecovery(SOURCE, (*restored.state.snapshot(), SNAPSHOT, counter))
+    excluded = frozenset({other}) if quarantined else frozenset()
+    table = TableRestore(tables, SOURCE, RUN, excluded)
+    worker = _validated_replay(restored, table)
+    if not quarantined:
+        with pytest.raises(ValueError, match="Incomplete ERP"):
+            recovery.apply(worker, (ledger,))
+        with pytest.raises(ValueError, match="prerequisites"):
+            worker.execute(RestoreStep.DELIVERIES, lambda: 1)
+        return
+    before = restored.state.snapshot()
+    if missing_target:
+        assert isinstance(restored.objects, MemoryObjectStore)
+        restored.objects.mark_deleted(RUN.prefix + "table/target.json")
+        _require_blocked_replay(restored, recovery, ledger, worker)
+        assert restored.state.snapshot() == before
+        return
+    assert recovery.apply(worker, (ledger,)) == 1
+    assert restored.state.snapshot() == before
+    assert worker.execute(RestoreStep.DELIVERIES, lambda: 1) == 1
+    tables.restored.transact((StatePut(StateItem(other.counter, {"frozen": False})),))
+    with pytest.raises(ValueError, match="freeze"):
+        worker.validate_table(table, APPROVAL)
+
+
+def _require_blocked_replay(
+    restored: SeriesTestRig, recovery: RestoreSeries, ledger: ErpSeries, worker: RestoreOrchestrator
+) -> None:
+    with pytest.raises(ValueError, match="Missing recovery target"):
+        recovery.apply(worker, (ledger,))
+    resumed = RestoreOrchestrator(
+        RUN, restored.objects, MemoryControlParams(CONTROL), restored.clock
+    )
+    with pytest.raises(ValueError, match="Missing recovery target"):
+        recovery.apply(resumed, (ledger,))
+    with pytest.raises(ValueError, match="Missing recovery target"):
+        resumed.execute(RestoreStep.DELIVERIES, lambda: 1)
+
+
+def _validated_replay(restored: SeriesTestRig, table: TableRestore) -> RestoreOrchestrator:
+    restored.clock.advance(timedelta(minutes=1))
+    worker = RestoreOrchestrator(
+        RUN, restored.objects, MemoryControlParams(CONTROL), restored.clock
+    )
+    worker.freeze(PROOF, APPROVAL)
+    worker.restore_table(table)
+    worker.validate_table(table, APPROVAL)
+    steps = (
+        RestoreStep.INVENTORY,
+        RestoreStep.ADMISSIONS,
+        RestoreStep.OWNERS,
+        RestoreStep.REFERENCES,
+    )
+    tuple(worker.execute(step, lambda: 1) for step in steps)
+    return worker

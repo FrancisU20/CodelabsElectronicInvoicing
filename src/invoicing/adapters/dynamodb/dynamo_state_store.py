@@ -1,6 +1,7 @@
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
 from invoicing.adapters.dynamodb.state_codec import SORT_KEY, key_fields, read_item, read_key
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.state.due_cursor import DueCursor
@@ -27,14 +28,15 @@ class DynamoStateStore:
     def __init__(
         self,
         client: "DynamoDBClient",
-        table: str,
+        table: str | RehearsalWriter,
         *,
         metric: Callable[[str], None] | None = None,
         deferred_feed: bool = False,
     ) -> None:
         self.deferred_feed = deferred_feed
         self._client = client
-        self._table = table
+        self._writer = table if isinstance(table, RehearsalWriter) else None
+        self._table = table if isinstance(table, str) else table.table
         self._metric = metric
 
     def get_strong(self, key: StateKey) -> StateItem | None:
@@ -94,7 +96,7 @@ class DynamoStateStore:
         return DuePage(tuple(map(read_key, response.get("Items", ()))), next_cursor)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
-        self._commit(operations)
+        self._commit(self._writer.protect(operations) if self._writer else operations)
         if self._metric is not None and any(
             operation.key.partition_key.startswith(FEED_PREFIX) for operation in operations
         ):
@@ -106,17 +108,18 @@ class DynamoStateStore:
                 TransactItems=[transaction_item(self._table, operation) for operation in operations]
             )
         except self._client.exceptions.TransactionCanceledException as error:
+            reasons = error.response.get("CancellationReasons", [])
+            if self._writer and (
+                len(reasons) != len(operations) or reasons[-1].get("Code") != "None"
+            ):
+                raise RuntimeError("Unverified rehearsal writer") from None
             if self._metric is not None and any(
                 operation.key.partition_key.startswith(FEED_PREFIX)
                 and reason.get("Code") in {"ConditionalCheckFailed", "TransactionConflict"}
-                for operation, reason in zip(
-                    operations, error.response.get("CancellationReasons", ()), strict=False
-                )
+                for operation, reason in zip(operations, reasons, strict=False)
             ):
                 self._metric("FeedWriteConflict")
-            causes = {
-                reason.get("Code") for reason in error.response.get("CancellationReasons", ())
-            }
+            causes = {reason.get("Code") for reason in reasons}
             if "TransactionConflict" in causes and causes <= {
                 "None",
                 "TransactionConflict",
