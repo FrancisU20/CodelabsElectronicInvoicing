@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §4.1 §6.1 §7.3 §7.4 §9 P-11 | [A5](decisions/feed_sequencing.md), `stage_events`, `FeedProjector`, `TableRestore` | `test_feed_sequencer.py`, `test_restore_table.py`, `test_stage2.py` | #175 |
 | §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
 | §2.2 | `access_key.AccessKey.encode` | `tests/unit/test_access_key.py` | T0.2 |
 | §2.2 | `civil_date.civil_date` | `tests/unit/test_civil_date.py` | T0.2 |

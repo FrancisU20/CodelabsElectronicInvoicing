@@ -4,10 +4,21 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_s3 as s3
 
 from infra.certificate_access_target import CertificateAccessTarget
+from infra.deployment_names import DEV_FOUNDATION
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
-from infra.state_access import CHECK, CUSTODY, GET, PUT, QUERY, TRANSACTION_WRITES, worker_access
+from infra.state_access import (
+    CHECK,
+    CUSTODY,
+    FEED,
+    GET,
+    PROJECTORS,
+    PUT,
+    QUERY,
+    TRANSACTION_WRITES,
+    worker_access,
+)
 from infra.storage_kind import StorageKind
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -89,7 +100,13 @@ def _table(
     function: lambda_.Function, foundation: FoundationStack, name: str, fiscal: FiscalEnvironment
 ) -> None:
     table = foundation.table.table_arn
-    grants = worker_access(name, foundation.stack_name, fiscal)
+    selected = function.node.try_get_context("invoicing:deferredFeed")
+    if selected not in (None, "dev"):
+        raise ValueError("Deferred feed is restricted to dev")
+    enabled = selected == "dev" and foundation.stack_name == DEV_FOUNDATION
+    grants = worker_access(name, foundation.stack_name, fiscal, enabled)
+    if enabled and (name in PROJECTORS or FEED.format(fiscal=fiscal) in grants.get(GET, ())):
+        function.add_environment("DEFERRED_FEED", "enabled")
     tuple(map(lambda grant: _partition_access(function, table, *grant), grants.items()))
     if name == "reconciler":
         _allow(function, (QUERY,), [f"{table}/index/GSI_DUE"])

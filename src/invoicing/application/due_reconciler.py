@@ -11,6 +11,8 @@ from invoicing.application.batches.batch_lifecycle import BatchLifecycle
 from invoicing.application.dispatch.rejection_monitor import CORRECTION_DEADLINE, RejectionMonitor
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.due_index import epoch_ms
+from invoicing.application.feed.feed_projector import FeedProjector
+from invoicing.application.feed.pending_feed import pending_target
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.reconcile_failure import isolate_record
@@ -63,6 +65,8 @@ class DueReconciler:
         return isolate_record(key, self._observer, lambda: self._reconcile(key, environment))
 
     def _reconcile(self, key: StateKey, environment: FiscalEnvironment) -> bool:
+        if pending_target(key, environment) is not None:
+            return FeedProjector(self._store, self._clock).project(key, environment) > 0
         if (
             self._batches
             and key.partition_key.startswith(BATCH_PREFIX)

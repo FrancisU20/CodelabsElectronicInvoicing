@@ -21,6 +21,8 @@ BUSINESS = "ISSUER#*#{fiscal}"
 CLIENT = "CLIENT#*"
 SERIES = "SERIES#{fiscal}#*"
 FEED = "FEED#{fiscal}#*"
+PENDING_FEED = "PENDING_FEED#{fiscal}#*"
+PROJECTORS = frozenset({"outbox-publisher", "reconciler"})
 IDEMPOTENCY = "IDEM#*"
 SUPPRESSION = "SUPPRESSION#*"
 SUSPENSION = "EMAIL_SUSPENSION#*"
@@ -137,7 +139,7 @@ DELIVERY_BREVO_ACCESS: dict[str, tuple[str, ...]] = {
 
 
 def worker_access(
-    worker: str, foundation_name: str, fiscal: FiscalEnvironment
+    worker: str, foundation_name: str, fiscal: FiscalEnvironment, deferred_feed: bool = False
 ) -> dict[str, tuple[str, ...]]:
     role = WORKER_ACCESS[worker]
     if worker == "delivery-worker":
@@ -148,7 +150,35 @@ def worker_access(
             action: (*partitions, *extensions.get(action, ()))
             for action, partitions in role.items()
         }
+    if deferred_feed:
+        role = _feed_access(worker, role)
     return {
         action: tuple(partition.format(fiscal=fiscal) for partition in partitions)
+        for action, partitions in role.items()
+    }
+
+
+def _feed_access(worker: str, role: dict[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    if worker in PROJECTORS:
+        required = {
+            GET: (PENDING_FEED, FEED),
+            PUT: (PENDING_FEED, FEED),
+            UPDATE: (FEED,),
+            DELETE: (PENDING_FEED,),
+            QUERY: (PENDING_FEED,),
+        }
+        return {
+            action: tuple(dict.fromkeys((*role.get(action, ()), *required.get(action, ()))))
+            for action in dict.fromkeys((*role, *required))
+        }
+    if FEED not in role.get(PUT, ()):
+        return role
+    return {
+        action: tuple(
+            partition
+            for partition in partitions
+            if partition != FEED or action not in (PUT, UPDATE)
+        )
+        + ((PENDING_FEED,) if action in (GET, PUT) else ())
         for action, partitions in role.items()
     }

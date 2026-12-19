@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.feed.feed_head import FeedHead
 from invoicing.application.feed.feed_keys import feed_head
+from invoicing.application.feed.pending_feed import PARTITION, pending_target
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
@@ -42,6 +43,13 @@ class TableRestore:
             partition, sort = key.partition_key, key.sort_key
             if expires and (sort == "HEADER" or sort.startswith(BUSINESS_KEYS)):
                 raise ValueError("Forbidden recovery TTL")
+            if partition.startswith(PARTITION):
+                if expires:
+                    raise ValueError("Forbidden recovery TTL")
+                target = pending_target(key, self.run.environment)
+                if target and table == self.destination:
+                    raise ValueError("Pending feed requires isolated projection")
+                return feed_head(target) if target else None
             if sort == "HEAD" and partition.startswith(f"FEED#{self.run.environment}#"):
                 return key
             if sort == f"PROFILE#{self.run.environment}" and partition.startswith("ISSUER#"):

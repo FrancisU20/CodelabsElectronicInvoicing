@@ -4,6 +4,8 @@ from typing import cast
 
 from invoicing.adapters.sqs.fair_queue import FairQueue
 from invoicing.adapters.sqs.sqs_client import SqsClient
+from invoicing.application.feed.feed_projector import FeedProjector
+from invoicing.application.feed.pending_feed import GROUP, PARTITION
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.composition.runtime import Runtime
@@ -46,14 +48,17 @@ def _publisher() -> tuple[Runtime, OutboxPublisher]:
 
 def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, publisher = _publisher()
-    results = [_publish(runtime, publisher, record) for record in _records(event)]
+    projected: set[str] = set()
+    results = [_publish(runtime, publisher, record, projected) for record in _records(event)]
     failures: list[JsonValue] = [
         {"itemIdentifier": failed} for failed in results if failed is not None
     ]
     return {"batchItemFailures": failures}
 
 
-def _publish(runtime: Runtime, publisher: OutboxPublisher, record: JsonValue) -> str | None:
+def _publish(
+    runtime: Runtime, publisher: OutboxPublisher, record: JsonValue, projected: set[str]
+) -> str | None:
     _observe(runtime, record)
     match record:
         case {
@@ -61,9 +66,23 @@ def _publish(runtime: Runtime, publisher: OutboxPublisher, record: JsonValue) ->
                 "SequenceNumber": str(sequence),
                 "Keys": {"PK": {"S": str(partition)}, "SK": {"S": str(sort)}},
             },
-        } if sort.startswith("INTENT#"):
+        }:
+            key = StateKey(partition, sort)
             try:
-                publisher.publish_pending(StateKey(partition, sort), runtime.environment)
+                if sort.startswith("INTENT#"):
+                    publisher.publish_pending(key, runtime.environment)
+                if (
+                    partition.startswith(PARTITION)
+                    and sort.startswith(GROUP)
+                    and isinstance(record, dict)
+                    and record.get("eventName") == "INSERT"
+                    and partition not in projected
+                ):
+                    published = FeedProjector(runtime.store, runtime.clock).project(
+                        key, runtime.environment
+                    )
+                    if published:
+                        projected.add(partition)
             except Exception:
                 runtime.observer.increment("OutboxPublishFailed")
                 return sequence

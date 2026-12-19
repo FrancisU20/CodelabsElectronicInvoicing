@@ -25,7 +25,10 @@ class Runtime:
         self.clock = SystemClock()
         self.observer = Metrics(settings["DEPLOYMENT_ENVIRONMENT"])
         self.store = DynamoStateStore(
-            self.session.client("dynamodb"), settings["STATE_TABLE"], metric=self.observer.increment
+            self.session.client("dynamodb"),
+            settings["STATE_TABLE"],
+            metric=self.observer.increment,
+            deferred_feed=self.dev and settings.get("DEFERRED_FEED") == "enabled",
         )
         self.faults = NoFaults()
 

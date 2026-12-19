@@ -22,7 +22,8 @@ DUE_PAGE_SIZE = 100
 
 
 class MemoryStateStore:
-    def __init__(self) -> None:
+    def __init__(self, *, deferred_feed: bool = False) -> None:
+        self.deferred_feed = deferred_feed
         self._items: dict[StateKey, StateItem] = {}
         self._lock = Lock()
         self._conflicts = ScriptedWriteConflicts()

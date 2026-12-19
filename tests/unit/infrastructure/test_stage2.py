@@ -1232,3 +1232,32 @@ def test_custody_routes_separate_credentials_and_connector_from_existing_clients
         )
         for lane in ("issue-bulk", "issue-interactive")
     )
+
+
+@pytest.mark.arch("§6.1 §9")
+def test_feed_projection_is_opt_in_and_dev_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    app = create_app(Targets.from_environment(), context={"invoicing:deferredFeed": "dev"})
+    template = _template(app, "DevStage", "dev")
+    configured = {
+        entry["Properties"]["FunctionName"]
+        for entry in template.find_resources("AWS::Lambda::Function").values()
+        if entry["Properties"].get("Environment", {}).get("Variables", {}).get("DEFERRED_FEED")
+        == "enabled"
+    }
+    assert configured == {
+        f"invoicing-dev-{component}"
+        for component in (
+            "api",
+            "admission-activator",
+            "batch-importer",
+            "issue-bulk",
+            "issue-interactive",
+            "authorization-poller",
+            "delivery-worker",
+            "reconciler",
+            "outbox-publisher",
+        )
+    }
+    assert "PENDING_FEED#CERTIFICATION#*" in dumps(template.to_json())
+    assert "DEFERRED_FEED" not in dumps(_template(app, "ProdStage", "production").to_json())
