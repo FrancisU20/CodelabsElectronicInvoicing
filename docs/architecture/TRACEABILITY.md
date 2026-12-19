@@ -445,3 +445,5 @@
 ## #232 · Destino único y límite de retorno
 
 §7.4 y §17 P-02, P-12 · [Diseño de conmutación](../reports/issue-232.md). En `tests/acceptance/test_restore_switch.py` se comprueba la dependencia de C2, la aprobación inmutable y la reanudación de SWITCH. El verificador de aplicación exige nueva observación, identidad física vigente, correo sin caché y aprobación ligada al plan incluso tras completar el paso. El control de retorno exige cero compromisos, escrituras y efectos pendientes. La conmutación efectiva sigue pendiente.
+
+§7.4 y §17 P-12 · `test_switch_package.py` contrasta el paquete de Stage 2, funciones y asignaciones paginadas. `test_restore_table.py` comprueba que el stream sigue ligado al destino. `test_restore_switch.py` verifica que dos inventarios coincidentes pero incompletos no autorizan la operación, registra fallos de lectura y exige el plan aprobado y correo pausado para el retorno.

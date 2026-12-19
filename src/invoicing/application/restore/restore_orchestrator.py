@@ -13,8 +13,9 @@ from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
 from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.application.restore.switch_plan import SwitchPlan
 from invoicing.application.restore.table_restore import TableRestore
-from invoicing.domain.hashing.canonical_json import canonical_json_bytes
+from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
@@ -22,6 +23,8 @@ from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.services.restore_control import RestoreControl
+
+ReturnReading = tuple[SwitchInventory, int | None, int | None, int | None]
 
 CONTROL_DRAIN = timedelta(seconds=10)
 
@@ -135,57 +138,117 @@ class RestoreOrchestrator:
     def switch(
         self,
         recovery: TableRestore,
-        expected: SwitchInventory,
+        plan: SwitchPlan,
         observe: Callable[[], SwitchInventory],
         *,
         approval_digest: str,
     ) -> int:
-        table = expected.require_target(self.run.generation + 1)
+        table = plan.expected.require_target(self.run.generation + 1)
         if table != recovery.destination or recovery.run != self.run:
             raise ValueError("Wrong switch destination")
-        plan = expected.digest()
+        stream = plan.package.require_routes(plan.expected)
+        if self.evidence.read("switch/approval") is None:
+            recovery.tables.require_stream(table, stream)
+        digest = plan.expected.digest()
 
         def verify() -> int:
-            if self._count(RestoreStep.TABLE) is None:
-                raise ValueError("Missing table restore")
-            self._bind_table(recovery)
-            if self._count(RestoreStep.SWITCH) is not None and not self.evidence.read(
-                "switch/verified"
-            ):
-                raise ValueError("Missing switch verification")
-            count = self._observe_switch(expected, observe)
-            self.evidence.bind("switch/verified", {"digest": plan, "count": count})
+            count = self._observe_switch(recovery, plan, observe)
+            self.evidence.bind("switch/verified", {"digest": digest, "count": count})
             return count
 
         return self._execute(RestoreStep.SWITCH, verify, approval_digest, plan=plan)
 
+    def verify_return(
+        self,
+        recovery: TableRestore,
+        plan: SwitchPlan,
+        observe: Callable[[], ReturnReading],
+        *,
+        approval_digest: str,
+    ) -> None:
+        if self._count(RestoreStep.SWITCH) is None:
+            raise ValueError("Missing completed switch")
+        if self.evidence.read("switch/approval") != canonical_json_bytes(
+            plan.fields(approval_digest)
+        ):
+            raise ValueError("Conflicting return plan")
+        if plan.require_target(self.run.generation + 1) != recovery.destination:
+            raise ValueError("Wrong return destination")
+        self._bind_run()
+        self._observe_switch(recovery, plan, observe, returning=True)
+
     def _observe_switch(
-        self, expected: SwitchInventory, observe: Callable[[], SwitchInventory]
+        self,
+        recovery: TableRestore,
+        plan: SwitchPlan,
+        observe: Callable[[], SwitchInventory | ReturnReading],
+        *,
+        returning: bool = False,
     ) -> int:
-        observed = observe()
-        control = self._controls.read_current_email_control()
-        verified = False
+        attempt: dict[str, JsonValue] = {
+            "at": self._clock.now().isoformat(),
+            "returning": returning,
+            "verified": False,
+        }
         try:
-            if (
-                control.ingress_generation != expected.ingress_generation
-                or control.ingress_mode != IngressMode.S3_THEN_TABLE
-                or control.mode != EmailControlMode.OPEN
-                or not control.ses_enabled
-                or not control.brevo_enabled
-            ):
-                raise ValueError("Unsafe switch ingress")
-            count = observed.verify(expected)
-            verified = True
-            return count
+            self._verify_destination(recovery, plan)
+            reading = observe()
+            if returning != isinstance(reading, tuple):
+                raise ValueError("Invalid switch reading")
+            observed = reading[0] if isinstance(reading, tuple) else reading
+            attempt["digest"] = observed.digest()
+            if isinstance(reading, tuple):
+                self._verify_return_reading(plan.expected, reading, attempt)
+            else:
+                self._verify_ingress(plan.expected)
+                reading.verify(plan.expected)
+            attempt["verified"] = True
+            return len(observed.routes)
         finally:
-            self.evidence.bind(
-                f"switch/observations/{uuid4().hex}",
-                {
-                    "at": self._clock.now().isoformat(),
-                    "digest": observed.digest(),
-                    "verified": verified,
-                },
-            )
+            self.evidence.bind(f"switch/observations/{uuid4().hex}", attempt)
+
+    def _verify_return_reading(
+        self, expected: SwitchInventory, reading: ReturnReading, attempt: dict[str, JsonValue]
+    ) -> None:
+        observed, committed, writes, effects = reading
+        attempt.update(committed=committed, writes=writes, unresolvedEffects=effects)
+        control = self._controls.read_current_email_control()
+        if (
+            control.mode != EmailControlMode.PAUSED_RESTORE
+            or control.ingress_generation != expected.ingress_generation
+            or control.ingress_mode != IngressMode.S3_ONLY
+            or observed.ingress_mode != control.ingress_mode
+            or control.ses_enabled
+            or control.brevo_enabled
+        ):
+            raise ValueError("Expected paused return ingress")
+        observed.allow_return(
+            expected, committed=committed, writes=writes, unresolved_effects=effects
+        )
+
+    def _verify_destination(self, recovery: TableRestore, plan: SwitchPlan) -> None:
+        if self._count(RestoreStep.TABLE) is None:
+            raise ValueError("Missing table restore")
+        self._bind_table(recovery)
+        stream = plan.package.require_routes(plan.expected)
+        recovery.tables.require_stream(recovery.destination, stream)
+        plan.verify_topology(plan.package, recovery.destination, stream)
+        completed = self._count(RestoreStep.SWITCH)
+        if completed is not None and self.evidence.read("switch/verified") != canonical_json_bytes(
+            {"digest": plan.expected.digest(), "count": completed}
+        ):
+            raise ValueError("Missing switch verification")
+
+    def _verify_ingress(self, expected: SwitchInventory) -> None:
+        control = self._controls.read_current_email_control()
+        if (
+            control.ingress_generation != expected.ingress_generation
+            or control.ingress_mode != IngressMode.S3_THEN_TABLE
+            or control.mode != EmailControlMode.OPEN
+            or not control.ses_enabled
+            or not control.brevo_enabled
+        ):
+            raise ValueError("Unsafe switch ingress")
 
     def execute(
         self, step: RestoreStep, apply: Callable[[], int], *, approval_digest: str = ""
@@ -201,17 +264,19 @@ class RestoreOrchestrator:
         return self._execute(step, apply, approval_digest)
 
     def _execute(
-        self, step: RestoreStep, apply: Callable[[], int], approval: str, *, plan: str = ""
+        self,
+        step: RestoreStep,
+        apply: Callable[[], int],
+        approval: str,
+        *,
+        plan: SwitchPlan | None = None,
     ) -> int:
         if step in MANUAL and not fullmatch("[a-f0-9]{64}", approval):
             raise ValueError("Missing manual approval digest")
         self._bind_run()
         if any(self._count(required) is None for required in DEPENDENCIES[step]):
             raise ValueError("Incomplete restore prerequisites")
-        if step == RestoreStep.SWITCH:
-            self.evidence.bind("switch/approval", {"digest": approval, "plan": plan})
-        elif step in MANUAL:
-            self.evidence.bind(f"{step}/approval", {"digest": approval})
+        self._bind_approval(step, approval, plan)
         completed = self._count(step)
         if completed is not None:
             if step == RestoreStep.SWITCH and apply() != completed:
@@ -227,6 +292,14 @@ class RestoreOrchestrator:
         if self._count(step) != count:
             raise ValueError("Conflicting restore counts")
         return count
+
+    def _bind_approval(self, step: RestoreStep, approval: str, plan: SwitchPlan | None) -> None:
+        if step == RestoreStep.SWITCH:
+            if plan is None:
+                raise ValueError("Missing switch plan")
+            self.evidence.bind("switch/approval", plan.fields(approval))
+        elif step in MANUAL:
+            self.evidence.bind(f"{step}/approval", {"digest": approval})
 
     def _require_pause(self) -> None:
         control = self._controls.read_email_control()

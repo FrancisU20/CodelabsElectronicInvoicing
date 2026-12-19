@@ -1,4 +1,3 @@
-from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from hashlib import sha256
 from json import dumps
@@ -20,14 +19,6 @@ class SwitchInventory:
     admissions_paused: bool
     sweep_paused: bool
 
-    def _verify_routes(self, expected: "SwitchInventory") -> None:
-        if (
-            Counter(self.routes) != Counter(expected.routes)
-            or Counter(self.streams) != Counter(expected.streams)
-            or self.ingress_generation != expected.ingress_generation
-        ):
-            raise ValueError("Unsafe switch routes")
-
     def digest(self) -> str:
         ordered = replace(
             self, routes=tuple(sorted(self.routes)), streams=tuple(sorted(self.streams))
@@ -35,7 +26,13 @@ class SwitchInventory:
         return sha256(dumps(asdict(ordered), sort_keys=True).encode()).hexdigest()
 
     def require_target(self, generation: int) -> str:
-        if not self.routes or not self.streams or self.ingress_generation != generation:
+        if (
+            type(self.ingress_generation) is not int
+            or generation < 1
+            or self.ingress_generation != generation
+        ):
+            raise ValueError("Invalid switch ingress generation")
+        if not self.routes or not self.streams:
             raise ValueError("Incomplete switch plan")
         table = self._target_table()
         if len(set(self.streams)) != len(self.streams) or any(
@@ -49,13 +46,15 @@ class SwitchInventory:
         names = {name for name, _, _ in self.routes}
         tables = {table for _, table, _ in self.routes}
         epochs = {epoch for _, _, epoch in self.routes}
+        if not all(type(epoch) is int for _, _, epoch in self.routes):
+            raise ValueError("Invalid worker generation")
         if len(names) != len(self.routes) or not all(names) or len(tables) != 1 or len(epochs) != 1:
             raise ValueError("Ambiguous switch plan")
         if SWEEPER not in names:
             raise ValueError("Missing switch sweeper")
         (table,) = tables
         (epoch,) = epochs
-        if not table or type(epoch) is not int or epoch < 1:
+        if not table or epoch < 1:
             raise ValueError("Invalid switch generation")
         return table
 
@@ -71,8 +70,8 @@ class SwitchInventory:
 
     def verify(self, expected: "SwitchInventory") -> int:
         expected.require_target(expected.ingress_generation)
-        self._verify_routes(expected)
-        self._require_frozen()
+        if self.digest() != expected.digest():
+            raise ValueError("Unsafe switch inventory")
         return len(self.routes)
 
     def allow_return(
@@ -83,7 +82,10 @@ class SwitchInventory:
         writes: int | None,
         unresolved_effects: int | None,
     ) -> None:
-        self.verify(expected)
+        expected.require_target(expected.ingress_generation)
+        comparison = replace(expected, ingress_mode=IngressMode.S3_ONLY)
+        if self.digest() != comparison.digest():
+            raise ValueError("Unsafe return inventory")
         if not all(map(_zero, (committed, writes, unresolved_effects))):
             raise ValueError("Return blocked")
 
