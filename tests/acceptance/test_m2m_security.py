@@ -82,6 +82,9 @@ class SecurityRig:
                         {
                             "ruc": SCOPE.issuer_ruc,
                             "activationGeneration": SCOPE.activation_generation,
+                            "certificateStatus": "ACTIVE",
+                            "activeCertificateVersion": "synthetic",
+                            "activeCertificateFingerprint": "a" * 64,
                         },
                     )
                 ),

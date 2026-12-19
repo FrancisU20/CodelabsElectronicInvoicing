@@ -13,6 +13,7 @@ from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.security.download_variant import DownloadVariant
 from invoicing.application.security.token_claims import TokenClaims
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.domain.hashing.canonical_json import JsonValue, json_object
 from invoicing.handlers.batch_handler import BatchHandler
 from invoicing.handlers.document_action_handler import DocumentActionHandler
@@ -198,7 +199,13 @@ class M2mHandler:
             case {"ruc": str(ruc), "activationGeneration": int(generation)}:
                 try:
                     return AdmissionScope(
-                        target.issuer_id, client_id, target.environment, generation, ruc
+                        target.issuer_id,
+                        client_id,
+                        target.environment,
+                        generation,
+                        ruc,
+                        CustodyPolicy.read(fields),
+                        enforce_profile=True,
                     )
                 except ValueError:
                     pass

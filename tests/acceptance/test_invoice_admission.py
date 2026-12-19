@@ -7,6 +7,7 @@ import pytest
 
 from invoicing.application.admission.admission_activator import AdmissionActivator
 from invoicing.application.admission.admission_error import UNAVAILABLE
+from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import (
     AFTER_ACTIVATION,
@@ -15,6 +16,8 @@ from invoicing.application.admission.admission_service import (
     AFTER_RESERVATION,
     AdmissionService,
 )
+from invoicing.application.signing.custody_policy import CustodyPolicy
+from invoicing.application.signing.signing_custody import SigningCustody
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.scaled_decimal import ScaledDecimal
@@ -458,3 +461,30 @@ def test_resolution_rejects_decision_digest_that_differs_from_anchor() -> None:
     assert replay.status_code == 503 and json.loads(replay.body)["code"] == UNAVAILABLE
     activate.assert_not_called()
     assert state.get_strong(BUSINESS_KEY) is None and not _intents(state, identifier)
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_admission_pins_managed_policy_and_replays_after_custody_change() -> None:
+    objects, store = MemoryObjectStore(), MemoryStateStore()
+    handler = _client(objects, store, MemoryFaultInjector())
+    managed = replace(SCOPE, custody=CustodyPolicy(version=4))
+    issued = handler.post(managed, "request-alpha", BODY)
+    assert issued.status_code == 202
+    key = _journal_root("request-alpha").rsplit("/", 1)[-1]
+    anchor = AdmissionJournal(objects).anchor(SCOPE.target, key)
+    assert anchor is not None and anchor.custody == managed.custody
+    header = store.get_strong(StateKey(f"DOC#{anchor.document_id}", "HEADER"))
+    assert header is not None and CustodyPolicy.read(header.attributes) == managed.custody
+    delegated = replace(SCOPE, custody=CustodyPolicy(SigningCustody.CLIENT_MANAGED, 5))
+    replay = handler.post(delegated, "request-alpha", BODY)
+    assert replay.headers["Location"] == issued.headers["Location"]
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_admission_blocks_new_delegated_work_before_anchor_without_connector() -> None:
+    objects = MemoryObjectStore()
+    handler = _client(objects, MemoryStateStore(), MemoryFaultInjector())
+    delegated = replace(SCOPE, custody=CustodyPolicy(SigningCustody.CLIENT_MANAGED, 2))
+    attempt = handler.post(delegated, "request-alpha", BODY)
+    assert attempt.status_code == 503
+    assert objects.get(f"{_journal_root('request-alpha')}/anchor.json") is None

@@ -63,6 +63,18 @@ class Stage2Stack(Stack):
         )
         functions = create_functions(self, target.name, code, _variables(target))
         permit_data(self, functions, target.foundation, target.fiscal)
+        if "custody" in functions:
+            events.Rule(
+                self,
+                "CustodyWatch",
+                schedule=events.Schedule.rate(Duration.minutes(5)),
+                targets=[
+                    targets.LambdaFunction(
+                        functions["custody"],
+                        event=events.RuleTargetInput.from_object({"operation": "custody-watch"}),
+                    )
+                ],
+            )
         self._wire_ride_generator(target, functions["delivery-worker"], code)
         self._wire_template_publisher(target, code)
         alarm_topic = create_operations_topic(
@@ -71,9 +83,7 @@ class Stage2Stack(Stack):
         staging = target.foundation.buckets[StorageKind.STAGING]
         functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
         monitor_staging(self, staging.bucket_name, alarm_topic)
-        queues = wire_queues(
-            self, target.name, functions, alarm_topic=alarm_topic, enabled=target.active
-        )
+        queues = wire_queues(self, target, functions, alarm_topic=alarm_topic)
         self._wire_publishers(functions, queues, target, alarm_topic)
         self._wire_reconciler(functions, target, alarm_topic)
         self._wire_sweep(functions[ADMISSION_SWEEPER], target)
@@ -84,8 +94,8 @@ class Stage2Stack(Stack):
             self,
             functions["api"],
             functions["email-events-ingress"],
-            environment=target.name,
-            settings=target.settings,
+            custody=functions.get("custody"),
+            target=target,
             alarm_topic=alarm_topic,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
@@ -176,7 +186,7 @@ class Stage2Stack(Stack):
             sources.DynamoEventSource(
                 target.foundation.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
-                enabled=target.active,
+                enabled=target.interactive,
                 batch_size=10,
                 retry_attempts=5,
                 bisect_batch_on_error=True,
@@ -206,6 +216,7 @@ class Stage2Stack(Stack):
         rule = events.Rule(
             self,
             "AdmissionSweep",
+            rule_name=target.rule_name("admission-sweep"),
             enabled=target.active,
             schedule=events.Schedule.rate(Duration.days(1)),
         )
@@ -258,7 +269,8 @@ class Stage2Stack(Stack):
         events.Rule(
             self,
             "ReconcileDue",
-            enabled=target.active,
+            rule_name=target.rule_name("reconcile-due"),
+            enabled=target.interactive,
             schedule=events.Schedule.rate(Duration.minutes(1)),
             targets=[
                 targets.LambdaFunction(

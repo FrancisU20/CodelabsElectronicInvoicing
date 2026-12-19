@@ -1,0 +1,9 @@
+from typing import Protocol
+
+from invoicing.ports.services.certificate_scope import CertificateScope
+
+
+class CertificateEnrollment(Protocol):
+    def upload(self, scope: CertificateScope, content: bytes) -> None: ...
+    def password(self, scope: CertificateScope, password: str) -> None: ...
+    def confirm(self, scope: CertificateScope, fingerprint: str) -> None: ...

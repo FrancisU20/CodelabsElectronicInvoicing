@@ -7,7 +7,7 @@ from infra.certificate_access_target import CertificateAccessTarget
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
-from infra.state_access import QUERY, TRANSACTION_WRITES, worker_access
+from infra.state_access import CHECK, CUSTODY, GET, PUT, QUERY, TRANSACTION_WRITES, worker_access
 from infra.storage_kind import StorageKind
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -31,6 +31,8 @@ def permit_data(
     tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), functions.items()))
     tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), functions.items()))
     signer = functions["signer"]
+    if "custody" in functions:
+        _custody(functions, foundation, fiscal)
     if signer.role is None:
         raise ValueError("The signer requires an execution role")
     certificates = foundation.buckets[StorageKind.CERTIFICATES]
@@ -121,6 +123,7 @@ def _evidence(
     journal = foundation.buckets[StorageKind.JOURNAL]
     _batch_storage(function, foundation, name)
     read_fiscal = {
+        "custody": ("signing/*",),
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -136,6 +139,7 @@ def _evidence(
         "template-publisher": (template_prefix,) if template_prefix is not None else (),
     }.get(name, ())
     write_fiscal = {
+        "custody": ("signing/*",),
         "api": ("claim/*",),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -285,3 +289,85 @@ def parameter(
 def _allow(function: lambda_.Function, actions: tuple[str, ...], resources: list[str]) -> None:
     if resources:
         function.add_to_role_policy(iam.PolicyStatement(actions=list(actions), resources=resources))
+
+
+def _custody(
+    functions: dict[str, lambda_.Function], foundation: FoundationStack, fiscal: FiscalEnvironment
+) -> None:
+    custody = functions["custody"]
+    signer = functions["signer"]
+    _invoke_signer(custody, signer)
+    partition = (CUSTODY.format(fiscal=fiscal),)
+    table = foundation.table.table_arn
+    _partition_access(signer, table, GET, partition)
+    _exchange_access(functions["issue-interactive"], foundation, fiscal)
+    _exchange_access(functions["issue-bulk"], foundation, fiscal)
+    bucket = foundation.buckets[StorageKind.CERTIFICATES]
+    custody.add_environment("CERTIFICATE_BUCKET", bucket.bucket_name)
+    key_id = foundation.certificate_key.key_arn
+    custody.add_environment("CERTIFICATE_KEY", key_id)
+    stack = Stack.of(custody)
+    path = bucket.arn_for_objects(f"{fiscal}/*/*.p12")
+    parameter_path = stack.format_arn(
+        service="ssm",
+        resource="parameter",
+        resource_name=f"invoicing/{fiscal}/certificates/*/*/password",
+    )
+    custody.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["s3:PutObject"],
+            resources=[path],
+            conditions={
+                "StringEquals": {
+                    "s3:if-none-match": "*",
+                    "s3:x-amz-server-side-encryption-aws-kms-key-id": key_id,
+                }
+            },
+        )
+    )
+    custody.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["ssm:PutParameter"],
+            resources=[parameter_path],
+            conditions={"StringEquals": {"ssm:Overwrite": "false"}},
+        )
+    )
+    _encryption(custody, foundation, "s3", path)
+    _encryption(custody, foundation, "ssm", parameter_path)
+
+
+def _encryption(
+    function: lambda_.Function, foundation: FoundationStack, service: str, path: str
+) -> None:
+    stack = Stack.of(function)
+    action, context = (
+        ("kms:Encrypt", "PARAMETER_ARN")
+        if service == "ssm"
+        else ("kms:GenerateDataKey", "aws:s3:arn")
+    )
+    function.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=[action],
+            resources=[foundation.certificate_key.key_arn],
+            conditions={
+                "StringEquals": {"kms:ViaService": f"{service}.{stack.region}.{stack.url_suffix}"},
+                "StringLike": {f"kms:EncryptionContext:{context}": path},
+            },
+        )
+    )
+
+
+def _exchange_access(
+    worker: lambda_.Function, foundation: FoundationStack, fiscal: FiscalEnvironment
+) -> None:
+    table = foundation.table.table_arn
+    partition = (CUSTODY.format(fiscal=fiscal),)
+    _partition_access(worker, table, GET, partition)
+    _partition_access(worker, table, PUT, partition)
+    _partition_access(worker, table, CHECK, ("ISSUER#*",))
+    objects = foundation.buckets[StorageKind.FISCAL]
+    _allow(
+        worker,
+        ("s3:GetObjectVersion", "s3:GetObjectVersionTagging", "s3:PutObject"),
+        [objects.arn_for_objects(f"signing/{fiscal}/*")],
+    )

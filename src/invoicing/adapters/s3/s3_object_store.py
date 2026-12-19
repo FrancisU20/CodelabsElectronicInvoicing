@@ -158,7 +158,7 @@ class S3ObjectStore:
             request["KeyMarker"] = after
         exhausted = False
 
-        def read_page() -> ListObjectVersionsOutputTypeDef | None:
+        def read_page() -> "ListObjectVersionsOutputTypeDef | None":
             nonlocal exhausted
             if exhausted:
                 return None
