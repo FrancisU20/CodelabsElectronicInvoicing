@@ -42,3 +42,18 @@ Cada carga supone un GET y dos descifrados. Una nueva versión suma un PUT y dos
 ## Límites y reversión
 
 No se desplegó, no se cargó material real y no se efectuó una certificación contra el SRI. La plantilla optativa admite dev sintético. El piloto de certificación exige otro diseño de permisos y audiencias antes de activarlo. El alta real necesita un responsable para las constancias de representación, revocación y drenaje, y un procedimiento de baja de versiones y altas incompletas. La API no permite recuperar secretos. Para revertir, aplicar la pausa, drenaje y retorno a modalidad gestionada descritos en la decisión. Mantener #215 abierto hasta comprobar los criterios operativos.
+
+## Prueba de aislamiento en dev · 19 de diciembre de 2026
+
+Se preparó un emisor sintético sin permiso de emisión y sin certificado registrado. Se comprobó que los dos clientes dedicados tenían un solo alcance cada uno y carecían de perfiles y concesiones previos. La transacción de alta exigió registros ausentes y limitó cada concesión al emisor nuevo. Ningún cliente recibió permiso para emitir a su nombre.
+
+| Solicitud | Resultado |
+|---|---|
+| Administración sobre el segundo emisor, fuera de la concesión | 403 ISSUER_NOT_PERMITTED |
+| Conector en la operación de administración | 403 |
+| Preparación con DER público sintético vigente sin constancia CERT#, custodia en la plataforma | 400 INVALID_CUSTODY_REQUEST |
+| Misma prueba, custodia del cliente | 400 INVALID_CUSTODY_REQUEST |
+
+Se comprobó la vigencia del DER localmente. El rechazo genérico es compatible con la ausencia de constancia y por sí solo no identifica la rama interna. No aparecieron versiones, auditorías ni aprobaciones en la partición correspondiente. Se verificó la deshabilitación de los dos perfiles nuevos y sus dos concesiones. Se conservó el perfil sintético aislado. No se transmitieron claves privadas ni contraseñas de firma. No se modificaron certificados de otros emisores ni IAM.
+
+La activación, rotación y cambio de modalidad siguen pendientes de constancias independientes de representación y drenaje. Estos rechazos no acreditan la firma en dev.
