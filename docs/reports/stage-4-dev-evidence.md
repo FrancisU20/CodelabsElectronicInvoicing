@@ -542,3 +542,35 @@ CloudWatch mantenía en alarma el control diario de errores del barrido. En las 
 La comparación preliminar de la rama de #98 en `539f281` con la custodia de #218 activada en la síntesis mostró un cambio de ciclo de vida bajo `signing/`, cambios de permisos en API, firmante y ambas vías de emisión, la nueva función de custodia con su rol, rutas, clientes y controles, y actualización de código, versión y alias. Los simuladores no cambiaron. Este cotejo no sustituye el diff del SHA a desplegar.
 
 **Criterio vigente para dev.** El [cambio de límite](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/219) sustituye la secuencia histórica de [T4.28](T4.28.md). El predecesor debe ser un lote nuevo de 100 con cierre y conteos verificados. Para 500 se requieren cuatro series nuevas de 125, caja aparte y corte en 250. Se conservan los controles de drenaje, exclusividad, alarmas, recepción única, cuotas, latencia, costo y retirada del contexto. El lote cancelado queda excluido.
+
+### Despliegue de custodia y admisión · 19 de diciembre de 2026 UTC
+
+Se desplegó `7cf4a58` desde un árbol limpio. La diferencia con `23c452f` se limita a tres informes. Se verificaron STS y las plantillas anteriores contra el inventario de dev. Se repitió la lectura fuerte de las 14 intenciones aisladas y sus encabezados, con cero originales activos y coincidencia de las cuatro series congeladas. Las 12 colas estaban drenadas. El prefijo de firma estaba vacío.
+
+Con autorización expresa para los permisos de dev se aplicaron exclusivamente Foundation y Stage 2 con `invoicing:signingCustody=dev`. Foundation añade el ciclo de vida de firma. Stage 2 incorpora 21 recursos, actualiza políticas de API, firmante y los dos consumidores de emisión, ámbitos y audiencias, reglas de eventos, código y alias. El único recurso retirado fue la versión anterior de la función de mapeo. Las dos pilas terminaron en `UPDATE_COMPLETE` y sus plantillas coincidieron con la síntesis. La plantilla de simuladores permaneció idéntica.
+
+El mapping masivo conservó su identidad y concurrencia máxima de dos. El mapping y ReconcileDue siguieron deshabilitados. Las seis funciones devolvieron `Allow`, con reserva 6 y paralelismo 4 del reconciliador. El importador no tenía corte configurado. La síntesis de ensayo, aún sin aplicar en este punto, difirió únicamente en la variable de corte del importador para la fila 250.
+
+Se comprobaron cuatro clientes y las cuatro rutas JWT de custodia con sus ámbitos. Una solicitud del cliente de emisión al listado de firma obtuvo HTTP 403. El emisor sintético mantuvo acceso a la API y se verificaron los destinos simulados de correo y SRI. Este control negativo no acredita un alta de certificado ni una firma delegada completa.
+
+A las 02:18 UTC el primer ciclo del monitor de custodia emitió una señal de éxito. Se registró una invocación sin errores ni limitaciones. A las 02:20 UTC quedaban 64 de 65 alarmas en OK. La única excepción fue AdmissionSweepErrors, con errores del 18 a las 03:57, 03:58 y 04:00 UTC dentro del período diario y una invocación sin errores a las 23:47 UTC. Se mantuvo la pausa.
+
+### Reapertura de recursos compartidos y primera carga · 19 de diciembre UTC
+
+El barrido de las 03:57 UTC no registró errores. Antes de la apertura se comprobaron 65 alarmas en OK, identidad, aislamiento y colas drenadas. Se habilitó ReconcileDue. Tres minutos consecutivos tuvieron cinco invocaciones, cuatro grupos, 32 posiciones y cero fallos o diferimientos, con edades máximas de 47, 41 y 43 ms. Se habilitó el mapping masivo con concurrencia dos.
+
+La API aceptó 100 facturas sintéticas en línea. El control previo comprobó que las series estaban libres, pero se omitió su inicialización. Las cuatro cabeceras de serie devolvieron `SERIES_NOT_INITIALIZED`. Se inicializaron desde cero con la función nativa, más una serie independiente de caja. El lote se recuperó por reintento automático sin segunda admisión. El p95 de las 20 admisiones concurrentes fue 868,48 ms. Se observaron alarmas transitorias de ExpiredIntent, que volvieron a OK. El cotejo por fila de serie, secuencial y evidencia de recepción contra el simulador dio 100 autorizadas y 100 recepciones únicas. Se comprobó cierre, drenaje y 65 alarmas en OK. Se excluye esta ejecución de la comparación de amplificación por los reintentos de preparación.
+
+### Línea base con series preparadas
+
+Se inicializaron cuatro series distintas y una de caja antes de enviar 100 facturas en línea. Se verificó que el primer lote ya estaba cerrado y drenado. Se registraron alertas transitorias de CommittedAdmissionOverdue, ExpiredIntent y GAP_DECISION_REQUIRED. Antes de subir de nivel las 65 alarmas habían vuelto a OK y las doce colas estaban drenadas. No se alteraron alarmas ni se forzaron turnos.
+
+La segunda ejecución cerró con 100 autorizaciones y 100 recepciones únicas cotejadas por fila. La caja obtuvo 20 autorizaciones y p95 de admisión de 660,44 ms. El feed entregó 955 eventos contiguos, con los 120 documentos autorizados y ninguno ajeno. CloudWatch registró 954 escrituras y 121 conflictos en la ventana, 126,83 por mil escrituras. Las métricas agregadas y la secuencia persistida son mediciones independientes. Se observaron 523 envíos y 523 eliminaciones por el consumidor masivo, dos entregas perdidas contabilizadas en intenciones, sin errores de ejecución ni throttles observados. La tasa de recepción entre los extremos de la evidencia fue 0,179 por segundo. El control `next_level` indicó 500.
+
+### Ensayo de 500 con manifiesto · Detención
+
+Se inicializaron otras cuatro series y una de caja. El único cambio temporal fue el corte exclusivo en la fila 250. La API aceptó el manifiesto y se registró una lectura inicial, el corte en 250, una reanudación desde 250 y otra desde 449. Las tres lecturas partieron del byte cero. La importación llegó a 500 y la intención IMPORT quedó en DONE.
+
+A las 04:51:51 UTC se registró un único `IntentConsumerFailure` en el importador, operación IMPORT, recepción 1, resultado RETRY, tipo `InjectedFault`, huella `2d387ef48221`. Coincide con la intención terminada. [ImportHalt](../../src/invoicing/composition/import_halt.py) lanza la excepción tras guardar el checkpoint y [el consumidor](../../src/invoicing/composition/intent_batch.py) emite la métrica general. El control de la ventana detuvo la regla y el mapping al observar la señal. No se registraron descartes recursivos ni fallos del reconciliador.
+
+La lectura posterior registró 51 ACCEPTED, 445 ORDER_HOLD, 3 SUBMITTING y 1 AUTH_PENDING, sin autorizaciones en ese corte. Se observaron dos recepciones distintas en el simulador. La caja aún no había iniciado. Se retiró el corte, se verificó la plantilla original de Stage 2 y se comprobó la ausencia de la variable en el importador. No se puede acreditar la medición continua de P-15 con esta pausa.
