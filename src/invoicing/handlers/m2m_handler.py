@@ -1,6 +1,7 @@
 import json
 import logging
 from collections.abc import Mapping
+from datetime import datetime
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
@@ -103,7 +104,8 @@ class M2mHandler:
     def _authorized(
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest
     ) -> HttpResponse:
-        fresh = route.action in {DOWNLOAD, BATCH_UPLOADS}
+        checked = self._access.checked_at() if route.action in {DOWNLOAD, BATCH_UPLOADS} else None
+        fresh = checked is not None
         self._access.authenticate(token, fresh=fresh)
         header = self._header(route, token.client_id)
         target = self._target(route, header)
@@ -114,20 +116,18 @@ class M2mHandler:
                 else AccessErrorCode.NOT_FOUND
             )
             raise AccessError(code)
-        if route.action == BATCH_UPLOADS:
-            return self._upload(token.client_id, target)
-        if fresh and header is not None:
-            checked = self._access.checked_at()
+        if checked is not None and route.action == BATCH_UPLOADS:
+            return self._upload(token.client_id, target, checked)
+        if checked is not None and header is not None:
             variant = _variant(request.body)
             url = self._downloads.issue(header, variant, checked)
             LOGGER.info("download_url_issued", extra={"variant": variant.value})
             return json_response(200, {"url": url}, NO_STORE)
         return self._dispatch(route, token.client_id, target, request)
 
-    def _upload(self, client_id: str, target: AdmissionTarget) -> HttpResponse:
+    def _upload(self, client_id: str, target: AdmissionTarget, checked: datetime) -> HttpResponse:
         if self._uploads is None:
             raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
-        checked = self._access.checked_at()
         upload_id, url = self._uploads.issue(self._scope(client_id, target), checked)
         return json_response(
             200,
