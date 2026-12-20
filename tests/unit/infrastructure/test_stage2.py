@@ -396,6 +396,24 @@ def _function_ref(template: Template, worker: str) -> dict[str, str]:
     }
 
 
+@pytest.mark.arch("§1.1 §7.1")
+def test_stream_filter_excludes_other_deployments(infrastructure: App) -> None:
+    destinations = (
+        ("DevStage", "dev"),
+        ("ProdStage", "certification"),
+        ("ProdStage", "production"),
+    )
+
+    def unfiltered(stage: str, name: str) -> bool:
+        template = _template(infrastructure, stage, name)
+        mappings = template.find_resources("AWS::Lambda::EventSourceMapping")
+        return bool(mappings) and all(
+            "FilterCriteria" not in mapping["Properties"] for mapping in mappings.values()
+        )
+
+    assert all(unfiltered(stage, name) for stage, name in destinations)
+
+
 @pytest.mark.arch("§3 §9")
 @pytest.mark.parametrize(
     ("stage", "name", "enabled"),

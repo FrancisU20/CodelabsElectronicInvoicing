@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from json import dumps
 
 from aws_cdk import (
@@ -36,11 +37,15 @@ from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
+from invoicing.application.feed.pending_feed import GROUP, PARTITION
+from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
+from invoicing.composition.outbox import STREAM_METRIC_STATES
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
@@ -193,6 +198,7 @@ class Stage2Stack(Stack):
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
                 enabled=target.interactive,
                 batch_size=10,
+                filters=_publisher_filters() if target.celcer else None,
                 retry_attempts=5,
                 bisect_batch_on_error=True,
                 report_batch_item_failures=True,
@@ -300,6 +306,22 @@ class Stage2Stack(Stack):
                 ("issue-interactive", "issue-bulk", "authorization-poller"),
             )
         )
+
+
+def _publisher_filters() -> list[Mapping[str, str]]:
+    intent = {"SK": {"S": lambda_.FilterRule.begins_with(INTENT_PREFIX)}}
+    group = {
+        "PK": {"S": lambda_.FilterRule.begins_with(PARTITION)},
+        "SK": {"S": lambda_.FilterRule.begins_with(GROUP)},
+    }
+    pending = {"state": {"S": [IntentStatus.PENDING]}}
+    observed = {"S": sorted(STREAM_METRIC_STATES)}
+    return [
+        lambda_.FilterCriteria.filter({"dynamodb": {"Keys": intent, "NewImage": pending}}),
+        lambda_.FilterCriteria.filter({"dynamodb": {"Keys": group}}),
+        lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"fiscalStatus": observed}}}),
+        lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"status": observed}}}),
+    ]
 
 
 def _soap_binding(function: lambda_.Function, component: str, target: Stage2Target) -> None:
