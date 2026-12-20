@@ -1,23 +1,18 @@
-# Correo transaccional con SES en dev
+# Correo de prueba en dev
 
-El worker de dev etiqueta el asunto con `[DEV]`. Solo usa SES para pares exactos de emisor y destinatario aprobados para las pruebas. Los demás pares siguen usando el simulador cuando el control de correo permite el envío. Si SES está deshabilitado o con el circuito abierto, los avisos de los pares autorizados quedan diferidos.
+## Canal de la API
 
-## Habilitación
+El [ADR 013](../architecture/decisions/dev_celcer.md) establece la entrega física para la campaña fiscal en dev. [El ensamblado de Celcer](../../infra/app.py) omite el perfil de SES y [la configuración de correo](../../infra/stage2_mail.py) excluye el envío y la recepción de eventos externos. El valor `PHYSICAL_DELIVERY` indica el canal registrado. Por sí solo no acredita que se entregó el documento.
 
-1. Usa el perfil `codelabs-invoicing-dev` en `us-east-1` y coteja `aws sts get-caller-identity` antes de operar. Completa primero el despliegue de los simuladores y la etapa 2 según el [reporte de T2.10](../reports/T2.10.md#integración-en-dev-francisco).
-2. Verifica en SES la identidad exacta del remitente en dev. El buzón debe poder recibir y confirmar el enlace de verificación. En el sandbox, el destinatario de prueba también debe estar verificado. Si se solicita acceso de producción de SES para esta cuenta, describe el uso transaccional en dev con comprobantes sintéticos y destinatarios de prueba autorizados.
-3. Agrega `stage2.devSes` a la configuración privada que usa `INVOICING_CDK_TARGETS` en tu terminal. Guarda esa configuración fuera de Git y de las variables de GitHub Actions porque aparece en el ensamblado sintetizado. Usa esta forma con los valores aprobados en tu entorno.
+Mantener los dos proveedores deshabilitados según el [procedimiento de dev](dev_celcer.md). No desplegar simuladores en AWS ni utilizar los parámetros, el conjunto de configuración o las colas del entorno retirado. Una entrada en el inventario privado de pruebas no habilita SES en Celcer.
 
-   ```json
-   {
-     "sender": "documents@example.invalid",
-     "allowlist": {
-       "synthetic-issuer": ["mailbox@example.invalid"]
-     }
-   }
-   ```
+## Comprobación aislada del transporte
 
-4. Revisa el diff de `DevStage/invoicing-dev-stage2` antes de desplegar. El permiso `ses:SendEmail` corresponde solo al worker y a la identidad, conjunto de configuración y destinatarios autorizados. El conjunto `invoicing-dev-delivery` publica eventos de entrega, rebote, queja y retraso al tema SES de dev.
-5. Lee `/invoicing/dev/email/control` en SSM y conserva el modo y los campos de ingreso aprobados. Activa `ses` únicamente para la prueba autorizada. Emite un comprobante con datos sintéticos para un par permitido y verifica en el buzón el remitente, el prefijo `[DEV]`, los adjuntos y el evento de entrega asociado al intento existente. Con otro destinatario sintético del mismo emisor, verifica que el simulador procesa el aviso.
+Una comprobación del transporte requiere autorización expresa para el envío y el destinatario. No habilita el envío de comprobantes de Celcer.
 
-Para desactivar el envío real, conserva los demás campos del parámetro SSM y cambia `ses` a `false`. La caché del control dura hasta diez segundos. Los envíos ya aceptados por SES pueden completar su entrega.
+1. Cotejar la cuenta de dev mediante STS con el perfil `codelabs-invoicing-dev` y la región del inventario. Confirmar que el remitente esté verificado, el envío habilitado y el destinatario autorizado para esa prueba. Revisar la lista de supresión y las restricciones de la cuenta. Si falta una condición, detenerse.
+2. Generar fuera de línea un XML y un RIDE con identidad, firma y datos sintéticos. Comprobar firma, correspondencia del documento y clave del PDF. No leer certificados, expedientes fiscales ni documentos reales para esta prueba.
+3. Usar un solo destinatario y el prefijo `[DEV]`. Identificar el ejercicio como prueba sin validez tributaria. Limitar el envío a un intento, con reintentos automáticos desactivados y constancia previa del intento. No cambiar políticas, controles de la aplicación ni identidades. Ante un resultado ambiguo, conciliar antes de considerar otro envío.
+4. Separar aceptación de SES, entrega al servidor de destino y recepción en el buzón. Para la última, confirmar asunto y ambos adjuntos. Conservar únicamente resultados agregados y huellas abreviadas. No publicar direcciones ni identificadores del proveedor.
+
+La prueba aislada no acredita la integración del worker con SES. Para habilitarla se requiere una decisión de arquitectura sobre los destinatarios permitidos, permisos, eventos de entrega, supresiones y reversión. Los controles de reintentos y fallos se prueban en local sin red.
