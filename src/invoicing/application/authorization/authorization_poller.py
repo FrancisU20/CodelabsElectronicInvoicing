@@ -127,7 +127,7 @@ class AuthorizationPoller:
         return self._query(state, signed, lane, leases)
 
     def _mark_pending(
-        self, state: AuthorizationState, intent: OutboxIntent
+        self, state: AuthorizationState, intent: OutboxIntent, *, recheck: bool = True
     ) -> AuthorizationState | None:
         status = FiscalStatus.apply(
             Transition(state.document.status, FiscalStatus.AUTH_PENDING), self._observer
@@ -144,6 +144,8 @@ class AuthorizationPoller:
                 )
             )
         except (PreconditionFailed, WriteConflict):
+            if recheck:
+                return self._mark_pending(state, intent, recheck=False)
             return None
         return replace(state, document=replace(state.document, status=status))
 

@@ -394,6 +394,60 @@ def test_first_poll_checks_snapshot_before_marking_pending(
     authorizer.authorize.assert_not_called()
 
 
+@pytest.mark.arch("§5.1 §6.1 §7.1 §8")
+def test_pending_authorization_concurrent_sale_preserves_poll_window(
+    rig: SigningTestRig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    document, intent, receiver = _start(rig, received=True)
+    _ready(rig, intent)
+    authorizer = _authorizer(_soap(rig.access_key(document), _entry(_signed_xml(rig, document))))
+    store = rig.series.state
+    original = store.transact
+
+    def interleave(operations: tuple[StateOperation, ...]) -> None:
+        monkeypatch.setattr(store, "transact", original)
+        rig.series.admit(1043)
+        original(operations)
+
+    monkeypatch.setattr(store, "transact", interleave)
+    outcome = _poller(rig, authorizer).process(intent, SCOPE.environment, 1, lane=DispatchLane.BULK)
+
+    assert outcome == OutboxEffectOutcome.APPLIED
+    events = store.query_strong(FEED_EVENTS, limit=100).items
+    assert [event.attributes["fiscalStatus"] for event in events[-3:]] == [
+        FiscalStatus.ACCEPTED,
+        FiscalStatus.AUTH_PENDING,
+        FiscalStatus.AUTHORIZED,
+    ]
+    authorizer.authorize.assert_called_once()
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("§5.1 §7.1 §8")
+@pytest.mark.parametrize("conflicts", [1, 2])
+def test_pending_authorization_write_conflict_rechecks_once(
+    rig: SigningTestRig, conflicts: int
+) -> None:
+    document, intent, receiver = _start(rig, received=True)
+    _ready(rig, intent)
+    authorizer = _authorizer(_soap(rig.access_key(document), _entry(_signed_xml(rig, document))))
+    rig.series.arm_write_conflicts(conflicts)
+
+    outcome = _poller(rig, authorizer).process(intent, SCOPE.environment, 1)
+
+    if conflicts == 1:
+        assert outcome == OutboxEffectOutcome.APPLIED
+        authorizer.authorize.assert_called_once()
+        return
+    assert outcome == OutboxEffectOutcome.RETRY
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SRI_RECEIVED
+    )
+    authorizer.authorize.assert_not_called()
+    receiver.receive.assert_called_once()
+
+
 @pytest.mark.arch("§7.3")
 @pytest.mark.parametrize("invalid_digest", [True, False])
 def test_saved_evidence_must_match_its_digest_and_signed_revision(
