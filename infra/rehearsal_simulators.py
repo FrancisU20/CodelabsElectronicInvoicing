@@ -9,7 +9,3 @@ def create_rehearsal_simulators(targets: Targets, *, names: SimulatorNames | Non
     app = App()
     SimulatorStack(app, targets.dev, namespace=names if names is not None else "rehearsal")
     return app
-
-
-if __name__ == "__main__":
-    create_rehearsal_simulators(Targets.from_environment()).synth()

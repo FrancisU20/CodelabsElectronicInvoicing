@@ -94,7 +94,15 @@ class ActivationWrites:
                     else {}
                 ),
             },
-            {"admissionKey": key, "fiscalStatus": FiscalStatus.ADMISSION_PENDING},
+            {
+                "admissionKey": key,
+                "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
+                **(
+                    {"issuerId": document.target.issuer_id}
+                    if batch and self._store.bulk_groups.slots
+                    else {}
+                ),
+            },
         )
         if batch:
             return header, enqueue_turn(document, at, operation=IMPORT_OPERATION)

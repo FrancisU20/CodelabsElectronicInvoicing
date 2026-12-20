@@ -2,25 +2,30 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import reduce
 from hashlib import sha256
+from unittest.mock import patch
 
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.dispatch.dispatch_settings import (
     CERTIFICATION_LIMITS,
+    RECEIVE_OPERATION,
     SEND_LEASE,
     DispatchSettings,
 )
 from invoicing.application.dispatch.slot_lease import SlotLease
+from invoicing.application.dispatch.soap_fairness import BULK_WINDOW, WAIT_MS
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_check import StateCheck
@@ -29,6 +34,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_store import StateOperation
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -288,3 +294,171 @@ def test_bulk_saturation_does_not_raise_the_interactive_alarm(
     assert limiter.acquire(rig.ready("holder", ISSUERS[0], lane)) is not None
     assert limiter.acquire(rig.ready("waiting", ISSUERS[0], lane)) is None
     assert observer.metrics == [metric]
+
+
+@pytest.mark.arch("§8")
+def test_three_issuers_share_recovery_probes_without_blocking_authorization() -> None:
+    rig = LimiterRig(LIMITS)
+    first, second, third = tuple(rig.ready(issuer, issuer) for issuer in ISSUERS)
+    _complete_call(rig, first, healthy=False)
+    assert rig.limiter.acquire(second) is None
+    assert rig.limiter.acquire(replace(third, operation=AUTHORIZE_OPERATION)) is not None
+    rig.clock.advance(timedelta(seconds=30))
+    probe = rig.limiter.acquire(second)
+    assert probe is not None and probe.probe
+    assert rig.limiter.acquire(third) is None
+    rig.state.transact(rig.limiter.prepare_result(second, probe, rig.clock.now(), healthy=True))
+    rig.limiter.release(second, probe)
+    assert rig.limiter.acquire(third) is None
+    rig.clock.advance(timedelta(seconds=1))
+    _complete_call(rig, third, healthy=True)
+    assert all(
+        lease is not None and not lease.probe
+        for lease in (
+            rig.limiter.acquire(rig.ready("after-" + issuer, issuer)) for issuer in ISSUERS
+        )
+    )
+
+
+def _complete_call(rig: LimiterRig, permit: DispatchPermit, *, healthy: bool) -> None:
+    lease = rig.limiter.acquire(permit)
+    assert lease is not None
+    changes = rig.limiter.prepare_result(permit, lease, rig.clock.now(), healthy=healthy)
+    rig.state.transact(changes)
+    rig.limiter.release(permit, lease)
+
+
+@pytest.mark.arch("§8")
+def test_repeated_outage_backs_off_to_five_minutes() -> None:
+    rig = LimiterRig(LIMITS)
+
+    def fail(delay: int, index: int) -> None:
+        permit = rig.ready(str(index), ISSUERS[index % len(ISSUERS)])
+        _complete_call(rig, permit, healthy=False)
+        expected = epoch_ms(rig.clock.now() + timedelta(seconds=delay))
+        retry = rig.limiter.retry_at(permit)
+        assert retry is not None and expected <= retry < expected + 5000
+        rig.clock.advance(timedelta(seconds=delay))
+
+    tuple(map(fail, (30, 60, 120, 240, 300, 300), range(6)))
+
+
+@pytest.mark.arch("§8")
+def test_late_probe_result_cannot_change_the_replacement_lease() -> None:
+    rig = LimiterRig(LIMITS)
+    first, second, third = tuple(rig.ready(issuer, issuer) for issuer in ISSUERS)
+    _complete_call(rig, first, healthy=False)
+    rig.clock.advance(timedelta(seconds=30))
+    expired = rig.limiter.acquire(second)
+    assert expired is not None
+    stale = rig.limiter.prepare_result(second, expired, rig.clock.now(), healthy=True)
+    rig.clock.advance(SEND_LEASE + timedelta(milliseconds=1))
+    replacement = rig.limiter.acquire(third)
+    assert replacement is not None and replacement.probe
+    with pytest.raises(PreconditionFailed):
+        rig.state.transact(stale)
+    assert not rig.limiter.prepare_result(second, expired, rig.clock.now(), healthy=False)
+    assert rig.limiter.acquire(rig.ready("waiting", ISSUERS[0])) is None
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("operation", [RECEIVE_OPERATION, AUTHORIZE_OPERATION])
+def test_continuous_checkout_leaves_bulk_a_turn_for_each_waiting_issuer(operation: str) -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+    issuers = (*ISSUERS, "issuer-fourth")
+    waiting = [
+        replace(rig.ready(owner, owner, DispatchLane.BULK), operation=operation)
+        for owner in issuers
+    ]
+
+    def window(second: int) -> tuple[str, ...]:
+        def take(permit: DispatchPermit) -> bool:
+            lease = rig.limiter.acquire(permit)
+            if not lease:
+                return False
+            rig.limiter.release(permit, lease)
+            return True
+
+        cash = tuple(
+            replace(rig.ready(f"checkout-{second}-{owner}", owner), operation=operation)
+            for owner in issuers[:2]
+        )
+        assert sum(map(take, cash)) == (2 if second == 0 else 1)
+        served = tuple(permit for permit in waiting if take(permit))
+        waiting[:] = [permit for permit in waiting if permit not in served]
+        rig.clock.advance(timedelta(seconds=1))
+        return tuple(permit.document.target.issuer_id for permit in served)
+
+    assert tuple(map(window, range(5))) == ((), *((owner,) for owner in issuers))
+
+
+@pytest.mark.arch("§8")
+def test_idle_waiter_expires_without_stealing_the_next_issuers_slot() -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+    winner, idle, active = tuple(rig.ready(owner, owner, DispatchLane.BULK) for owner in ISSUERS)
+    lease = rig.limiter.acquire(winner)
+    assert lease
+    rig.limiter.release(winner, lease)
+    assert rig.limiter.acquire(idle) is None and rig.limiter.acquire(active) is None
+    assert rig.limiter.retry_at(active) == epoch_ms(START + timedelta(seconds=2))
+    rig.clock.advance(timedelta(milliseconds=WAIT_MS // 2))
+    assert rig.limiter.acquire(active) is None
+    rig.clock.advance(timedelta(milliseconds=WAIT_MS // 2))
+    assert rig.limiter.acquire(active) is not None
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("operation", [RECEIVE_OPERATION, AUTHORIZE_OPERATION])
+def test_global_slot_saturation_preserves_the_oldest_waiter(operation: str) -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+    issuers = (*ISSUERS, "issuer-fourth")
+    held: dict[int, tuple[DispatchPermit, SlotLease]] = {}
+    served: list[str] = []
+
+    def window(second: int) -> None:
+        if second in held:
+            rig.limiter.release(*held.pop(second))
+
+        def attempt(issuer: str) -> None:
+            permit = rig.ready(f"{issuer}-{second}", issuer, DispatchLane.BULK)
+            candidate = replace(permit, operation=operation)
+            lease = rig.limiter.acquire(candidate)
+            if lease:
+                held[second + 4] = candidate, lease
+                served.append(issuer)
+
+        tuple(map(attempt, issuers))
+        rig.clock.advance(timedelta(seconds=1))
+
+    tuple(map(window, range(16)))
+    assert tuple(served) == issuers * 3
+
+
+@pytest.mark.arch("§8")
+def test_bulk_grant_rechecks_priority_when_checkout_joins_concurrently() -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+    held = tuple(rig.limiter.acquire(rig.ready(f"busy-{index}", ISSUERS[0])) for index in range(2))
+    assert all(held)
+    rig.clock.advance(timedelta(seconds=1))
+    bulk = rig.ready("available", ISSUERS[1], DispatchLane.BULK)
+    checkout = rig.ready("later", ISSUERS[0])
+    transact = rig.state.transact
+    injected = False
+
+    def interleave(operations: tuple[StateOperation, ...]) -> None:
+        nonlocal injected
+        if not injected and any(
+            isinstance(change, StatePatch) and BULK_WINDOW in change.changes.assign
+            for change in operations
+        ):
+            injected = True
+            assert rig.limiter.acquire(checkout) is None
+        transact(operations)
+
+    with patch.object(rig.state, "transact", side_effect=interleave):
+        assert rig.limiter.acquire(bulk) is not None
+    assert injected

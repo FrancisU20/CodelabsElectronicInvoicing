@@ -66,7 +66,7 @@ RESOURCE_SERVER = "invoicing"
 def create_pilot_api(
     scope: Construct,
     function: lambda_.Function,
-    mail_events: lambda_.Function,
+    mail_events: lambda_.Function | None,
     *,
     target: Stage2Target,
     alarm_topic: sns.ITopic,
@@ -103,7 +103,9 @@ def create_pilot_api(
     )
     if custody is not None:
         _routes(api, authorizer, custody, ROUTES, name="Custody")
-    if not target.pilot:
+    if not target.pilot and not target.celcer:
+        if mail_events is None:
+            raise ValueError("Missing mail events function")
         _webhook(scope, api, mail_events)
     return managed_client
 
@@ -165,7 +167,7 @@ def _identity(
         "InvoicingScopes", identifier=RESOURCE_SERVER, scopes=[*scopes, *extra]
     )
     audiences = settings.audiences(environment)
-    if environment != "dev" and not target.pilot:
+    if environment != "dev" and not target.pilot and not target.celcer:
         if MANAGED_DEV_CLIENT in audiences:
             raise ValueError("The managed M2M client is only available in dev")
         return pool, audiences, None
@@ -183,13 +185,14 @@ def _identity(
         ),
     )
     CfnOutput(scope, f"{prefix}TokenEndpoint", value=domain.base_url() + "/oauth2/token")
-    if environment == "dev":
+    if environment == "dev" or target.celcer:
         monitor_m2m(
             scope,
             pool.user_pool_id,
             audiences,
             settings.management_trail,
             threshold=settings.token_alarm_threshold,
+            deployment=environment,
             alarm_topic=alarm_topic,
         )
     return pool, audiences, managed_client

@@ -4,11 +4,11 @@ from pathlib import Path
 import pytest
 from aws_cdk.assertions import Template
 
-from infra.app import create_app
 from infra.pilot_api import API_ROUTES, CERTIFICATION_ROUTES
 from infra.settings import Targets
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
 from invoicing.handlers.m2m_route import READ, WRITE
+from tests.unit.infrastructure.simulation_app import create_simulation_app
 from tests.unit.infrastructure.test_stage2 import _template
 
 
@@ -38,8 +38,8 @@ def test_certification_pilot_isolates_interactive_issuance(monkeypatch: pytest.M
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
     targets = Targets.from_environment()
     settings = replace(targets.stage2, certification_audiences=(MANAGED_CERTIFICATION_CLIENT,))
-    pilot = create_app(replace(targets, stage2=settings))
-    baseline = create_app(targets)
+    pilot = create_simulation_app(replace(targets, stage2=settings))
+    baseline = create_simulation_app(targets)
     _template(baseline, "ProdStage", "certification").resource_count_is(
         "AWS::ApiGatewayV2::Route", 0
     )

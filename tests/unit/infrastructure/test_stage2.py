@@ -7,7 +7,6 @@ from aws_cdk import App, Stack
 from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
-from infra.app import create_app
 from infra.m2m_events import ISSUED, monitor_m2m
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
@@ -15,6 +14,7 @@ from infra.settings import Targets
 from infra.stage2_settings import Stage2Settings
 from invoicing.application.dispatch.dispatch_settings import SEND_LEASE
 from invoicing.domain.hashing.canonical_json import JsonValue
+from tests.unit.infrastructure.simulation_app import create_simulation_app
 
 
 @pytest.fixture
@@ -321,8 +321,19 @@ def _matches(pattern: object, event: JsonValue) -> bool:
     return False
 
 
+@pytest.fixture
+def funded_stage(monkeypatch: pytest.MonkeyPatch) -> Template:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    configured = replace(
+        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
+    )
+    return _template(create_simulation_app(configured), "DevStage", "dev")
+
+
 @pytest.mark.arch("§11")
-def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template) -> None:
+def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(
+    stage2: Template, funded_stage: Template
+) -> None:
     expected = {
         "SourcePayloadUnavailable",
         "AdmissionPendingOverdue",
@@ -347,7 +358,9 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     ]
     assert expected <= {alarm.get("MetricName") for alarm in alarms}
     assert {
-        alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
+        alarm["Properties"]["Threshold"]
+        for alarm in funded_stage.find_resources("AWS::CloudWatch::Alarm").values()
+        if alarm["Properties"].get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
     error_alarms = stage2.find_resources(
         "AWS::CloudWatch::Alarm",
@@ -607,15 +620,14 @@ def test_only_brevo_reconciler_can_read_brevo_api_key(stage2: Template) -> None:
 
 @pytest.mark.arch("§11")
 def test_brevo_reconciliation_alarm_requires_capacity(
-    stage2: Template, monkeypatch: pytest.MonkeyPatch
+    stage2: Template, funded_stage: Template
 ) -> None:
     predicate = {"Properties": {"MetricName": "BrevoReconcileSucceeded"}}
     assert not stage2.find_resources("AWS::CloudWatch::Alarm", predicate)
-    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    configured = replace(
-        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
+    assert not stage2.find_resources(
+        "AWS::CloudWatch::Alarm", {"Properties": {"MetricName": "BrevoCreditPercent"}}
     )
-    template = _template(create_app(configured), "DevStage", "dev")
+    template = funded_stage
     topic = template.get_resource_id(
         "AWS::SNS::Topic",
         {
@@ -655,7 +667,7 @@ def test_codelabs_mapper_is_private_and_only_the_dev_api_can_invoke_its_alias(
 ) -> None:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
     settings = Stage2Settings.read({"devCodelabsInvoiceIssuer": "codelabs-test"})
-    app = create_app(replace(Targets.from_environment(), stage2=settings))
+    app = create_simulation_app(replace(Targets.from_environment(), stage2=settings))
     template = _template(app, "DevStage", "dev")
     production = _template(app, "ProdStage", "production")
     alias = template.get_resource_id("AWS::Lambda::Alias", {"Properties": {"Name": "active"}})
@@ -769,7 +781,7 @@ def test_dev_ses_wires_only_the_delivery_worker_and_exact_identities(
         "allowlist": {"fixture": ["mailbox@example.invalid"]},
     }
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    app = create_app(
+    app = create_simulation_app(
         replace(Targets.from_environment(), stage2=Stage2Settings.read({"devSes": settings}))
     )
     dev = _template(app, "DevStage", "dev")
@@ -870,7 +882,9 @@ def test_template_publisher_can_query_only_its_issuer_partition(
             ),
         }
     )
-    template = _template(create_app(replace(targets, stage2=settings)), "DevStage", "dev")
+    template = _template(
+        create_simulation_app(replace(targets, stage2=settings)), "DevStage", "dev"
+    )
     publisher = template.get_resource_id(
         "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-template-publisher"}}
     )
@@ -1194,7 +1208,9 @@ def test_custody_only_grants_administration_to_a_dedicated_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    app = create_app(Targets.from_environment(), context={"invoicing:signingCustody": "dev"})
+    app = create_simulation_app(
+        Targets.from_environment(), context={"invoicing:signingCustody": "dev"}
+    )
     template = _template(app, "DevStage", "dev")
     scopes = {
         route["Properties"]["RouteKey"]: route["Properties"]["AuthorizationScopes"]
@@ -1228,7 +1244,9 @@ def test_custody_only_grants_administration_to_a_dedicated_client(
 @pytest.mark.arch("§6.1 §9")
 def test_feed_projection_is_opt_in_and_dev_only(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    app = create_app(Targets.from_environment(), context={"invoicing:deferredFeed": "dev"})
+    app = create_simulation_app(
+        Targets.from_environment(), context={"invoicing:deferredFeed": "dev"}
+    )
     template = _template(app, "DevStage", "dev")
     configured = {
         entry["Properties"]["FunctionName"]

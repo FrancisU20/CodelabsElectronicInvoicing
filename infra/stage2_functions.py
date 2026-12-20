@@ -8,6 +8,7 @@ from aws_cdk import aws_logs as logs
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 
 ADMISSION_SWEEPER = "admission-sweeper"
@@ -63,6 +64,13 @@ WORKERS = (
 def create_functions(
     scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
 ) -> dict[str, lambda_.Function]:
+    if deployment == DEV_CELCER:
+        excluded = {"brevo-reconciler", "email-events-ingress", "reactivate-issuer-mail"}
+        return {
+            spec.component: _function(scope, deployment, code, variables, spec=spec)
+            for spec in (*WORKERS, CUSTODY)
+            if spec.component not in excluded
+        }
     if deployment == "rehearsal":
         return {
             spec.component: _function(scope, deployment, code, binding, spec=spec)

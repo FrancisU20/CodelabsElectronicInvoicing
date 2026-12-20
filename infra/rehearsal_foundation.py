@@ -35,12 +35,3 @@ class RehearsalFoundation(Stack):
             )
             for purpose in (StorageKind.JOURNAL, StorageKind.FISCAL, StorageKind.STAGING)
         }
-
-
-if __name__ == "__main__":
-    application = App()
-    source_id = application.node.try_get_context("rehearsalSource")
-    if not isinstance(source_id, str):
-        raise ValueError("Missing rehearsal source identity")
-    RehearsalFoundation(application, Targets.from_environment(), UUID(source_id))
-    application.synth()

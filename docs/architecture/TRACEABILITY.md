@@ -2,6 +2,13 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §5.1 §7.3 §8 ADR 004 | `SoapCircuit`, `SoapLimiter`, `DispatchCompletion`, `AuthorizationPoller` | `test_three_issuers_share_recovery_probes_without_blocking_authorization`, `test_repeated_outage_backs_off_to_five_minutes`, `test_late_probe_result_cannot_change_the_replacement_lease`, `test_open_circuit_preserves_escalation_without_counting_a_query`, `test_receipt_timeout_and_authorization_outage_recover_without_resending`, `test_conflicting_failure_replay_keeps_exactly_one_successor_request`, `test_unreadable_compressed_response_is_uncertain` | #77 |
+| §7.1 §8 · Acuse de cola | `OutboxIntent.retry_persisted`, `intent_batch.consume` | `test_retry_distinguishes_publication_from_persisted_work`, `test_consume_shortens_visibility_of_early_unpersisted_retries` | #77 |
+| §5.1 §7.2 §7.3 ADR 014 P-14(f) | `SoapReceiver`, `AttemptResult`, `DispatchCompletion`, `SeriesEvidence` | `test_processing_receipt_requires_signed_access_key`, `test_processing_receipt_advances_once_before_delayed_authorization`, `test_reconcile_codes_keep_the_turn_even_with_other_returned_codes`, `test_restore_reconciles_an_already_authorized_correction_as_done` | #77 |
+| §1.1 §11 · Único dev y auditoría | `infra/app.py`, `infra/ci_oidc_stack.py` | `test_default_dev_contains_only_audit_and_deployment_identity`, `test_existing_trail_omits_dev_audit_stack`, `test_dev_role_isolate_deploy_permissions_from_prod_and_evidence` | #77 |
+| §9 §11 · Seguimiento en dev-celcer | `CelcerReadAuth`, `_sample_control`, `_throttle_alarms` | `test_celcer_read_auth.py`, `test_scheduled_celcer_skips_mail_sampling_and_keeps_reconciliation`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §11 · Alertas de dev | `infra/stage2_alarms.py` | `test_brevo_reconciliation_alarm_requires_capacity`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §1.1 §7.3 §9 ADR 013 | [Dev fiscal](decisions/dev_celcer.md), Runtime, Stage2Stack, CertificateScope | `test_dev_celcer.py`, `test_dev_celcer_stack.py` | #77 |
 | §7.4 · Procedencia PITR | [#225](../reports/issue-225.md), RestoreEvidence y DynamoTableRecovery | `test_restore_reuses_creation_proof_after_summary_disappears`, `test_validate_rejects_unproven_or_replaced_destination` | #225 |
 | §4.1 §6.1 §7.3 §7.4 §9 P-11 | [A5](decisions/feed_sequencing.md), `stage_events`, `FeedProjector`, `TableRestore` | `test_feed_sequencer.py`, `test_restore_table.py`, `test_stage2.py` | #175 |
 | §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
@@ -481,3 +488,31 @@
 §7.4 · `test_custodian_enrollment.py` verifica la huella independiente, la vigencia, el rechazo de archivos inseguros, la publicación única de firmantes y constancia y la reproducción del instalador. La prueba de posesión no acredita permisos de operación.
 
 §1.1, §7.1 y §7.4 · `test_rehearsal_routes.py` contrasta dos ejecuciones con inventarios separados, compara las plantillas sin las variables adicionales y rechaza configuraciones cruzadas de productores, consumidores y fallos. `test_rehearsal_events.py` verifica las colas de publicación y el origen de todo el lote antes del primer efecto sobre intenciones o eventos. Véase el [procedimiento de inventario](../runbooks/restore.md#inventario-de-rutas-antes-del-cambio-de-copia).
+
+## #259 · Aislamiento multiempresa en dev Celcer
+
+| Secciones | Comportamiento | Pruebas |
+|---|---|---|
+| §4.1, §6.2, §7.4, §8 | Reserva conjunta, exceso, abandono, repetición y restauración sobre el techo | `test_batch_limit.py`, `test_batch_rows.py` |
+| §7.2, §7.3, §8 | Permisos de recepción y autorización, liberación, demanda simultánea, caducidad y carrera | `test_soap_limiter.py`, `test_processing_receipt_advances_once_before_delayed_authorization` |
+| §5.1, §9 | Escalamiento sin clave fiscal ni rutas de objetos en el registro | `test_escalation_correlates_by_document_without_fiscal_or_storage_keys` |
+| §7.1, §8, §10.4 | Plazos y cursores separados, atraso, página reciente llena y reanudación | `test_reconciliation_window.py`, `test_reconciliation_round.py`, `test_recent_due_page_reads_bounded_range_in_reverse_order` |
+| §17 P-09 y P-15 parciales | 4 × 2.500, carga desigual, replays y caja en memoria | [Mediciones y límites](../reports/issue-259-dev-isolation.md) |
+
+### #197 · Recuperación con grupos reservados
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §7.1, §8 | Otra empresa ocupa el recorrido ascendente y la página reciente | `test_other_issuer_gets_both_modes_in_first_round_despite_ten_thousand_overdue` |
+| §4.1, §6.2 | Activación con otra identidad, ausencia de grupo y repetición | `test_bulk_header_and_import_share_the_issuer_group_after_activation`, `test_unassigned_issuer_keeps_checkout_and_replay_but_cannot_open_another_batch` |
+| §7.4 | Cambio de grupo durante PITR o restauración de un emisor previo | `test_restoring_celcer_requires_the_same_issuer_groups_after_restart`, `test_committed_manifest_outside_current_assignment_recovers_in_bulk` |
+| §1.1, §9 | Asignación incoherente entre funciones o número de grupos incorrecto | `test_recovery_assignment_reaches_dev_writers_without_exposing_issuer_names`, `test_reconciler_validates_issuer_groups_before_initializing_clients`, `test_invalid_bulk_assignment_blocks_synthesis` |
+
+### #259 · Activación y reversión de capacidad
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §4.1, §7.1, §8 | Un saldo obsoleto sustituye una autorización nueva o pierde dos cambios opuestos | `test_authorization_during_cutover_invalidates_old_count_without_blocking_dispatch`, `test_offsetting_corrections_revoke_the_inventory_even_without_a_net_change` |
+| §4.1, §7.4, §7.5 | Reserva no decidida, divergencia y ausencia prematura de la decisión | `test_uncommitted_owner_is_counted_until_abandonment`, `test_counter_discrepancy_cannot_open_capacity`, `test_missing_decision_is_accepted_only_after_verified_batch_retention` |
+| §7.1, §8 | Reversión con operación anterior o admisión duplicada | `test_suspension_keeps_replays_and_requires_a_fresh_count_before_reopening`, `test_renewing_suspension_fences_an_unapplied_activation_across_rollback` |
+| §1.1, §8 | Desplegar el lector sin exigir un saldo prematuro | `test_first_deployment_reads_both_lanes_without_requiring_capacity_from_writers` |

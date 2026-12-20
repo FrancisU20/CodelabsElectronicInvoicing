@@ -7,6 +7,7 @@ from invoicing.adapters.sri_soap.soap_receiver import LIMITS, SoapReceiver
 from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.reception_status import ReceptionStatus
+from invoicing.ports.services.transport_failure import TransportFailure
 
 ENDPOINT = "https://celcer.sri.gob.ec/comprobantes-electronicos-ws/RecepcionComprobantesOffline"
 ENVIRONMENT = FiscalEnvironment.CERTIFICATION
@@ -156,3 +157,76 @@ def test_received_receipt_with_messages_is_uncertain() -> None:
     )
 
     assert receiver.receive(ENVIRONMENT, b"<factura/>").status == ReceptionStatus.UNCERTAIN
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.parametrize(
+    ("key", "extra", "field", "sibling"),
+    [
+        ("fixture", "", "", ""),
+        ("other", "", "", ""),
+        ("", "", "", ""),
+        (
+            "fixture",
+            '<mensajes><mensaje xmlns="urn:x"><identificador>43</identificador>'
+            "</mensaje></mensajes>",
+            "",
+            "",
+        ),
+        ("fixture", "", "<mensaje><identificador>43</identificador></mensaje>", ""),
+        (
+            "fixture",
+            "",
+            "",
+            "<rec:RespuestaRecepcionComprobante><estado>RECIBIDA</estado>"
+            "</rec:RespuestaRecepcionComprobante>",
+        ),
+    ],
+)
+def test_processing_receipt_requires_signed_access_key(
+    key: str, extra: str, field: str, sibling: str
+) -> None:
+    content = f"""
+        <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"
+                      xmlns:rec="http://ec.gob.sri.ws.recepcion">
+          <soap:Body><rec:validarComprobanteResponse><RespuestaRecepcionComprobante>
+            <estado>DEVUELTA</estado><comprobantes><comprobante>
+              <claveAcceso>{key}</claveAcceso><mensajes><mensaje>
+                <identificador>70</identificador>{field}
+              </mensaje></mensajes>{extra}
+            </comprobante></comprobantes>
+          </RespuestaRecepcionComprobante>{sibling}</rec:validarComprobanteResponse></soap:Body>
+        </soap:Envelope>
+    """.encode()
+    receiver = SoapReceiver(
+        ENVIRONMENT, ENDPOINT, client=_client(lambda request: httpx.Response(200, content=content))
+    )
+    signed = (
+        b"<factura><infoTributaria><claveAcceso>fixture</claveAcceso></infoTributaria></factura>"
+    )
+    receipt = receiver.receive(ENVIRONMENT, signed)
+    verified = key == "fixture" and not any((extra, field, sibling))
+    assert receipt.processing_key_verified is verified
+    expected = ReceptionStatus.RETURNED if verified else ReceptionStatus.UNCERTAIN
+    assert receipt.status == expected
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(("status", "isolated"), [(400, True), (429, False), (503, False)])
+def test_reception_separates_request_errors_from_unavailability(
+    status: int, isolated: bool
+) -> None:
+    client = _client(lambda request: httpx.Response(status))
+    receipt = SoapReceiver(ENVIRONMENT, ENDPOINT, client=client).receive(ENVIRONMENT, b"<factura/>")
+    assert receipt.client_error is isolated
+
+
+@pytest.mark.arch("§8")
+def test_unreadable_compressed_response_is_uncertain() -> None:
+    def malformed(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, headers={"Content-Encoding": "gzip"}, content=b"invalid gzip")
+
+    receiver = SoapReceiver(ENVIRONMENT, ENDPOINT, client=_client(malformed))
+    receipt = receiver.receive(ENVIRONMENT, b"<factura/>")
+    assert receipt.status == ReceptionStatus.UNCERTAIN
+    assert receipt.transport_failure == TransportFailure.INVALID_SOAP

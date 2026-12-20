@@ -1,5 +1,5 @@
 from datetime import datetime, timedelta
-from functools import cache
+from functools import cache, partial
 
 from aws_lambda_powertools import Logger
 from aws_lambda_powertools.metrics import MetricUnit
@@ -24,6 +24,7 @@ from invoicing.application.due_reconciler import DueReconciler
 from invoicing.application.reconcile_failure import isolate_record
 from invoicing.application.reconciliation_round import POSITION_DEFERRED, ReconciliationRound
 from invoicing.application.reconciliation_window import ReconciliationWindow
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
 from invoicing.composition.reconcile_cursor import ReconcileCursor
@@ -89,12 +90,14 @@ def _group(
 ) -> None:
     deadline = runtime.clock.now() + RECONCILE_GROUP_BUDGET
 
-    def execute(shard: int, monitor: bool, mode_deadline: datetime) -> int:
+    def execute(shard: int, monitor: bool, mode_deadline: datetime, *, bulk: bool = False) -> int:
         return _position(
-            runtime, reconciler, ReconcileCursor(shard, monitor=monitor), mode_deadline
+            runtime, reconciler, ReconcileCursor(shard, monitor=monitor), mode_deadline, bulk=bulk
         )
 
-    visited, deferred, failed, pages = worker.run(event.group, deadline, execute)
+    isolated = runtime.settings.get("DEPLOYMENT_ENVIRONMENT") == DEV_CELCER
+    bulk_worker = partial(execute, bulk=True) if isolated else None
+    visited, deferred, failed, pages = worker.run(event.group, deadline, execute, bulk=bulk_worker)
     if deferred:
         runtime.observer.publish(POSITION_DEFERRED, deferred, MetricUnit.Count)
     LOGGER.info(
@@ -110,10 +113,15 @@ def _group(
 
 
 def _position(
-    runtime: Runtime, reconciler: DueReconciler, page: ReconcileCursor, deadline: datetime | None
+    runtime: Runtime,
+    reconciler: DueReconciler,
+    page: ReconcileCursor,
+    deadline: datetime | None,
+    *,
+    bulk: bool = False,
 ) -> int:
     window = ReconciliationWindow(
-        runtime.store, runtime.clock, runtime.environment, page.shard, runtime.observer
+        runtime.store, runtime.clock, runtime.environment, page.shard, runtime.observer, bulk=bulk
     )
     if page.monitor:
         return window.run(
@@ -142,6 +150,8 @@ def _schedule(runtime: Runtime, fanout: int) -> None:
 
 
 def _sample_control(runtime: Runtime) -> None:
+    if runtime.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER:
+        return
     try:
         active = email_control(runtime).read_email_control().mode == EmailControlMode.OPEN
     except ControlUnavailable:

@@ -16,7 +16,7 @@
 
 - **Plataforma:** Lambda arm64, Parameter Store `SecureString`, SQS fair queues y SES como plan A con Brevo como plan B.
 - **Cuentas:** cuatro cuentas en AWS Organizations: administración (sin cargas), `dev`, `prod` y `evidence`.
-- **Certificados reales:** solo en `prod`. La certificación ante el SRI se hace desde `prod` con el ambiente fiscal `CERTIFICATION`.
+- **Certificados reales:** custodia de Codelabs en dev aislado para Celcer y en producción para ambiente 2. Ver [ADR 013](decisions/dev_celcer.md).
 - **Numeración:**
   - el ERP es el dueño;
   - adjudicación condicional en `claim/`;
@@ -87,20 +87,20 @@ El contrato separa tres hechos independientes:
 | Cuenta | Función | Cargas de trabajo |
 |---|---|---|
 | Administración | Organizations, SCP, IAM Identity Center, facturación | Ninguna |
-| `dev` | Desarrollo y pruebas automatizadas | Aplicación completa con simulador del SRI y de correo |
-| `prod` | Clientes y certificación ante el SRI | Aplicación completa, dos ambientes fiscales |
+| `dev` | Certificación fiscal | Única aplicación contra Celcer. Ver [ADR 013](decisions/dev_celcer.md). |
+| `prod` | Clientes en producción | Aplicación fiscal de ambiente 2 |
 | `evidence` | Réplica de evidencias, admisiones, entregas y supresiones | Solo buckets de destino y sus claves |
 
-| Aspecto | `dev` | `prod` · `CERTIFICATION` | `prod` · `PRODUCTION` |
+| Aspecto | Pruebas locales y CI | `dev-celcer` · `CERTIFICATION` | `prod` · `PRODUCTION` |
 |---|---|---|---|
 | Destino SOAP | Simulador | `celcer.sri.gob.ec` (ambiente 1) | `cel.sri.gob.ec` (ambiente 2) |
 | Certificados | Sintéticos | Reales del emisor | Reales del emisor |
-| Colas, roles, destinos, series | Propios | Propios del ambiente fiscal | Propios del ambiente fiscal |
-| Correo | `SimulatedEmailSender`; allowlist exacta para envíos reales | Allowlist del emisor | SES (plan A) y Brevo (plan B) |
-| Webhooks de correo | Endpoint y secreto propios | Propios | Propios |
+| Colas, roles, destinos, series | Dobles de prueba | Propios del ambiente fiscal | Propios del ambiente fiscal |
+| Correo | `SimulatedEmailSender` sin envío externo | Entrega física sin correo en #77 | SES (plan A) y Brevo (plan B) |
+| Webhooks de correo | Eventos sintéticos | Deshabilitados en #77 | Propios |
 
 **Reglas:**
-- Ningún certificado real entra a `dev`.
+- En dev, solo dev-celcer admite material real. Ningún trabajo histórico puede entrar a Celcer.
 - `fiscalEnvironment`, `issuerId` y `activationGeneration` se fijan al admitir.
 - Al promover un emisor se incrementa `activationGeneration`. El trabajo de la generación anterior solo se procesa en `CERTIFICATION` o se cancela.
 - El `signer` verifica el ambiente en el XML y en la clave de acceso. Cada despachador SOAP tiene su destino fijo.
@@ -108,7 +108,7 @@ El contrato separa tres hechos independientes:
 
 ### 1.2 Despliegue
 
-- CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada ambiente fiscal de `prod` es un conjunto de recursos propio.
+- CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada destino tiene recursos propios. Para certificación funcional se sintetiza exclusivamente DevStage según el [ADR 013](decisions/dev_celcer.md). El ensamblado general aún conserva el piloto histórico y queda excluido de esta operación.
 - **GitHub Actions con OIDC:**
   - roles por cuenta;
   - trust de `prod` con `aud = sts.amazonaws.com`, `sub` exacto del repositorio y `refs/heads/master`, y claims del despachador según [Anexo 02 A6](ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc);
@@ -411,7 +411,7 @@ Operación administrativa auditada: cerrar sin corrección un expediente `RETURN
 | Entrega | `DOC#<documentId>` | `DELIVERY#<deliveryRequestId>#<deliveryAttemptId>` |
 | Supresión | `SUPPRESSION#<recipientHmac>` | `SCOPE#GLOBAL` \| `SCOPE#ISSUER#<issuerId>` (`state`: `PENDING_BARRIER` \| `ACTIVE`, `eventId`) |
 | Salud de correo | `EMAIL_HEALTH#<env>` | `ACCOUNT#<provider>`, `ISSUER#<issuerId>`, `CREDITS#BREVO` |
-| Limitador SOAP del ambiente | `SOAP_LIMIT#<env>#<operation>` | `SLOT#<n>` (`holder`, `leaseUntil`), `SHARD#<k>#<epochSecond>` (`calls`, `bulkCalls`, `expiresAt` a 2 min), `BREAKER` (`openUntil`) |
+| Limitador SOAP del ambiente | `SOAP_LIMIT#<env>#<operation>` | `SLOT#<n>` (`holder`, `leaseUntil`), `SHARD#<k>#<epochSecond>` (`calls`, `bulkCalls`, `expiresAt` a 2 min), `BREAKER` (`openUntil`, `circuitVersion`, `probeOwner`, `backoffMs`, `recovering`) |
 | Limitador SOAP del emisor | `SOAP_LIMIT#<env>#<operation>#ISSUER#<issuerId>` | `SLOT#<n>` (`holder`, `leaseUntil`), `WINDOW#<epochSecond>` (`calls`, `expiresAt` a 2 min) |
 
 **Vencimiento de admisiones (H-02):**
@@ -450,12 +450,14 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 | `RECIBIDA` | `nextToDispatch = seq + 1`, `lastDispatchedDate = max(actual, fecha)`, turno liberado |
 | `DEVUELTA` clasificada en turno ordinario | Igual que `RECIBIDA` ordinaria. Según la ficha 2.34 §11, nota 1, el SRI no guarda la devolución. La serie avanza y el claim conserva el número reservado al documento para su corrección con un permiso nuevo. |
 | `RECIBIDA` o `DEVUELTA` clasificada en turno con permiso | Limpia el turno y marca el permiso `DONE` con el resultado del intento vigente. Conserva `nextToDispatch` y `lastDispatchedDate`. |
+| `DEVUELTA` con código 70 exclusivo verificado | El documento queda en `RECONCILING`. El turno ordinario avanza igual que en `RECIBIDA`. Si había permiso se consume una vez y el cursor ordinario queda intacto. La consulta sigue con la misma clave y `authorizationHoldsTurn=false`. |
+| 70 sin prueba de coincidencia, códigos mixtos, 43, 45 o 50 | Se conserva el turno hasta aclarar el resultado. Una respuesta ambigua no permite avanzar. |
 | Fallo previo al envío de bytes (R1) | El intento se **cierra** con su `result.json` (`PRE_SEND_FAILURE`). El turno y el secuencial se conservan, y la siguiente llamada recibe un **`attemptId` nuevo** mediante una actualización de `COUNTER` condicionada a `turnVersion` y a `inFlightAttemptId = <intento cerrado>`. Cada llamada tiene su propio par `request.json`/`result.json`. |
 | Timeout o respuesta perdida tras un posible envío | **El turno se conserva** con la serie en `RECONCILING`. Se resuelve por consulta de la clave (§5.1) o por la excepción auditada `RELEASE_TURN`, con doble aprobación y constancia. |
 
 - Al liberar se lee con consistencia fuerte el `NUMBER#` del cursor resultante. En un turno ordinario es `seq + 1`; con permiso es el `nextToDispatch` ya vigente. Si existe, la misma transacción crea su intención.
 - **La serie avanza una sola vez**, al registrar el resultado habilitante (`RECIBIDA` o `DEVUELTA`) del **intento vigente**. La condición `inFlightAttemptId = attemptId` impide que el resultado de un intento cerrado mueva la serie.
-- La autorización fiscal posterior sigue en paralelo y no retiene el turno.
+- La autorización fiscal posterior sigue en paralelo al liberar el turno. Esta decisión de despacho se toma por serie y por intento. El código 70 indica procesamiento de la clave según la ficha del SRI. La liberación anticipada es una política de Codelabs. Siguen vigentes la consulta, las alertas y la prohibición de reenviar o renumerar ese comprobante por tiempo transcurrido.
 - `fechaEmision` menor que `lastDispatchedDate` → `CONFLICT DATE_ORDER_VIOLATION`.
 
 **Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
@@ -492,6 +494,7 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 - **Cerco por revisión:** firma, despacho, finalización, autorización y entrega comprueban el `documentId` y la revisión vigente antes de producir efectos. Las escrituras condicionadas incluyen la revisión; las del intento activo incluyen también `turnVersion` e `inFlightAttemptId`. Un efecto de una revisión anterior se descarta aunque conserve su mensaje o su evidencia. Al autorizarse una revisión corregida, se entrega al receptor esa revisión autorizada.
 - Tras escribir `result.json`, la finalización actualiza el documento, el feed y la intención en una transacción. `RECIBIDA` y `DEVUELTA` clasificada también liberan el turno y despiertan el número del cursor resultante, cuando existe, en la misma transacción según §7.2. Un reintento con resultado persistido aplica esa evidencia sin repetir SOAP. R1 guarda primero su resultado y una solicitud nueva, renueva el intento con versión y propietario vigentes y espera al menos 30 s antes de enviar los mismos bytes. El catálogo solo clasifica códigos de recepción de la ficha 2.34. Las claves registradas o en procesamiento, el secuencial registrado y el error interno quedan en conciliación. Un código desconocido o una respuesta ininterpretable emite `UnclassifiedReturn`.
 - `authorized/<env>/<issuerId>/<accessKey>/rev-<n>.xml.gz` guarda una sola entrada definitiva `<autorizacion>` por revisión, serializada con `etree.tostring` y comprimida en gzip. Para `AUTORIZADO` contiene el comprobante autorizado de la entrega. Para `NO AUTORIZADO` contiene la entrada con sus mensajes. La clasificación coteja ambiente fiscal, clave de acceso y `ds:SignatureValue` con el XML firmado de esa revisión, leído por `VersionId` y verificado con SHA-256.
+- Para el 70, verificar una sola respuesta y un solo comprobante con la clave del XML firmado, mensajes escalares inequívocos y solo identificadores 70. La evidencia requiere `processingKeyVerified=true`, hash de respuesta, clasificación de conciliación y ausencia de fallo de transporte. El diario anterior sin marca conserva el turno. La autorización tardía actualiza el documento sin volver a avanzar. Restaurar un resultado de este tipo exige evidencia definitiva archivada coincidente con la consulta al SRI.
 - El poller escribe la evidencia con `If-None-Match: *` antes de actualizar `HEADER`, feed e intención. Guarda `authorizedKey`, `authorizedVersionId`, `authorizedSha256`, `authorizationNumber` y `authorizedAt`. Si la revisión conserva el turno, la misma transacción libera y avanza la serie según §7.2. En un reintento, verifica el SHA-256 de la evidencia y la reclasifica sin llamar al SRI. Una evidencia persistida sin resultado definitivo o de otra revisión falla cerrada. Las consultas sin resultado definitivo solo reprograman la intención y registran métricas.
 - Versionado, Object Lock (gobernanza), fuera de PITR y réplica a `evidence`.
 
@@ -545,18 +548,23 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
 | `raw-sensitive/` | Respuestas crudas con PII | Corta | No |
 
 - Todo en S3 Standard.
-- La retención predeterminada `GOVERNANCE` se aplica a las versiones que se escriben en el bucket fiscal. La réplica fiscal de certificación y producción cubre todos los prefijos, incluidas las versiones SSE-KMS, mediante el filtro vacío. Los marcadores de borrado quedan excluidos y el despliegue dev no configura un destino de réplica. Ver [almacenamiento](../../infra/storage.py), [regla de réplica](../../infra/replication.py) y [entornos de despliegue](../../infra/app.py).
+- La retención predeterminada `GOVERNANCE` se aplica a las versiones que se escriben en el bucket fiscal. La réplica fiscal de producción cubre todos los prefijos, incluidas las versiones SSE-KMS, mediante el filtro vacío. Los marcadores de borrado quedan excluidos y dev, incluido dev-celcer, no configura un destino de réplica. Ver [almacenamiento](../../infra/storage.py), [regla de réplica](../../infra/replication.py) y [entornos de despliegue](../../infra/app.py).
 - Bucket Keys activado en los buckets de evidencia y **desactivado** en el de certificados.
 
 ---
 
 ## 8. Escalabilidad y control de carga
 
+En el candidato de dev Celcer prevalece [ADR 014](decisions/multi_issuer_capacity.md) para el cupo agregado por emisor, el reparto SOAP, la espera masiva de 1 a 3 segundos y las ventanas separadas de conciliación. Las tasas de certificación se conservan. El despliegue exige conciliar primero el trabajo pendiente.
+
 - **Carriles:** `issue-interactive` e `issue-bulk` con concurrencia reservada. **Dentro de una serie manda el despacho serializado (§7.2)**; los carriles sirven entre series y entre emisores.
 - **Fair queues** con `MessageGroupId = issuerId`.
 - **Limitador SOAP:** llamadas simultáneas y tasa por ventana de un segundo. Cada llamada adquiere un slot del ambiente, un slot del emisor, un token de tasa del ambiente y otro del emisor. El shard se elige con SHA-256 de `attemptId`. Los cupos por shard suman el límite del ambiente. El carril masivo tiene un subconjunto de slots y un contador adicional `bulkCalls` dentro de la misma fila de tasa para preservar la reserva para caja. Si su cupo es menor que el número de shards, la asignación de ese cupo rota por segundo y cada intento conserva su shard.
 - **Configuración inicial en `CERTIFICATION`:** 4 slots por ambiente, 2 por emisor, 1 reservado para caja, 2 llamadas/s por ambiente, 2 por emisor, 1 llamada/s reservada para caja y 1 shard. Los límites se inyectan por ambiente. Reducir el rango de slots deja vencer los leases vigentes.
-- **Contrapresión y circuito.** Ante falta de cupo, el mismo intento espera 1–2 s con jitter. El lease de slot y envío dura 90 s. Tras confirmar el resultado, cada slot se libera con condición de propietario. La tasa no se devuelve. Una falla técnica abre el circuito por ambiente y operación durante 30 s. El circuito se consulta en la transacción de adquisición.
+- **Contrapresión y circuito.** Ante falta de cupo, el mismo intento espera 1–2 s con jitter. El lease de slot y envío dura 90 s. Tras confirmar el resultado, cada slot se libera con condición de propietario. La tasa no se devuelve. El circuito se comparte por ambiente y operación. La admisión, la firma y la aplicación de evidencia archivada continúan cuando el SRI está indisponible. Recepción y autorización se recuperan de forma independiente.
+- **Suspensión y recuperación, ADR 004.** El primer fallo de disponibilidad suspende las llamadas nuevas a esa operación durante 30 s. Un fallo de sonda duplica el intervalo hasta 300 s. Cada intención pendiente se reprograma para la próxima oportunidad con dispersión de hasta 5 s. Mientras hay una sonda en curso se reevalúa en 5–10 s como máximo. Se conservan las alertas de conciliación a 1 h y 24 h sin contar consultas omitidas. Los errores de cupo local, el vencimiento local de envío y los HTTP 4xx propios de una solicitud quedan aislados. Los HTTP 408, 429 y 5xx se tratan como indisponibilidad. El resultado fiscal se clasifica por separado.
+- **Sonda.** Al vencer el plazo, una sola llamada de trabajo real toma el circuito con `attemptId` y versión en la transacción que reserva cupos y tasa. En recepción también pasa a `SENDING`. Dos respuestas válidas seguidas, separadas al menos por un segundo, restablecen la capacidad ordinaria. La primera puede ser un rechazo fiscal válido. La reserva vence a los 90 s. Un resultado tardío conserva su valor fiscal y pierde autoridad sobre una generación posterior del circuito. Solo el titular vigente puede confirmar la sonda junto con el efecto de negocio. Los registros anteriores con solo `openUntil` se interpretan como suspensión de primera generación.
+- **Recuperación de evidencia.** R1 está reservado al fallo demostrado antes de enviar. Su nuevo identificador deriva del instante y del identificador del intento fallido. Así se reutiliza una única solicitud inmutable si la transacción pierde una carrera. Ni la indisponibilidad general ni el vencimiento del circuito habilitan retransmisión ante incertidumbre. Se mantienen §5.1, §7.2, §7.3 y el tratamiento específico del 70 verificado.
 - **Referencia de capacidad** (no es cuota del SRI): 10.000 documentos en 10 min ≈ 67–100 slots y 33–50 llamadas/s, **repartidos en varias series**. En una sola serie aplica el límite de §7.2.
 - **Firmante:** caché acotada; presupuesto STS (600/s) y SSM (40/s); ensayo con caché fría.
 - **Visibilidad SQS** ≥ 6 × timeout + batching; `ReportBatchItemFailures`.
@@ -704,7 +712,7 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 
 - **Recuperación:** toda solicitud sin estado terminal se reconstruye y se reprograma, incluidas las de comprobantes `AUTHORIZED`.
 - Un intento sin `result.json` se concilia por el tag `deliveryAttemptId` en `email-events/` y en el proveedor. Si no se resuelve, queda `UNCERTAIN` con la política de duplicados de §10.1.
-- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. En dev, si el destinatario está presente y el control permite el envío, los pares fuera de la allowlist de SES usan el simulador. La ausencia de destinatario sigue el camino de entrega física. Ver P-13 y el [runbook de SES en dev](../runbooks/dev_ses.md). La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
+- La transacción de `SIGNED` crea la intención inicial, y la de `AUTHORIZED` crea la intención de revisar si corresponde un segundo aviso. `initial-rev<n>` usa la evidencia autorizada cuando ya existe al adquirir el intento. El RIDE se archiva en `delivered/<env>/<issuerId>/<documentId>/rev-<n>.<signed|authorized>.ride.pdf`. En `CERTIFICATION`, un destinatario fuera de la allowlist del emisor se trata como `PHYSICAL_DELIVERY`. En dev-celcer se utiliza entrega física durante #77. El escenario P-13 con proveedores simulados se ejecuta solo en pruebas aisladas. La factura recibe opcionalmente `deliveryEmail`; el diario guarda cifrado KMS con el identificador de solicitud como contexto y un HMAC separado para comparar supresiones.
 - Un intento incierto puede tener un único sucesor con identidad propia y `possibleDuplicate=true`. Solo se habilita si se configura el plazo medido de conciliación, tras comprobar que ningún evento resolvió el intento original. El comportamiento por defecto conserva `UNCERTAIN`.
 - El feed publica `eventType=DELIVERY_DEFERRED` junto con el estado fiscal vigente. El diferimiento no cambia la proyección fiscal del snapshot. La cola de espera se ordena por fecha del primer diferimiento dentro del emisor, y el saldo de Brevo se reserva condicionalmente por intento.
 
@@ -734,13 +742,12 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
   - `GAP_DECISION_REQUIRED`;
   - `CONFLICT`;
   - limitador SOAP saturado;
-  - throttling;
+  - en dev-celcer, una alarma regional de `AWS/Lambda` sobre `Throttles` sin dimensiones, con suma ≥ 1 en cinco minutos. La cuenta y región son exclusivas del servicio. Identificar las funciones afectadas mediante `FunctionName`. Revisar el alcance antes de compartir la cuenta. Los demás despliegues conservan la alarma por función.
   - certificados no coincidentes;
-  - `UNCERTAIN`;
-  - `DEFERRED_QUOTA`;
-  - saldo de Brevo, `BrevoReconcileInvalid` ≥ 1 e `IssuerEmailSuspended` ≥ 1, con acción al tema de operaciones y sin dimensión por emisor;
+  - `UNCERTAIN`, `DEFERRED_QUOTA` e `IssuerEmailSuspended` ≥ 1 para la entrega por correo. En dev-celcer solo hay entrega física. El conciliador omite el muestreo periódico de control de correo y créditos de Brevo. La incertidumbre fiscal conserva la alerta de conciliación.
+  - saldo de Brevo al 50 %, 20 % y 5 %. En dev estos umbrales requieren capacidad positiva. Mantener `BrevoReconcileInvalid` ≥ 1 donde se ejecuta el conciliador de Brevo. Las alertas van al tema de operaciones sin dimensión por emisor.
   - antigüedad de la conciliación si `brevoCreditCapacity > 0`. El tema de operaciones recibe la alarma cuando `BrevoReconcileSucceeded` suma menos de 1 durante tres periodos de una hora, con datos faltantes en incumplimiento. Las 26 h aplican a la banda de la API;
-  - control de correo distinto de `OPEN` > 30 min;
+  - control de correo distinto de `OPEN` > 30 min donde existe entrega electrónica por correo.
   - conflictos del feed.
 - p50/p95/p99 de admisión, despacho, autorización y entrega.
 - En `dev`, la alarma M2M cuenta emisiones exitosas por cliente. EventBridge filtra `Token_POST` de CloudTrail por pool, `client_credentials` y HTTP 200. El log conserva el identificador de cliente durante siete días. La alarma usa un umbral configurable, inicialmente 12 por hora. El conector solicita el token en `/oauth2/token` y lo reutiliza hasta antes de su vencimiento.
@@ -824,10 +831,10 @@ Para 10.000 variantes nuevas sin catálogo, un pin por variante y réplica habil
 | 100.000 | 63,66 | 4,20 | **67,86** | + 1,212 F | `[COT]` |
 | 1.000.000 | 530,95 | 4,20 | **535,15** | + 12,012 F | `[COT]` o plan privado |
 
-Fórmula del subtotal AWS: `11,74 + (5,21712 − 0,025) × documentosProd / 10.000 + 4,20`.
+Modelo previo al ADR 013. El valor de USD 4,20 corresponde a la simulación retirada y no estima el dev actual. Para Celcer usar las [mediciones de #77](../reports/issue-77-dev-celcer.md). Fórmula del subtotal histórico de AWS `11,74 + (5,21712 − 0,025) × documentosProd / 10.000 + 4,20`.
 
 **Notas del cálculo:**
-- **`dev` (1.000 sintéticos/mes, correo simulado, sin réplica):** 4,14 + 9 PUT/doc × 1.000 × 0,005/1.000 (0,045) + DynamoDB (≈ 0,01) = **4,20**.
+- **Simulador histórico de `dev` sin dev-celcer (1.000 sintéticos/mes, correo simulado, sin réplica):** 4,14 + 9 PUT/doc × 1.000 × 0,005/1.000 (0,045) + DynamoDB (≈ 0,01) = **4,20**.
 - **Recargo `F`:**
   - **Valor unitario regional:** tarifa pública `[PUB]` **pendiente de verificar** en la página de precios de SQS para us-east-1; se contrasta con la primera factura.
   - **Solicitudes calificadas:** consumo `[MED]`. Supuesto: 12 por documento (envío, recepción, borrado y cambio de visibilidad en varias colas) → 120.000 por cada 10.000 en `prod`.
@@ -852,7 +859,7 @@ Fórmula del subtotal AWS: `11,74 + (5,21712 − 0,025) × documentosProd / 10.0
 | 001 | Serverless; procesos fragmentados; funciones separadas por permisos y duración |
 | 002 | DynamoDB on-demand |
 | 003 | Intenciones hasta `DONE`; `DONE` local certifica la transición; los efectos externos se deciden por evidencia en S3 |
-| 004 | SQS Standard + fair queues + carriles + limitador por slots y tasa |
+| 004 | SQS Standard, distribución por emisor, carriles y límites de cupo y tasa. Circuitos por operación y ambiente con una sonda transaccional y recuperación gradual según §8. |
 | 005 | SOAP individual por clave |
 | 006 | SES plan A, Brevo plan B; conmutación de envíos nuevos; dimensionamiento por pico y autonomía; la cuota de correo nunca limita la admisión fiscal |
 | 007 | Parameter Store + KMS por ARN + `signer` con ABAC y cotejo en cada firma |
@@ -861,8 +868,8 @@ Fórmula del subtotal AWS: `11,74 + (5,21712 − 0,025) × documentosProd / 10.0
 | 010 | XML y PDF entregado con hash en S3 Standard |
 | 011 | Firmante Python 3.12 con SignXML 5.4.0 y perfil XAdES-BES 1.3.2 enveloped del SRI (RSA-SHA1, SHA-1, C14N inclusiva); conformidad demostrada con `AUTORIZADO` en `CERTIFICATION` para factura 2.1.0 (reporte T0.5); `xades4j` descartado sin ejecución en certificación. |
 | 012 | Una región, sin VPC, réplica a `evidence` |
-| 013 | Cuatro cuentas; certificados reales solo en `prod`; ambiente fiscal fijado al admitir |
-| 014 | ERP único numerador y un turno por serie hasta el resultado de recepción. Un permiso explícito por revisión concede ese mismo turno una vez a un número menor que `nextToDispatch`, con claim vigente y sin retroceder el cursor ni la última fecha. La resolución de huecos sigue a cargo del emisor. `TRANSMIT_OUT_OF_ORDER` sigue deshabilitada en el piloto. Segundo punto opcional. |
+| 013 | [Cuatro cuentas y custodia por destino](decisions/dev_celcer.md). Fiscal 1 en dev aislado y 2 en producción, fijado al admitir |
+| 014 | ERP único numerador y un turno por serie hasta el resultado de recepción. El código 70 exclusivo verificado según §7.3 permite liberar el turno y consultar el documento de forma independiente. Un permiso explícito por revisión concede ese mismo turno una vez a un número menor que `nextToDispatch`, con claim vigente y sin retroceder el cursor ni la última fecha. La resolución de huecos sigue a cargo del emisor. `TRANSMIT_OUT_OF_ORDER` sigue deshabilitada en el piloto. Segundo punto opcional. |
 | 015 | Feed con `SEQ#<20 dígitos>` y lectura desde la última secuencia entregada + 1 |
 | 016 | **Frontera única de confirmación:** anchor → reserva exclusiva por propietario → decisión `COMMITTED` en S3 → activación idempotente de la admisión y la reserva; diarios de admisión, entrega y supresión en S3 fuera de PITR; control de correo e `ingressGeneration` en SSM |
 | 017 | Replay unificado: `202` con el recurso original y `Idempotent-Replay: true`; precedencia transporte → negocio → nuevo |
@@ -928,8 +935,8 @@ El [reporte T2.12](../reports/T2.12.md) adjunta la evidencia de la etapa 2 en de
 | P-10 | **Bloqueo (H-14):** bloquear en `T0`; pedir una URL nueva a `T0` + 29 s; descargar con una URL emitida en `T0` − 10 s | URL nueva denegada; la URL previa deja de servir a los 5 min de su emisión; API denegada en ≤ 60 s | Bloqueo aislado y expiración real en dev |
 | P-11 | **Feed (H-31).** (a) Insertar 1–105; leer desde los cursores 0, 9, 10, 99 y 100 con páginas de 1, 3, 4 y 7. (b) Insertar 1–99; leer desde el cursor 0 con páginas de 7; confirmar 100–105 durante la lectura; si una página termina sin `LastEvaluatedKey` antes del commit, reconsultar desde el cursor. | (a) Desde el cursor `c`, el **sufijo** entregado es exactamente `[c+1..105]`; con el cursor 99, `[100..105]`; sin omisiones ni repeticiones. (b) El prefijo consumido más el sufijo posterior dan exactamente `[1..105]`; nunca se entrega 101 antes que 100. | Ejecutada en dev |
 | P-12 | **Supresión tras PITR (H-13).** (a) **Secuencia 2:** entra una queja después del último conteo y antes de la reapertura. (b) **Retener un PUT de la generación `g` hasta después de la conmutación**, con un ULID menor que los ya aplicados. (c) **Detener una invocación de `g+1` entre S3 y DynamoDB.** (d) **Fallo de la escritura en la tabla después de declarar `C2` y antes de habilitar el proveedor**, con un worker listo para enviar a ese destinatario. | En (a)–(c), **la supresión está aplicada en la tabla nueva antes de habilitar cualquier envío** a ese destinatario. En (d), **la barrera `PENDING_BARRIER` bloquea el envío** con los dos proveedores hasta conciliar. `C1` y `C2` se acreditan por conteo de enumerados frente a aplicados. Cada proveedor se reabre solo con su condición. | Barreras (a,c,d) ejecutadas en dev. Conmutación completa, etapa 5 |
-| P-13 | SES acepta y devuelve error; evento de otro ambiente; envío en `dev` fuera de la allowlist; saldo de Brevo en cero | `UNCERTAIN`; evento rechazado; simulador usado; `DEFERRED_QUOTA` sin afectar la admisión fiscal | Propuesta |
-| P-14 | **Orden (H-09).** (a) **Bloquear el 1042 después de registrar el intento y antes de obtener el slot.** (b) Timeout del 1042 tras un posible envío. (c) 1043 listo con el 1042 sin admitir; vence `orderHoldMax`; el ERP responde `WAIT` y `SKIP_AND_CONTINUE`. (d) Fecha decreciente. (e) **R1 seguido de `RECIBIDA`:** el primer intento del 1042 falla antes de enviar bytes y el segundo obtiene `RECIBIDA`. | (a) **El 1043 produce cero llamadas** mientras el 1042 conserve el turno. (b) El turno se conserva en `RECONCILING` hasta la consulta o `RELEASE_TURN`. (c) `GAP_DECISION_REQUIRED`; cada resolución produce su efecto; `TRANSMIT_OUT_OF_ORDER` rechazada en el piloto. (d) `DATE_ORDER_VIOLATION`. (e) Dos `attemptId` distintos, cada uno con su par request/result; la serie avanza una sola vez con el segundo; **cero llamadas del 1043 entre ambos**. Throughput por serie medido. | Propuesta |
+| P-13 | SES acepta y devuelve error; evento de otro ambiente; envío de prueba fuera de la allowlist; saldo de Brevo en cero | `UNCERTAIN`; evento rechazado; simulador usado; `DEFERRED_QUOTA` sin afectar la admisión fiscal | Propuesta |
+| P-14 | **Orden (H-09).** (a) **Bloquear el 1042 después de registrar el intento y antes de obtener el slot.** (b) Timeout del 1042 tras un posible envío. (c) 1043 listo con el 1042 sin admitir; vence `orderHoldMax`; el ERP responde `WAIT` y `SKIP_AND_CONTINUE`. (d) Fecha decreciente. (e) **R1 seguido de `RECIBIDA`:** el primer intento del 1042 falla antes de enviar bytes y el segundo obtiene `RECIBIDA`. (f) 70 verificado, reanudación y autorización tardía. | (a) **El 1043 produce cero llamadas** mientras el 1042 conserve el turno. (b) El turno se conserva en `RECONCILING` hasta la consulta o `RELEASE_TURN`. (c) `GAP_DECISION_REQUIRED`; cada resolución produce su efecto; `TRANSMIT_OUT_OF_ORDER` rechazada en el piloto. (d) `DATE_ORDER_VIOLATION`. (e) Dos `attemptId` distintos, cada uno con su par request/result; la serie avanza una sola vez con el segundo; **cero llamadas del 1043 entre ambos**. (f) El 1043 despierta una vez. Sin avance ante 70 ambiguo ni segundo avance al autorizar. Throughput por serie medido. | Propuesta |
 | P-15 | [Lote de 500 en dev](decisions/batch_limit.md) en varias series con reinicio en 250, caché fría y latencia SOAP reducida | Contadores exactos; tasa SOAP ≤ límite; SLO de caja sostenido; costo por 1.000 medido | Propuesta |
 
 **Objetivos internos:**

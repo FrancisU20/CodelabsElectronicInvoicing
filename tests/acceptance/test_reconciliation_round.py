@@ -1,16 +1,22 @@
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from unittest.mock import Mock, patch
 
 import pytest
 
-from invoicing.application.due_index import DUE_SHARDS
+from invoicing.application import reconciliation_round
+from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT
+from invoicing.application.due_index import DUE_SHARDS, epoch_ms
 from invoicing.application.reconciliation_round import ReconciliationRound
 from invoicing.application.reconciliation_window import ReconciliationWindow
 from invoicing.composition import reconcile
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.due_page import DuePage
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -156,3 +162,87 @@ def test_round_keeps_watch_progress_under_sustained_work() -> None:
     watch.clear()
     worker.run(0, following + BUDGET, execute)
     assert watch[0] == (4, following + BUDGET)
+
+
+def test_bulk_and_checkout_have_independent_work_and_watch_budgets() -> None:
+    clock = MemoryClock(START)
+    worker = ReconciliationRound(4, clock, ENVIRONMENT, RecordingTransitionObserver())
+    deadlines: list[tuple[bool, int]] = []
+
+    def consume(shard: int, monitor: bool, deadline: datetime) -> int:
+        assert shard == 0
+        deadlines.append((monitor, int((deadline - START).total_seconds())))
+        clock.advance(deadline - clock.now())
+        return 1
+
+    worker.run(0, START + BUDGET, consume, bulk=consume)
+    assert deadlines == [(False, 15), (False, 30), (True, 35), (True, 40)]
+
+
+def test_bulk_failure_reports_the_bulk_checkpoint() -> None:
+    worker = ReconciliationRound(4, MemoryClock(START), ENVIRONMENT, RecordingTransitionObserver())
+
+    def failure(shard: int, monitor: bool, deadline: datetime) -> int:
+        if shard == 4:
+            raise TimeoutError
+        return 0
+
+    with patch.object(reconciliation_round, "report_failure") as report:
+        worker.run(0, START + BUDGET, Mock(return_value=0), bulk=failure)
+    assert [entry.args[1].sort_key for entry in report.call_args_list] == ["WORK#B04", "WATCH#B04"]
+
+
+def _flood(clock: MemoryClock) -> tuple[MemoryStateStore, StateKey]:
+    issuers = ("busy", "second", "third", "fourth")
+    groups = BulkRecoveryGroups(tuple(sha256(issuer.encode()).hexdigest() for issuer in issuers))
+    store = MemoryStateStore(isolate_bulk=True, bulk_groups=groups)
+    instant = epoch_ms(clock.now())
+    backlog = 10000
+
+    def admission(number: int) -> StatePut:
+        key = StateKey(f"ADMISSION#{number}", "STATE")
+        due = number if number < backlog else instant - int(number == backlog)
+        owner = "second" if number == backlog else "busy"
+        return StatePut(
+            StateItem(
+                key,
+                {
+                    "dueAt": due,
+                    "dueShard": f"DUE#{ENVIRONMENT}#00",
+                    "operation": "BATCH",
+                    "issuerId": owner,
+                },
+            )
+        )
+
+    tuple(map(lambda number: store.transact((admission(number),)), range(backlog + 26)))
+    return store, admission(backlog).key
+
+
+def test_other_issuer_gets_both_modes_in_first_round_despite_ten_thousand_overdue() -> None:
+    clock = MemoryClock(START)
+    store, other = _flood(clock)
+    clock.advance(timedelta(seconds=59))
+    worker = ReconciliationRound(GROUP_COUNT, clock, ENVIRONMENT, RecordingTransitionObserver())
+    visits: list[tuple[int, bool, datetime]] = []
+
+    def run(group: int) -> None:
+        def bulk(shard: int, monitor: bool, deadline: datetime) -> int:
+            def observe(keys: tuple[StateKey, ...]) -> None:
+                if other in keys:
+                    visits.append((group, monitor, clock.now()))
+                if group == 0 and keys:
+                    clock.advance(timedelta(seconds=16))
+
+            window = ReconciliationWindow(store, clock, ENVIRONMENT, shard, bulk=True)
+            ahead = ADMISSION_TIMEOUT if monitor else timedelta()
+            return window.run(observe, lookahead=ahead, deadline=deadline)
+
+        worker.run(group, clock.now() + BUDGET, lambda shard, monitor, deadline: 0, bulk=bulk)
+
+    tuple(map(run, range(GROUP_COUNT)))
+    assert [(group, monitor) for group, monitor, when in visits] == [(1, False), (1, True)]
+    assert all(
+        when - START + timedelta(milliseconds=1) < timedelta(minutes=2)
+        for group, monitor, when in visits
+    )

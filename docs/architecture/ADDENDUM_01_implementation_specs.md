@@ -67,6 +67,8 @@ Ante una transición ausente de las tablas se emite la métrica `InvalidTransiti
 
 El estado se deriva de los campos de `COUNTER`. `IDLE` puede pasar a `GAP_OPEN` al detectar el hueco o a `HELD` al tomar el turno. `GAP_OPEN` pasa a `HELD` si llega el número faltante y obtiene turno, o a `IDLE` por `SKIP_AND_CONTINUE`. `HELD` pasa a `IDLE` al registrar un resultado de recepción habilitante del intento vigente. `WAIT` conserva `GAP_OPEN` y reinicia la ventana en el documento. La resolución de salto pasa de `PREPARING` a `RECORDED` al confirmar el avance y la nueva intención. La preparación reserva el hash del ID antes del claim inmutable.
 
+El 70 exclusivo verificado de §7.3 habilita la liberación condicional y el sondeo en la misma transacción. El documento permanece en `RECONCILING` sin retener el turno. El permiso, si existe, queda en `DONE` sin desplazar el cursor. El sondeo conserva plazos y alertas. Una evidencia anterior sin la marca de cotejo mantiene el tratamiento de incertidumbre.
+
 ### Permiso de turno
 
 | Origen | Destino | Condición |

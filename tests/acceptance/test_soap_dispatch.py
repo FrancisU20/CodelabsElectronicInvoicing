@@ -503,6 +503,7 @@ def test_completed_attempt_returns_its_slots(rig: SigningTestRig, outcome: Recep
     [
         (ReturnCode.SEQUENTIAL_REGISTERED,),
         (ReturnCode.ACCESS_KEY_PROCESSING,),
+        (ReturnCode.ACCESS_KEY_PROCESSING, ReturnCode.INTERNAL_ERROR),
         (ReturnCode.INTERNAL_ERROR,),
         (ReturnCode.INVALID_DOCUMENT, ReturnCode.ACCESS_KEY_REGISTERED),
     ],
@@ -510,7 +511,7 @@ def test_completed_attempt_returns_its_slots(rig: SigningTestRig, outcome: Recep
 def test_reconcile_codes_keep_the_turn_even_with_other_returned_codes(
     rig: SigningTestRig, codes: tuple[str, ...]
 ) -> None:
-    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, codes))
+    reception_sequence(rig, SriReception(ReceptionStatus.RETURNED, codes, b"fixture-legacy"))
     document, dispatch = _signed(rig)
 
     assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
@@ -762,3 +763,80 @@ def test_feed_conflict_after_pending_publication_resumes_without_resending(
     assert series.attributes(dispatch)["state"] == IntentStatus.DONE
     receiver.receive.assert_called_once()
     assert all("holder" not in series.attributes(slot) for slot in slots)
+
+
+@pytest.mark.arch("§8")
+def test_open_circuit_schedules_reception_after_cooldown(rig: SigningTestRig) -> None:
+    receiver = reception_sequence(rig)
+    document, dispatch = _signed(rig)
+    breaker = StateKey(LIMIT_PARTITION, "BREAKER")
+    until = epoch_ms(rig.series.clock.now() + timedelta(minutes=4))
+    rig.series.state.transact((StatePut(StateItem(breaker, {"openUntil": until})),))
+
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+
+    assert 240 <= rig.series.queue.delays()[-1] <= 245
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.SUBMITTING
+    )
+    receiver.receive.assert_not_called()
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        SriReception(
+            ReceptionStatus.PRE_SEND_FAILURE, transport_failure=TransportFailure.POOL_TIMEOUT
+        ),
+        SriReception(
+            ReceptionStatus.UNCERTAIN,
+            transport_failure=TransportFailure.HTTP_STATUS,
+            client_error=True,
+        ),
+    ],
+)
+def test_local_failure_does_not_suspend_other_issuers(
+    rig: SigningTestRig, receipt: SriReception
+) -> None:
+    reception_sequence(rig, receipt)
+    _document, dispatch = _signed(rig)
+
+    rig.series.process(dispatch)
+
+    assert rig.series.state.get_strong(StateKey(LIMIT_PARTITION, "BREAKER")) is None
+
+
+@pytest.mark.arch("§7.3 §8")
+def test_conflicting_failure_replay_keeps_exactly_one_successor_request(
+    rig: SigningTestRig,
+) -> None:
+    receiver = reception_sequence(rig)
+    document, dispatch = _signed(rig)
+
+    def fail_once(_environment: FiscalEnvironment, _content: bytes) -> SriReception:
+        if receiver.receive.call_count == 1:
+            rig.series.arm_write_conflicts(1)
+            return SriReception(
+                ReceptionStatus.PRE_SEND_FAILURE, transport_failure=TransportFailure.CONNECT_ERROR
+            )
+        return SriReception(ReceptionStatus.RECEIVED)
+
+    receiver.receive.side_effect = fail_once
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    first = attempt_id(rig, document)
+    rig.series.clock.advance(timedelta(seconds=1))
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    second = attempt_id(rig, document)
+    rig.series.clock.advance(R1_DELAY)
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+
+    prefix = f"attempts/{SCOPE.environment}/{SCOPE.issuer_id}/{rig.access_key(document)}/"
+    evidence = rig.series.objects.list_prefix(prefix, limit=10)
+    assert {entry.key for entry in evidence.objects} == {
+        f"{prefix}{attempt}.{kind}.json"
+        for attempt in (first, second)
+        for kind in ("request", "result")
+    }
+    assert receiver.receive.call_count == 2

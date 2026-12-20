@@ -127,7 +127,7 @@ def _apply(
         return outcome, True
     latest = runtime.store.get_strong(key)
     saved = OutboxIntent.read(latest, runtime.environment) if latest is not None else None
-    return outcome, saved is not None and saved.version != intent.version
+    return outcome, saved is not None and intent.retry_persisted(saved)
 
 
 def _confirmed_publication(

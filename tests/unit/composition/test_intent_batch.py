@@ -13,8 +13,10 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.messaging.message_visibility import MessageVisibility
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
@@ -209,3 +211,42 @@ def test_consume_shortens_visibility_of_early_unpersisted_retries(
         assert delay in (1, 2)
         return
     visibility.postpone.assert_not_called()
+
+
+@pytest.mark.arch("§7.1 §8")
+@pytest.mark.parametrize(
+    ("initial", "confirmed", "acknowledge"),
+    [
+        (IntentStatus.CLAIMED, True, False),
+        (IntentStatus.PUBLISHED, True, False),
+        (IntentStatus.PUBLISHED, False, True),
+    ],
+    ids=["first-publication", "republication", "deferred-after-expired-lease"],
+)
+def test_retry_distinguishes_publication_from_persisted_work(
+    runtime: Runtime, initial: IntentStatus, confirmed: bool, acknowledge: bool
+) -> None:
+    assert isinstance(runtime.store, MemoryStateStore)
+    store = runtime.store
+    recorded = int(initial == IntentStatus.PUBLISHED)
+    before = StateChanges(
+        assign={"state": initial, "publishing": bool(recorded), "publishCount": recorded}
+    )
+    store.transact((StatePatch(INTENT, before),))
+    visibility = Mock(spec=MessageVisibility)
+
+    def retry(intent: OutboxIntent) -> OutboxEffectOutcome:
+        changes = StateChanges(
+            assign={
+                "state": IntentStatus.PUBLISHED,
+                "version": intent.next_version,
+                "publishCount": recorded + int(confirmed),
+            },
+            remove=frozenset({"publishing"}),
+        )
+        store.transact((StatePatch(INTENT, changes),))
+        return OutboxEffectOutcome.RETRY
+
+    receipt = consume(runtime, _batch(receive_count=1), retry, visibility=visibility)
+    assert receipt["batchItemFailures"] == ([] if acknowledge else [{"itemIdentifier": "message"}])
+    assert visibility.postpone.call_count == int(not acknowledge)

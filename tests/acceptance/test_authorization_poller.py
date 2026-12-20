@@ -29,6 +29,7 @@ from tests.acceptance.test_series_turn import FEED_EVENTS, SERIES
 from tests.acceptance.test_sign_invoice import SigningTestRig
 from tests.acceptance.test_soap_dispatch import _signed
 from tests.acceptance.test_soap_dispatch import rig as rig
+from tests.fakes.authorized_document import authorize_received
 from tests.fakes.authorized_document import authorizer as _authorizer
 from tests.fakes.authorized_document import entry as _entry
 from tests.fakes.authorized_document import poller as _poller
@@ -586,3 +587,120 @@ def test_fiscal_authorization_time_is_distinct_from_local_recording_time(
     header = rig.series.attributes(document_header_key(document))
     assert header["sriAuthorizedAt"] == timestamp
     assert isinstance(header["authorizedAt"], str)
+
+
+@pytest.mark.arch("§7.2")
+@pytest.mark.arch("P-14")
+def test_processing_receipt_advances_once_before_delayed_authorization(rig: SigningTestRig) -> None:
+    _authorize_queue(rig)
+    receiver = reception_sequence(rig)
+    document, dispatch = _signed(rig)
+    following = rig.series.admit(1043)
+    original = rig.series.intents(following)
+
+    def processing(*arguments: object) -> SriReception:
+        rig.series.arm_write_conflicts(1)
+        return SriReception(
+            ReceptionStatus.RETURNED,
+            (ReturnCode.ACCESS_KEY_PROCESSING,),
+            b"fixture-processing",
+            processing_key_verified=True,
+        )
+
+    receiver.receive.side_effect = processing
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.RETRY
+    assert rig.series.intents(following) == original
+    assert rig.series.process(dispatch) == OutboxEffectOutcome.APPLIED
+    header = rig.series.attributes(document_header_key(document))
+    assert header["fiscalStatus"] == FiscalStatus.RECONCILING
+    assert header["authorizationHoldsTurn"] is False
+    assert "reconcileAlertAt" in header and "reconcileEscalateAt" in header
+    counter = rig.series.attributes(SERIES.counter)
+    assert counter["nextToDispatch"] == 1043 and "inFlightSeq" not in counter
+    assert len(rig.series.intents(following)) == len(original) + 1
+    authorize_received(rig, document, 1)
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.AUTHORIZED
+    )
+    assert rig.series.attributes(SERIES.counter) == counter
+    assert len(rig.series.intents(following)) == len(original) + 1
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("§8")
+def test_open_circuit_preserves_escalation_without_counting_a_query(rig: SigningTestRig) -> None:
+    document, intent, receiver = _start(rig)
+    authorizer = _authorizer(None)
+    poller = _poller(rig, authorizer)
+    _ready(rig, intent)
+    rig.series.clock.advance(timedelta(hours=24))
+    breaker = StateKey(f"SOAP_LIMIT#{SCOPE.environment}#autorizacionComprobante", "BREAKER")
+    until = epoch_ms(rig.series.clock.now() + timedelta(minutes=2))
+    rig.series.state.transact((StatePatch(breaker, StateChanges(assign={"openUntil": until}), ()),))
+
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+
+    header = rig.series.attributes(document_header_key(document))
+    assert header["authorizationQueries"] == 0
+    due = header["nextAuthorizationAt"]
+    assert type(due) is int and until <= due < until + 5000
+    assert rig.series.observer.metrics.count("ReconcileEscalated") == 1
+    assert rig.series.observer.metrics.count("ReconcileOverdue") == 1
+    authorizer.authorize.assert_not_called()
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("§5.1 §8")
+def test_receipt_timeout_and_authorization_outage_recover_without_resending(
+    rig: SigningTestRig,
+) -> None:
+    document, intent, receiver = _start(rig)
+    access = rig.access_key(document)
+    authorizer = Mock()
+    authorizer.authorize.side_effect = (
+        None,
+        None,
+        _soap(access),
+        _soap(access, _entry(_signed_xml(rig, document))),
+    )
+    poller = _poller(rig, authorizer)
+    _ready(rig, intent)
+    breaker = StateKey(f"SOAP_LIMIT#{SCOPE.environment}#autorizacionComprobante", "BREAKER")
+
+    def retry(seconds: int) -> None:
+        assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+        rig.series.clock.advance(timedelta(seconds=seconds))
+
+    tuple(map(retry, (30, 60, 120)))
+    assert rig.series.attributes(breaker)["recovering"] is True
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.APPLIED
+
+    assert "openUntil" not in rig.series.attributes(breaker)
+    assert (
+        rig.series.attributes(document_header_key(document))["fiscalStatus"]
+        == FiscalStatus.AUTHORIZED
+    )
+    assert rig.series.attributes(SERIES.counter)["nextToDispatch"] == 1043
+    assert authorizer.authorize.call_count == 4
+    receiver.receive.assert_called_once()
+
+
+@pytest.mark.arch("§5.1 §9")
+def test_escalation_correlates_by_document_without_fiscal_or_storage_keys(
+    rig: SigningTestRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    document, intent, receiver = _start(rig)
+    poller = _poller(rig, _authorizer(None))
+    _ready(rig, intent)
+    rig.series.clock.advance(timedelta(hours=24))
+    assert poller.process(intent, SCOPE.environment, 1) == OutboxEffectOutcome.RETRY
+    (alert,) = (
+        vars(record)
+        for record in caplog.records
+        if record.msg == "Authorization reconciliation escalated"
+    )
+    assert alert["documentId"] == document
+    assert {"accessKey", "issuerId", "signedKey", "requestKey", "resultKey"}.isdisjoint(alert)
+    assert rig.access_key(document) not in str(alert)
+    receiver.receive.assert_called_once()

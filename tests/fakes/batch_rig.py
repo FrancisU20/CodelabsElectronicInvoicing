@@ -4,13 +4,24 @@ from datetime import UTC, datetime
 import pytest
 
 from invoicing.application.admission.admission_journal import AdmissionJournal
+from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_service import (
     AdmissionService,
+)
+from invoicing.application.admission.batch_capacity import (
+    BATCH_LIMIT,
+    OPEN_BATCHES,
+    PENDING_ROWS,
+    ROW_LIMIT,
+    capacity_key,
 )
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.ports.services.fault_injector import FaultPoint
 from invoicing.ports.services.injected_fault import InjectedFault
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import BODY, SCOPE
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
@@ -39,6 +50,16 @@ class BatchRig:
         self.journal = AdmissionJournal(self.objects)
         self.request = BatchRequest.from_payload(SCOPE, TRANSPORT, json.loads(BATCH_BODY), None)
         self.observer = RecordingTransitionObserver()
+
+    def enable_capacity(self, scope: AdmissionScope, *, rows: int, batches: int) -> None:
+        self.store.isolate_bulk = True
+        fields: dict[str, StateValue] = {
+            PENDING_ROWS: 0,
+            OPEN_BATCHES: 0,
+            ROW_LIMIT: rows,
+            BATCH_LIMIT: batches,
+        }
+        self.store.transact((StatePut(StateItem(capacity_key(scope.target), fields)),))
 
     def service(self, *points: FaultPoint) -> AdmissionService:
         return AdmissionService(

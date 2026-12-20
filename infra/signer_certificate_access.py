@@ -3,6 +3,8 @@ from aws_cdk import aws_iam as iam
 from constructs import Construct
 
 from infra.certificate_access_target import CertificateAccessTarget
+from invoicing.composition.dev_celcer import READER_NAME
+from invoicing.ports.services.certificate_scope import password_path
 
 ISSUER_TAG = "IssuerId"
 ENVIRONMENT_TAG = "FiscalEnvironment"
@@ -19,7 +21,12 @@ def create_certificate_access(scope: Construct, target: CertificateAccessTarget)
     principal = iam.SessionTagsPrincipal(
         iam.ArnPrincipal(target.signer.role_arn).with_conditions(conditions)
     )
-    reader = iam.Role(scope, "ScopedCertificateReader", assumed_by=principal)
+    reader = iam.Role(
+        scope,
+        "ScopedCertificateReader",
+        assumed_by=principal,
+        role_name=READER_NAME if target.isolated else None,
+    )
     target.signer.add_to_principal_policy(
         iam.PolicyStatement(
             actions=["sts:AssumeRole", "sts:TagSession"], resources=[reader.role_arn]
@@ -32,7 +39,9 @@ def create_certificate_access(scope: Construct, target: CertificateAccessTarget)
     parameter = stack.format_arn(
         service="ssm",
         resource="parameter",
-        resource_name=f"invoicing/{target.environment}/certificates/{issuer}/{version}/password",
+        resource_name=password_path(
+            target.environment, issuer, version, isolated=target.isolated
+        ).lstrip("/"),
     )
     _grant_scoped_read(reader, "s3:GetObject", target.certificates.arn_for_objects(path))
     _grant_scoped_read(reader, "ssm:GetParameter", parameter)

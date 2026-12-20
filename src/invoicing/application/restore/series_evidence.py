@@ -152,7 +152,9 @@ class SeriesEvidence:
         self, trial: DispatchAttempt, header: StateItem, reply: bytes
     ) -> VerifiedDispatch:
         received = self._journal.result(trial)
-        if not received or received.fiscal_status == FiscalStatus.RECONCILING:
+        if not received or (
+            received.fiscal_status == FiscalStatus.RECONCILING and not received.key_processing
+        ):
             raise ValueError("Unresolved fiscal attempt")
         signed = self._journal.signed_bytes(trial)
         revision = _signed_record(trial)

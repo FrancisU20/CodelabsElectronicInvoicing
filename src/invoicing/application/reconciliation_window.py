@@ -31,6 +31,12 @@ class ReconciliationWindow:
     shard: int
     observer: TransitionObserver | None = None
 
+    bulk: bool = False
+
+    @property
+    def segment(self) -> str:
+        return f"{'B' if self.bulk else ''}{self.shard:02d}"
+
     def run(
         self,
         visit: Callable[[tuple[StateKey, ...]], None],
@@ -41,7 +47,7 @@ class ReconciliationWindow:
         if not 0 <= self.shard < DUE_SHARDS:
             raise ValueError("Invalid shard")
         mode = "WATCH" if lookahead else "WORK"
-        key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{self.shard:02d}")
+        key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{self.segment}")
         now = self.clock.now()
         instant = epoch_ms(now)
         window = instant // MINUTE_MS
@@ -55,7 +61,7 @@ class ReconciliationWindow:
             return 0
         version, cursor = start
         horizon = _horizon(stored, epoch_ms(now + lookahead))
-        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        shard = f"DUE#{self.environment}#{self.segment}"
         page = self.store.query_due(shard, horizon, cursor)
         if (
             not page.keys
@@ -92,8 +98,11 @@ class ReconciliationWindow:
         reset = StateChanges(assign=lease.assign, remove=CURSOR_FIELDS - {"horizon"})
         if not self._save(StatePatch(stored.key, reset, (expected,))):
             return 0
-        page = self.store.query_due(f"DUE#{self.environment}#{self.shard:02d}", horizon, None)
+        page = self.store.query_due(f"DUE#{self.environment}#{self.segment}", horizon, None)
         return self._consume(visit, stored.key, (version + 1, horizon, PAGE_BUDGET, deadline), page)
+
+    def _recent(self, shard: str, instant: int) -> tuple[StateKey, ...]:
+        return self.store.query_due(shard, instant, None, newest_since=instant - 2 * MINUTE_MS).keys
 
     def _consume(
         self,
@@ -112,10 +121,23 @@ class ReconciliationWindow:
             return 0
         if not cursor or stop:
             return 1
-        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        shard = f"DUE#{self.environment}#{self.segment}"
+        consumed = 1
+        if remaining == PAGE_BUDGET and key.sort_key.startswith("WORK#B"):
+            instant = epoch_ms(self.clock.now())
+            if cursor.due_at <= instant - MINUTE_MS:
+                recent = self._recent(shard, instant)
+                visit(tuple(record for record in recent if record not in page.keys))
+                visit = _excluding(visit, frozenset(recent))
+                consumed += 1
+        if deadline is not None and self.clock.now() >= deadline:
+            release = _checkpoint(cursor, version + 2, True)
+            owner = StateCondition(equal={"version": version + 1})
+            self._save(StatePatch(key, release, (owner,)))
+            return consumed
         following = self.store.query_due(shard, horizon, cursor)
-        return 1 + self._consume(
-            visit, key, (version + 1, horizon, remaining - 1, deadline), following
+        return consumed + self._consume(
+            visit, key, (version + 1, horizon, remaining - consumed, deadline), following
         )
 
     def _save(self, patch: StatePatch) -> bool:
@@ -124,6 +146,12 @@ class ReconciliationWindow:
         except (PreconditionFailed, WriteConflict):
             return False
         return True
+
+
+def _excluding(
+    visit: Callable[[tuple[StateKey, ...]], None], seen: frozenset[StateKey]
+) -> Callable[[tuple[StateKey, ...]], None]:
+    return lambda keys: visit(tuple(key for key in keys if key not in seen))
 
 
 def _start(

@@ -14,6 +14,7 @@ from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.series_evidence import SeriesEvidence
 from invoicing.application.restore.table_restore import TableRestore
 from invoicing.application.series.grant_state import GrantState
+from invoicing.domain.dispatch.return_code import ReturnCode
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.reception_status import ReceptionStatus
@@ -166,13 +167,29 @@ def test_restore_does_not_qualify_a_series_without_last_dispatch_evidence(
     assert restored.state.get_strong(SERIES.grant(PREVIOUS, REVISION)) is None
 
 
-def test_restore_reconciles_an_already_authorized_correction_as_done(rig: SigningTestRig) -> None:
+@pytest.mark.parametrize(
+    "receipt",
+    [
+        SriReception(ReceptionStatus.RECEIVED),
+        SriReception(
+            ReceptionStatus.RETURNED,
+            (ReturnCode.ACCESS_KEY_PROCESSING,),
+            b"fixture-processing",
+            processing_key_verified=True,
+        ),
+    ],
+)
+def test_restore_reconciles_an_already_authorized_correction_as_done(
+    rig: SigningTestRig, receipt: SriReception
+) -> None:
     restored, ledger, _ = _restored(rig)
     correction = replace(ledger.entries[0], sent_revision=REVISION)
     identifier = correction.progress.identifier
     _authorize_queue(rig)
-    reception_sequence(rig, SriReception(ReceptionStatus.RECEIVED))
+    reception_sequence(rig, receipt)
     _process_revision(rig, identifier)
+    assert rig.series.attributes(SERIES.grant(PREVIOUS, REVISION))["state"] == GrantState.DONE
+    assert _counter(rig.series).next_number == NEXT
     authorize_received(rig, identifier, REVISION)
     key = correction.access_key
     reply = soap(key, authorization_entry(revision_xml(rig, key)))

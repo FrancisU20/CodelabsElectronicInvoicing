@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 
 from infra.certification_scope import ENVIRONMENT, STAGE
+from infra.deployment_names import DEV_CELCER_FOUNDATION
 from infra.foundation_stack import FoundationStack
 from infra.simulator_stack import SimulatorStack
 from infra.stage2_settings import Stage2Settings
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
@@ -16,10 +18,16 @@ class Stage2Target:
     simulator: SimulatorStack | None = None
 
     def __post_init__(self) -> None:
-        if self.pilot and (
+        if self.celcer != (self.foundation.stack_name == DEV_CELCER_FOUNDATION):
+            raise ValueError("Invalid Celcer foundation")
+        if (self.celcer or self.pilot) and (
             self.fiscal != FiscalEnvironment.CERTIFICATION or self.simulator is not None
         ):
-            raise ValueError("The certification pilot requires Celcer")
+            raise ValueError("Certification requires Celcer")
+
+    @property
+    def celcer(self) -> bool:
+        return self.name == DEV_CELCER
 
     def rule_name(self, purpose: str) -> str | None:
         if self.name == ENVIRONMENT:
@@ -36,4 +44,4 @@ class Stage2Target:
 
     @property
     def active(self) -> bool:
-        return self.simulator is not None
+        return self.celcer or self.simulator is not None

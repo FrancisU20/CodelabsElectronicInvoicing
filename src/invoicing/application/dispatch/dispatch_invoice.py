@@ -123,7 +123,10 @@ class DispatchInvoice:
         signed = self._journal.signed_bytes(attempt)
         lease = self._limiter.acquire(attempt.permit, held=held_turn(context))
         if lease is None:
-            return self._retry(DispatchDeferralReason.SLOT)
+            retry = self._limiter.retry_at(attempt.permit)
+            if retry is None:
+                return self._retry(DispatchDeferralReason.SLOT)
+            return self._observe_deferral(OutboxEffect(retry_at=retry), DispatchDeferralReason.SLOT)
         self._faults.hit(AFTER_SENDING)
         outcome = self._receiver.receive(attempt.document.progress.target.environment, signed)
         self._faults.hit(AFTER_RECEIPT)

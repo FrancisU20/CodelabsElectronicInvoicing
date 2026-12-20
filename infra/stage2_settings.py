@@ -4,6 +4,8 @@ from typing import Self
 
 from infra.management_trail import ManagementTrail
 from invoicing.application.delivery.dev_ses_settings import DevSesSettings
+from invoicing.composition.dev_celcer import DEV_CELCER
+from invoicing.ports.state.bulk_recovery_groups import UNASSIGNED_GROUPS, BulkRecoveryGroups
 
 DISABLED_CERTIFICATION = ("certification-disabled",)
 MANAGED_CERTIFICATION_CLIENT = "managed-certification-client"
@@ -25,6 +27,7 @@ class Stage2Settings:
     dev_codelabs_invoice_issuer: str | None = None
     dev_ses: DevSesSettings | None = None
     dev_template_publisher_role_arn: str | None = None
+    dev_bulk_recovery_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS
 
     def __post_init__(self) -> None:
         if MANAGED_CERTIFICATION_CLIENT in self.dev_audiences + self.production_audiences:
@@ -81,11 +84,15 @@ class Stage2Settings:
             _codelabs_issuer(value.get("devCodelabsInvoiceIssuer"), dev_audiences),
             DevSesSettings.read(value.get("devSes")),
             _publisher_role(value.get("devTemplatePublisherRoleArn")),
+            BulkRecoveryGroups.read(value["devBulkRecoveryGroups"])
+            if "devBulkRecoveryGroups" in value
+            else UNASSIGNED_GROUPS,
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:
         return {
             "dev": self.dev_audiences,
+            DEV_CELCER: (MANAGED_DEV_CLIENT,),
             "certification": self.certification_audiences,
             "production": self.production_audiences,
         }[environment]

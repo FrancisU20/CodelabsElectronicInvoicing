@@ -30,7 +30,7 @@ class AwsEnrollment:
 
     def password(self, scope: CertificateScope, password: str) -> None:
         self._parameters.put_parameter(
-            Name=scope.password_parameter,
+            Name=scope.password_for_bucket(self._bucket),
             Value=password,
             Type="SecureString",
             Tier="Standard",

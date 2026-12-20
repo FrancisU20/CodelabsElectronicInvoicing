@@ -11,6 +11,8 @@ from infra.deployment_names import (
 
 
 def deployment_policy(stack: Stack, stack_names: Sequence[str]) -> iam.PolicyDocument:
+    if not stack_names:
+        return iam.PolicyDocument(statements=[_bootstrap_version(stack)])
     stack_arns = [
         f"arn:{stack.partition}:cloudformation:{stack.region}:{stack.account}:stack/{name}/*"
         for name in stack_names
@@ -49,9 +51,6 @@ def deployment_policy(stack: Stack, stack_names: Sequence[str]) -> iam.PolicyDoc
 def _asset_statements(stack: Stack) -> list[iam.PolicyStatement]:
     bucket_name = bootstrap_bucket_name(stack.account, stack.region)
     asset_bucket = f"arn:{stack.partition}:s3:::{bucket_name}"
-    bootstrap_parameter = bootstrap_version_arn(
-        stack.account, stack.region, partition=stack.partition
-    )
     return [
         iam.PolicyStatement(
             actions=["s3:GetBucketLocation", "s3:ListBucket"], resources=[asset_bucket]
@@ -60,7 +59,12 @@ def _asset_statements(stack: Stack) -> list[iam.PolicyStatement]:
             actions=["s3:GetObject", "s3:GetObjectVersion", "s3:PutObject"],
             resources=[f"{asset_bucket}/*"],
         ),
-        iam.PolicyStatement(
-            actions=["ssm:GetParameter", "ssm:GetParameters"], resources=[bootstrap_parameter]
-        ),
+        _bootstrap_version(stack),
     ]
+
+
+def _bootstrap_version(stack: Stack) -> iam.PolicyStatement:
+    parameter = bootstrap_version_arn(stack.account, stack.region, partition=stack.partition)
+    return iam.PolicyStatement(
+        actions=["ssm:GetParameter", "ssm:GetParameters"], resources=[parameter]
+    )

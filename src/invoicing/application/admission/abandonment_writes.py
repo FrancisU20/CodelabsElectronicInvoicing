@@ -4,6 +4,7 @@ from invoicing.application.admission.admission_records import (
     document_header_key,
 )
 from invoicing.application.admission.admission_writes import change
+from invoicing.application.admission.batch_capacity import adjust
 from invoicing.application.admission.correction_reservation import abandon_correction
 from invoicing.application.admission.credit_release import release_credit
 from invoicing.application.admission.pending_admission import PendingAdmission
@@ -72,6 +73,12 @@ def _abandon_resource(
             "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
         },
     )
+    if pending.batch and store.isolate_bulk:
+        stored = store.get_strong(header.key)
+        rows = stored.attributes.get("rowCount") if stored else None
+        if type(rows) is not int or rows < 1:
+            raise ValueError("Invalid batch reservation")
+        return header, adjust(pending.target, rows=-rows, batches=-1)
     if pending.batch:
         return (header,)
     return header, *release_credit(

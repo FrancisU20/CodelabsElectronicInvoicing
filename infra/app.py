@@ -1,21 +1,28 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from aws_cdk import App, Stage
+from aws_cdk import App, CliCredentialsStackSynthesizer, Stack, Stage
 from aws_cdk import aws_lambda as lambda_
 
 from infra.certification_resources import restrict_certification
 from infra.ci_oidc_stack import CiOidcStack
-from infra.deployment_names import CERTIFICATION_FOUNDATION, DEV_FOUNDATION, PRODUCTION_FOUNDATION
+from infra.deployment_names import (
+    CERTIFICATION_FOUNDATION,
+    DEV_CELCER_FOUNDATION,
+    PRODUCTION_FOUNDATION,
+)
 from infra.evidence_stack import EvidenceStack
 from infra.foundation_stack import FoundationStack
 from infra.foundation_target import FoundationTarget
+from infra.m2m_events import create_management_trail
+from infra.management_trail import ManagementTrail
 from infra.replication_target import ReplicationTarget
 from infra.runtime_asset import SOURCE_ASSET, package_runtime
 from infra.settings import Targets
-from infra.simulator_stack import SimulatorStack
+from infra.stage2_settings import Stage2Settings
 from infra.stage2_stack import Stage2Stack
 from infra.stage2_target import Stage2Target
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 
@@ -24,19 +31,56 @@ def create_app(
 ) -> App:
     app = App(context=context)
     dev = Stage(app, "DevStage", env=targets.dev)
-    prod = Stage(app, "ProdStage", env=targets.prod)
-    evidence = Stage(app, "EvidenceStage", env=targets.evidence)
-    foundation = FoundationStack(dev, FoundationTarget(DEV_FOUNDATION, "dev", targets.dev))
-    simulator = SimulatorStack(dev, targets.dev)
+    destination = app.node.try_get_context("invoicing:devSri")
+    if (
+        destination not in (None, "celcer")
+        or app.node.try_get_context("invoicing:loadRestartRun") is not None
+    ):
+        raise ValueError("Invalid dev SRI destination or fault injection")
+    if destination == "celcer":
+        _create_celcer(dev, targets, asset)
+        return app
+    if targets.stage2.management_trail is ManagementTrail.CREATE:
+        _create_audit(dev, targets)
+    create_release_stages(app, dev, targets, asset)
+    return app
+
+
+def _create_audit(dev: Stage, targets: Targets) -> None:
+    audit = Stack(
+        dev,
+        "invoicing-dev-stage2",
+        stack_name="invoicing-dev-stage2",
+        env=targets.dev,
+        synthesizer=CliCredentialsStackSynthesizer(),
+        termination_protection=True,
+    )
+    create_management_trail(audit)
+
+
+def _create_celcer(dev: Stage, targets: Targets, asset: Path) -> None:
+    isolated = FoundationStack(
+        dev, FoundationTarget(DEV_CELCER_FOUNDATION, DEV_CELCER, targets.dev)
+    )
+    settings = Stage2Settings(
+        alarm_email=targets.stage2.alarm_email,
+        management_trail=ManagementTrail.EXISTING,
+        token_alarm_threshold=targets.stage2.token_alarm_threshold,
+        dev_bulk_recovery_groups=targets.stage2.dev_bulk_recovery_groups,
+    )
     Stage2Stack(
         dev,
-        Stage2Target("dev", FiscalEnvironment.CERTIFICATION, foundation, targets.stage2, simulator),
+        Stage2Target(DEV_CELCER, FiscalEnvironment.CERTIFICATION, isolated, settings),
         lambda_.Code.from_asset(str(asset)),
     )
+
+
+def create_release_stages(app: App, dev: Stage, targets: Targets, asset: Path) -> None:
+    prod = Stage(app, "ProdStage", env=targets.prod)
+    evidence = Stage(app, "EvidenceStage", env=targets.evidence)
     CiOidcStack(dev, targets.dev, production=False)
     _create_prod(prod, targets, asset)
     EvidenceStack(evidence, targets.evidence, targets.prod_account)
-    return app
 
 
 def _create_prod(stage: Stage, targets: Targets, asset: Path) -> None:

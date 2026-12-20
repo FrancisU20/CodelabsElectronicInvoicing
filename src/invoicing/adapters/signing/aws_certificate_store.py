@@ -23,7 +23,7 @@ class AwsCertificateStore:
         try:
             session = self._session(scope)
             parameter = session.client("ssm").get_parameter(
-                Name=scope.password_parameter,
+                Name=scope.password_for_bucket(self._bucket),
                 WithDecryption=True,
             )
             retrieved = parameter["Parameter"]
