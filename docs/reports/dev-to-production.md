@@ -25,6 +25,8 @@ La salida requiere el dictamen del candidato y el procedimiento de retorno verif
 
 ## 3. Producción controlada
 
+El [dictamen previo del piloto](issue-259-pilot-readiness.md) mantiene la emisión cerrada. Comprobar la plantilla de la aplicación con el diagnóstico de Stage 2 antes de abrir el acceso del ERP. La síntesis general y la validación de procedencia del ensamblado no acreditan que los consumidores estén activos.
+
 **Entrada**. Certificación aceptada, versión trazable y autorización explícita para producción según [T5.17](../IMPLEMENTATION_PLAN.md) y la [guía de despliegue](../runbooks/deploy_prod.md).
 
 1. Contrastar el paquete con la versión certificada. Revisar permisos, cuotas, réplica, alertas, respaldo, certificado, remitente y último secuencial del ERP. Acordar responsable y punto de retorno.
