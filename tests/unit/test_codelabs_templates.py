@@ -1,6 +1,7 @@
 from dataclasses import replace
 from io import BytesIO
 from re import findall
+from unittest.mock import Mock
 
 import pytest
 from lxml import etree
@@ -8,15 +9,18 @@ from PIL import Image
 
 from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
+from invoicing.application.delivery.notice_email_template import NoticeEmailTemplate
 from invoicing.application.templates.render_invoice_email import render_invoice_email
 from invoicing.application.templates.template_catalog import OWNER, TENANT, TemplateCatalog
 from invoicing.application.templates.template_channel import TemplateChannel
 from invoicing.application.templates.template_publication import TemplatePublication
 from invoicing.application.templates.template_revision import TemplateRevision
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
+from tests.acceptance.test_delivery_guards import NOTICE
 from tests.fakes.memory_state_store import MemoryStateStore
 from tools.preview_delivery_templates import (
     BRAND,
@@ -92,3 +96,14 @@ def test_codelabs_ride_paginates_a_long_payment_section() -> None:
     pdf = InvoiceRide(layout).render(etree.tostring(invoice))
 
     assert len(findall(rb"/Type /Page\b", pdf)) > 1
+
+
+@pytest.mark.arch("§10.3 §10.5")
+def test_credit_note_keeps_base_email_without_pinning_an_invoice_template() -> None:
+    journal = Mock()
+    renderer = NoticeEmailTemplate(Mock(), Mock(), journal, Mock())
+
+    content = renderer.render(replace(NOTICE, family=DocumentFamily.CREDIT_NOTE))
+
+    assert content is None
+    journal.pin_email.assert_not_called()
