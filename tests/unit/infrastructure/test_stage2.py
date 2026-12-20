@@ -15,6 +15,7 @@ from infra.stage2_settings import Stage2Settings
 from invoicing.application.dispatch.dispatch_settings import SEND_LEASE
 from invoicing.domain.hashing.canonical_json import JsonValue
 from tests.unit.infrastructure.simulation_app import create_simulation_app
+from tools.check_pilot_template import blockers
 
 
 @pytest.fixture
@@ -1288,3 +1289,58 @@ def test_feed_projection_is_opt_in_and_dev_only(monkeypatch: pytest.MonkeyPatch)
     }
     assert "PENDING_FEED#CERTIFICATION#*" in dumps(template.to_json())
     assert "DEFERRED_FEED" not in dumps(_template(app, "ProdStage", "production").to_json())
+
+
+@pytest.mark.arch("§1.1 §9 §10.4 §11")
+def test_pilot_preflight_identifies_disabled_release_components(infrastructure: App) -> None:
+    template = _template(infrastructure, "ProdStage", "production")
+
+    failures = blockers(template)
+
+    assert {"custody", "erp-audience", "mail-contingency", "reconciler", "outbox-publisher"} <= set(
+        failures
+    )
+    assert "issue-interactive" in failures and "api" not in failures and "signer" not in failures
+
+
+@pytest.mark.arch("§1.1 §11")
+@pytest.mark.parametrize(
+    ("binding", "queue", "audience"),
+    [
+        ("Dispatch", "Interactive", "fixtureclient"),
+        ("Unrelated", "Interactive", "fixtureclient"),
+        ("Dispatch", "Bulk", "certification-disabled"),
+    ],
+)
+def test_pilot_preflight_requires_the_mapping_of_the_expected_function(
+    binding: str, queue: str, audience: str
+) -> None:
+    variables = {"DEPLOYMENT_ENVIRONMENT": "production", "FISCAL_ENVIRONMENT": "PRODUCTION"}
+    dispatch = {
+        "FunctionName": "invoicing-production-issue-interactive",
+        "Environment": {"Variables": variables},
+    }
+    authorizer = {
+        "Name": "M2mJwt",
+        "AuthorizerType": "JWT",
+        "JwtConfiguration": {"Audience": [audience]},
+    }
+    mapping = {
+        "Enabled": True,
+        "FunctionName": {"Ref": binding},
+        "EventSourceArn": {"Fn::GetAtt": [queue, "Arn"]},
+    }
+    resources = {
+        "Dispatch": {"Type": "AWS::Lambda::Function", "Properties": dispatch},
+        "Interactive": {
+            "Type": "AWS::SQS::Queue",
+            "Properties": {"QueueName": dispatch["FunctionName"]},
+        },
+        "Authorizer": {"Type": "AWS::ApiGatewayV2::Authorizer", "Properties": authorizer},
+        "Consumer": {"Type": "AWS::Lambda::EventSourceMapping", "Properties": mapping},
+    }
+
+    failures = blockers(Template.from_json({"Resources": resources}))
+
+    assert ("issue-interactive" in failures) == (binding != "Dispatch" or queue != "Interactive")
+    assert ("erp-audience" in failures) == (audience != "fixtureclient")
