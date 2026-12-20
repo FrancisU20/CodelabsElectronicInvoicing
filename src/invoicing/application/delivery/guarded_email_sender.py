@@ -86,6 +86,7 @@ class GuardedEmailSender:
         if (
             control.mode != EmailControlMode.FORCE_BREVO
             and control.ses_enabled
+            and EmailProvider.SES in self._factories
             and not self._circuit_open(EmailProvider.SES)
         ):
             return EmailProvider.SES

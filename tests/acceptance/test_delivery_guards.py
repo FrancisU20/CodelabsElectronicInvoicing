@@ -1093,3 +1093,17 @@ def test_ses_only_ingress_rejects_webhook_and_foreign_topic(guard_rig: GuardRig)
                 ]
             }
         )
+
+
+@pytest.mark.arch("§10.1 §10.4")
+@pytest.mark.parametrize(
+    ("credits", "expected"),
+    [(0, DeliveryStatus.DEFERRED_QUOTA), (1, EmailProvider.BREVO)],
+)
+def test_missing_ses_sender_requires_an_available_fallback(
+    guard_rig: GuardRig, credits: int, expected: EmailProvider | DeliveryStatus
+) -> None:
+    guard_rig.credits(credits)
+    del guard_rig.factories[EmailProvider.SES]
+
+    assert guard_rig.guard.select(ISSUER, RECIPIENT) == expected
