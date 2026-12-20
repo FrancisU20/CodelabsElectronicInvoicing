@@ -2,9 +2,9 @@
 
 ## Resumen
 
-El candidato local de dev Celcer reparte los permisos SOAP por emisor y operación, controla la admisión masiva agregada y separa la recuperación de caja y lotes. En el ensayo de orden fijo, el cuarto emisor obtuvo su primer permiso en el segundo virtual 3. En la referencia anterior lo obtuvo en el 7.500. La reserva de grupos de #197 permite que la segunda empresa avance en la primera ronda incluso cuando la página reciente pertenece totalmente a la primera.
+La versión desplegada en dev Celcer reparte los permisos SOAP por emisor y operación, controla la admisión masiva agregada y separa la recuperación de caja y lotes. En el ensayo de orden fijo, el cuarto emisor obtuvo su primer permiso en el segundo virtual 3. En la referencia anterior lo obtuvo en el 7.500. La reserva de grupos de #197 permite que la segunda empresa avance en la primera ronda incluso cuando la página reciente pertenece totalmente a la primera.
 
-El cambio permanece local sobre el trabajo de #77. El lote ya enviado a Celcer corresponde a una sola empresa. Las pruebas con cuatro empresas usan datos sintéticos y miden fases independientes.
+El [PR #260](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/260) reúne el trabajo de #77, #197 y #259. La activación se verificó con una empresa en AWS dev. El lote ya enviado a Celcer corresponde a una sola empresa. Las pruebas con cuatro empresas usan datos sintéticos y miden fases independientes.
 
 ## Archivos
 
@@ -102,7 +102,35 @@ A las 10:51 de Ecuador, las filas 43 y 337 seguían en conciliación con 47 y 46
 
 El primer ensamblado conserva la admisión vigente y permite leer las dos familias de particiones. El segundo habilita el aislamiento con el mapa de emisores. Se identificaron seis asociaciones de eventos habilitadas, sin alias y con un tiempo máximo configurado de 840 segundos entre las funciones. El [procedimiento de activación](../runbooks/dev_celcer.md#activación-multiempresa-de-dev) exige comprobar que terminaron los escritores anteriores. Durante la transición la API con mapa y límites a cero devuelve 429 para nuevos lotes y permite reintentar en 60 segundos. Los consumidores permanecen activos.
 
-En el [ensayo local de 500 filas](../../tests/acceptance/test_batch_capacity_cutover.py), una autorización posterior al inventario invalidó el cálculo de dos pendientes. El nuevo recuento permitió activar con una fila y un lote. Al terminar esa fila ambos saldos llegaron a cero. Caja, consultas y repeticiones siguieron disponibles. También se comprobó que dos ajustes de efecto neto cero cambian la revisión y que una suspensión repetida invalida una activación previa a la reversión. La revisión independiente verificó las correcciones de paginación, vencimiento de decisiones y reversión. La restauración a un punto en el tiempo requiere preparar el saldo en el destino aislado. Queda pendiente probar el cambio de versión en AWS.
+En el [ensayo local de 500 filas](../../tests/acceptance/test_batch_capacity_cutover.py), una autorización posterior al inventario invalidó el cálculo de dos pendientes. El nuevo recuento permitió activar con una fila y un lote. Al terminar esa fila ambos saldos llegaron a cero. Caja, consultas y repeticiones siguieron disponibles. También se comprobó que dos ajustes de efecto neto cero cambian la revisión y que una suspensión repetida invalida una activación previa a la reversión. La revisión independiente verificó las correcciones de paginación, vencimiento de decisiones y reversión. La restauración a un punto en el tiempo requiere preparar el saldo en el destino aislado. La ejecución en AWS se detalla a continuación.
+
+### Activación verificada en AWS dev
+
+El 20 de diciembre de 2026 se desplegó el código de [0f3831c](https://github.com/FrancisU20/CodelabsElectronicInvoicing/commit/0f3831c8d6a97a3f966bfe34bdb56e04eacc3686) tras aprobar [Quality](https://github.com/FrancisU20/CodelabsElectronicInvoicing/actions/runs/50646642493). Se utilizó el perfil de dev de ADR 013 exclusivamente sobre Stage 2 de Celcer. Horas de Ecuador continental.
+
+| Hora | Comprobación | Resultado |
+|---|---|---|
+| 10:58:22 | Primera actualización | UPDATE_COMPLETE. Quince funciones con el mismo paquete verificado y sin mapa. Los seis consumidores siguieron habilitados |
+| 10:58:55 | Semilla de capacidad | Creación condicional en revisión cero. Un emisor vinculado y una referencia activa |
+| 11:00:20 | Segunda actualización | UPDATE_COMPLETE. Catorce funciones con mapa. Grupo 0 para Codelabs y tres libres. La síntesis desde el inventario privado reprodujo la plantilla desplegada |
+| 11:00–11:14 | Transición | Se mantuvieron ambas consultas automáticas con la serie libre. Las intenciones anteriores conservaron su partición. Dos concesiones observadas en el control SOAP de autorización. Se mantuvieron las seis fuentes habilitadas, cinco destinos programados y dos integraciones de API sin alias |
+| 11:14:43 | Activación | Tras 840 segundos de espera y nueva comprobación de rutas, se renovó la suspensión y se activó la revisión 2. Límites experimentales de 2.500 filas pendientes y cinco lotes abiertos. Saldo de dos filas y un lote cotejado otra vez a las 11:15 |
+| 11:15 | Estado | 498 autorizaciones de 500. Las filas 43 y 337 acumulaban 48 y 47 consultas. Las 33 alarmas estaban en OK con acciones habilitadas. En doce colas solo se observaron dos mensajes diferidos de autorización |
+
+Con un único token de lectura se obtuvieron ocho respuestas HTTP 200. Se leyó el lote y se consultaron las filas 43, 337 y 500 durante la transición y tras la activación. Ambos resúmenes coincidieron con las lecturas fuertes. No hubo reemisión ni admisiones de prueba adicionales. El 429 de transición y la continuidad de ventas nuevas se verificaron localmente. Aún no se ha demostrado en AWS el reparto entre cuatro emisores bajo carga.
+
+#### Consumo durante el cambio
+
+CloudWatch registró las siguientes sumas en ventanas de diez minutos con diez muestras por serie. El período posterior ya lee ambos carriles y precede a la reapertura de las altas masivas.
+
+| Métrica | 10:46–10:56 | 11:02–11:12 |
+|---|---:|---:|
+| Lecturas consumidas en GSI_DUE, unidades | 160 | 320 |
+| Invocaciones del conciliador | 50 | 50 |
+| Duración acumulada del conciliador, ms | 8.367,55 | 12.797,84 |
+| Errores y limitaciones del conciliador | 0 | 0 |
+
+Las lecturas del índice se duplicaron y la duración acumulada creció un 53 % en esta muestra. Las consultas administrativas afectaron a la tabla base. Evitar extrapolar a la factura mensual. Medir por separado el consumo en reposo, el costo por mil resultados terminales y la latencia de recuperación antes de ajustar la frecuencia.
 
 ## Desviaciones de la arquitectura
 
@@ -114,4 +142,4 @@ Se cumplió el criterio de #197 en la prueba local. Queda por medir en dev con t
 
 ## Pendiente para Francisco
 
-Mantener #259 abierto. Tras autorizar la publicación y el despliegue exclusivo de dev, validar en AWS el [corte consistente y la reversión](../runbooks/dev_celcer.md#activación-multiempresa-de-dev), y preparar identidades, series y credenciales independientes antes de una ventana con cuatro empresas reales. Completar conciliación de #77 y medir con detalle fallos, aislamiento, firma, XML, RIDE y costo. Mantener producción fuera del ejercicio.
+Mantener #259 abierto. Preparar identidades, series y credenciales independientes antes de una ventana con cuatro empresas reales. Validar la [reversión](../runbooks/dev_celcer.md#activación-multiempresa-de-dev) en una ventana controlada. Completar conciliación de #77 y medir con detalle fallos, aislamiento, firma, XML, RIDE y costo. Mantener producción fuera del ejercicio.
