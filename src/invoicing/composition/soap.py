@@ -25,7 +25,6 @@ from invoicing.application.series.series_turn_worker import SeriesTurnWorker
 from invoicing.application.series.series_turns import SeriesTurns
 from invoicing.application.signing.sign_invoice import SignInvoice
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
-from invoicing.application.signing.signing_exchange import SigningExchange
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.outbox import outbox
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
@@ -95,7 +94,6 @@ def _sign_invoice(runtime: Runtime) -> SignInvoice:
         renderer,
         signer,
         archive=SignedInvoiceArchive(objects, renderer),
-        exchange=SigningExchange(runtime.store, objects, runtime.clock),
         clock=runtime.clock,
         observer=runtime.observer,
         faults=runtime.faults,

@@ -51,6 +51,7 @@ from invoicing.application.due_index import (
     DUE_TIME,
 )
 from invoicing.application.import_row import ImportRow
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -105,6 +106,8 @@ class AdmissionState:
         *,
         credit_limit: NoteReservation | None = None,
     ) -> None:
+        if anchor.custody.archived:
+            raise AdmissionError(UNAVAILABLE)
         key, identifier = request.admission_key, anchor.document_id
         correction = request.correction if isinstance(request, InvoiceRequest) else None
         admission = pending_admission(request, anchor, at + ADMISSION_TIMEOUT)
@@ -209,8 +212,9 @@ class AdmissionState:
         reference = correction.reservation_key if correction else reference_key(target, external_id)
         writes = ActivationWrites(self._store, self._observer)
         controls = writes.controls(reference, reservation, at)
+        stored = self._active_header(identifier, batch)
         effects = (
-            writes.resource(document, key, at, batch=batch)
+            writes.resource(document, key, at, stored)
             if correction is None
             else grant_correction(
                 self._store,
@@ -222,6 +226,16 @@ class AdmissionState:
         )
         self._store.transact((*controls, *effects))
         return True
+
+    def _active_header(self, identifier: str, batch: bool) -> StateItem:
+        header = self.header(identifier, batch=batch)
+        if header is None:
+            raise AdmissionError(UNAVAILABLE)
+        try:
+            CustodyPolicy.read(header.attributes)
+            return header
+        except ValueError:
+            raise AdmissionError(UNAVAILABLE) from None
 
     def pending(
         self, admission_key: str, environment: FiscalEnvironment

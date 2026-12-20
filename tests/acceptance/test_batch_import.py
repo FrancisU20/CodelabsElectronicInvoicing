@@ -19,7 +19,6 @@ from invoicing.application.feed.feed_keys import feed_head
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
 from invoicing.application.signing.custody_policy import CustodyPolicy
-from invoicing.application.signing.signing_custody import SigningCustody
 from invoicing.composition.batch_import import import_route
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.runtime import Runtime
@@ -37,9 +36,7 @@ from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
-from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_range import StateRange
-from tests.acceptance.test_custody import CustodyRig
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.fakes.batch_operations import import_intents, post_batch
 from tests.fakes.batch_rig import BATCH_BODY, BatchRig
@@ -336,21 +333,10 @@ def test_concurrent_importers_keep_a_contiguous_checkpoint() -> None:
 
 
 @pytest.mark.arch("§4.1 §7.1 §9")
-@pytest.mark.parametrize("delegated", [False, True])
-def test_import_keeps_the_admitted_custody_version_on_each_document(delegated: bool) -> None:
+def test_import_keeps_the_admitted_custody_version_on_each_document() -> None:
     rig = BatchRig()
     service = rig.service()
     scope = replace(SCOPE, custody=CustodyPolicy(version=7))
-    if delegated:
-        custody = CustodyRig()
-        custody.switch()
-        custody.connector.page(None)
-        rig.store.transact((StatePut(custody.session.profile()),))
-        rig.clock = custody.series.clock
-        service = rig.service()
-        scope = replace(
-            SCOPE, custody=CustodyPolicy(SigningCustody.CLIENT_MANAGED, 2), enforce_profile=True
-        )
     batch = json.loads(post_batch(service, scope=scope).body)["id"]
     header = rig.store.get_strong(batch_header_key(batch))
     assert header is not None

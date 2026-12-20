@@ -12,7 +12,6 @@ from invoicing.application.signing.custody_records import (
     PUBLIC,
     SERIAL,
     STATUS,
-    WAIT_SECONDS,
     number,
     profile_for,
     snapshot,
@@ -47,8 +46,6 @@ def custody_guard(store: StateStore, scope: AdmissionScope, now: int) -> StateCh
         ):
             raise AdmissionError(UNAVAILABLE)
         if EXPIRES in fields and number(profile, EXPIRES) <= now:
-            raise AdmissionError(UNAVAILABLE)
-        if not scope.custody.managed and number(profile, "connectorSeenAt") <= now - WAIT_SECONDS:
             raise AdmissionError(UNAVAILABLE)
         return StateCheck(profile.key, (snapshot(profile),))
     except ValueError:

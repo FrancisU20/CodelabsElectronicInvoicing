@@ -56,12 +56,12 @@ WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
         UPDATE: (BATCH, DOCUMENT, FEED),
     },
     "custody": {
-        GET: (CLIENT, ISSUER, DOCUMENT, CUSTODY, APPROVAL),
+        GET: (CLIENT, ISSUER, CUSTODY, APPROVAL),
         QUERY: (CUSTODY,),
-        PUT: (CUSTODY, DOCUMENT),
-        UPDATE: (ISSUER, CUSTODY, DOCUMENT),
+        PUT: (CUSTODY,),
+        UPDATE: (ISSUER, CUSTODY),
         DELETE: (CUSTODY,),
-        CHECK: (ISSUER, DOCUMENT, CUSTODY, APPROVAL),
+        CHECK: (ISSUER, CUSTODY, APPROVAL),
     },
     "api": {
         GET: (DOCUMENT, BATCH, ADMISSION, ISSUER, CLIENT, SERIES, FEED, SUSPENSION, CREDITS),

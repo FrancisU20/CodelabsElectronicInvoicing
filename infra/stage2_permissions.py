@@ -9,12 +9,10 @@ from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
 from infra.state_access import (
-    CHECK,
     CUSTODY,
     FEED,
     GET,
     PROJECTORS,
-    PUT,
     QUERY,
     TRANSACTION_WRITES,
     worker_access,
@@ -140,7 +138,6 @@ def _evidence(
     journal = foundation.buckets[StorageKind.JOURNAL]
     _batch_storage(function, foundation, name)
     read_fiscal = {
-        "custody": ("signing/*",),
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -156,7 +153,6 @@ def _evidence(
         "template-publisher": (template_prefix,) if template_prefix is not None else (),
     }.get(name, ())
     write_fiscal = {
-        "custody": ("signing/*",),
         "api": ("claim/*",),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -317,8 +313,6 @@ def _custody(
     partition = (CUSTODY.format(fiscal=fiscal),)
     table = foundation.table.table_arn
     _partition_access(signer, table, GET, partition)
-    _exchange_access(functions["issue-interactive"], foundation, fiscal)
-    _exchange_access(functions["issue-bulk"], foundation, fiscal)
     bucket = foundation.buckets[StorageKind.CERTIFICATES]
     custody.add_environment("CERTIFICATE_BUCKET", bucket.bucket_name)
     key_id = foundation.certificate_key.key_arn
@@ -371,20 +365,4 @@ def _encryption(
                 "StringLike": {f"kms:EncryptionContext:{context}": path},
             },
         )
-    )
-
-
-def _exchange_access(
-    worker: lambda_.Function, foundation: FoundationStack, fiscal: FiscalEnvironment
-) -> None:
-    table = foundation.table.table_arn
-    partition = (CUSTODY.format(fiscal=fiscal),)
-    _partition_access(worker, table, GET, partition)
-    _partition_access(worker, table, PUT, partition)
-    _partition_access(worker, table, CHECK, ("ISSUER#*",))
-    objects = foundation.buckets[StorageKind.FISCAL]
-    _allow(
-        worker,
-        ("s3:GetObjectVersion", "s3:GetObjectVersionTagging", "s3:PutObject"),
-        [objects.arn_for_objects(f"signing/{fiscal}/*")],
     )

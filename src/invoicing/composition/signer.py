@@ -6,8 +6,8 @@ from invoicing.adapters.signing.scoped_xml_signer import ScopedXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.invoice_size_limits import LAMBDA_SYNC_BYTES
+from invoicing.application.signing.custody_policy import MANAGED, MODE
 from invoicing.application.signing.custody_records import FINGERPRINT, custody_key, number
-from invoicing.application.signing.signing_custody import SigningCustody
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
@@ -57,7 +57,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
                 )
                 if (
                     pending is None
-                    or pending.attributes.get("signingCustody") != SigningCustody.CODELABS_MANAGED
+                    or pending.attributes.get(MODE) != MANAGED
                     or pending.attributes.get(FINGERPRINT) != fingerprint
                     or "activatedAt" in pending.attributes
                     or number(pending, "deadline") <= runtime.clock.now().timestamp()

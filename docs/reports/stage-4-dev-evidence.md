@@ -551,7 +551,7 @@ Con autorización expresa para los permisos de dev se aplicaron exclusivamente F
 
 El mapping masivo conservó su identidad y concurrencia máxima de dos. El mapping y ReconcileDue siguieron deshabilitados. Las seis funciones devolvieron `Allow`, con reserva 6 y paralelismo 4 del reconciliador. El importador no tenía corte configurado. La síntesis de ensayo, aún sin aplicar en este punto, difirió únicamente en la variable de corte del importador para la fila 250.
 
-Se comprobaron cuatro clientes y las cuatro rutas JWT de custodia con sus ámbitos. Una solicitud del cliente de emisión al listado de firma obtuvo HTTP 403. El emisor sintético mantuvo acceso a la API y se verificaron los destinos simulados de correo y SRI. Este control negativo no acredita un alta de certificado ni una firma delegada completa.
+En el despliegue histórico se comprobaron cuatro clientes y cuatro rutas JWT de custodia. El [retiro posterior en código](issue-215.md) requiere una nueva comprobación en AWS. Una solicitud del cliente de emisión al listado de firma obtuvo HTTP 403. El emisor sintético mantuvo acceso a la API y se verificaron los destinos simulados de correo y SRI. Este control negativo por sí solo no acredita el alta de un certificado ni la emisión completa.
 
 A las 02:18 UTC el primer ciclo del monitor de custodia emitió una señal de éxito. Se registró una invocación sin errores ni limitaciones. A las 02:20 UTC quedaban 64 de 65 alarmas en OK. La única excepción fue AdmissionSweepErrors, con errores del 18 a las 03:57, 03:58 y 04:00 UTC dentro del período diario y una invocación sin errores a las 23:47 UTC. Se mantuvo la pausa.
 

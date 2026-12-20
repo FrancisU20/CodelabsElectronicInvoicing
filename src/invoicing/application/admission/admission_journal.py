@@ -216,7 +216,7 @@ def admission_prefix(target: AdmissionTarget, admission_key: str) -> str:
 
 def _custody(fields: dict[str, JsonValue]) -> CustodyPolicy:
     try:
-        return CustodyPolicy.read(fields)
+        return CustodyPolicy.read_evidence(fields)
     except ValueError:
         raise AdmissionError(UNAVAILABLE) from None
 
