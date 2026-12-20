@@ -153,14 +153,15 @@ class AuthorizationPoller:
         now = self._clock.now()
         progress = state.document.progress
         permit = DispatchPermit(
-            progress, encode_ulid(now, randbits(ULID_ENTROPY_BITS)), lane, AUTHORIZE_OPERATION
+            progress,
+            encode_ulid(now, randbits(ULID_ENTROPY_BITS)),
+            lane,
+            AUTHORIZE_OPERATION,
+            poll_due=state.next_poll,
         )
         lease = self._limiter.acquire(permit)
         if lease is None:
-            retry = self._limiter.retry_at(permit)
-            if retry is None:
-                return self._retry()
-            return self._schedule.defer(state, self._clock.now(), blocked_until=retry)
+            return self._wait_for_permit(state, permit)
         leases.callback(self._limiter.release, permit, lease)
         environment = progress.target.environment
         response = self._authorizer.authorize(environment, state.access_key)
@@ -175,6 +176,17 @@ class AuthorizationPoller:
         healthy = None if decision.unclassified else response is not None
         circuit = self._limiter.prepare_result(permit, lease, recorded, healthy=healthy)
         return replace(effect, operations=(*effect.operations, *circuit))
+
+    def _wait_for_permit(self, state: AuthorizationState, permit: DispatchPermit) -> OutboxEffect:
+        retry = self._limiter.circuit_retry_at(permit)
+        if retry is not None:
+            return self._schedule.defer(state, self._clock.now(), blocked_until=retry)
+        local = self._limiter.quota_retry_at(permit)
+        if local is None:
+            return self._retry()
+        if state.document.status == FiscalStatus.RECONCILING:
+            return self._schedule.defer(state, self._clock.now(), blocked_until=local)
+        return OutboxEffect(retry_at=local)
 
     def _observe_decision(
         self, progress: DocumentProgress, decision: AuthorizationDecision

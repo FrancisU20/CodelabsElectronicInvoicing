@@ -6,6 +6,7 @@ from invoicing.adapters.sqs.fair_queue import FairQueue
 from invoicing.adapters.sqs.sqs_client import SqsClient
 from invoicing.application.feed.feed_projector import FeedProjector
 from invoicing.application.feed.pending_feed import GROUP, PARTITION
+from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.composition.runtime import Runtime
@@ -71,7 +72,7 @@ def _publish(
         }:
             key = StateKey(partition, sort)
             try:
-                if sort.startswith("INTENT#"):
+                if sort.startswith(INTENT_PREFIX):
                     publisher.publish_pending(key, runtime.environment)
                 if (
                     partition.startswith(PARTITION)
@@ -109,6 +110,10 @@ _TRANSITION_METRICS = frozenset(
 )
 
 
+_BULK_PROGRESS_STATES = frozenset({FiscalStatus.SRI_RECEIVED, FiscalStatus.RETURNED})
+STREAM_METRIC_STATES = _TRANSITION_METRICS | _BULK_PROGRESS_STATES
+
+
 def _observe(runtime: Runtime, record: JsonValue) -> None:
     match record:
         case {"dynamodb": {"NewImage": dict(new), **stream}}:
@@ -121,8 +126,6 @@ def _observe(runtime: Runtime, record: JsonValue) -> None:
                 and isinstance(entry, dict)
                 and isinstance(entry.get("S"), str)
             }
-            if "batchId" in new and states.intersection(
-                {FiscalStatus.SRI_RECEIVED, FiscalStatus.RETURNED}
-            ):
+            if "batchId" in new and states.intersection(_BULK_PROGRESS_STATES):
                 runtime.observer.increment("BulkFiscalProgress")
             tuple(map(runtime.observer.increment, states & _TRANSITION_METRICS))

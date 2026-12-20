@@ -18,7 +18,7 @@ from invoicing.application.dispatch.dispatch_settings import (
     DispatchSettings,
 )
 from invoicing.application.dispatch.slot_lease import SlotLease
-from invoicing.application.dispatch.soap_fairness import BULK_WINDOW, WAIT_MS
+from invoicing.application.dispatch.soap_fairness import BULK_WINDOW, FAIRNESS, WAIT_MS
 from invoicing.application.dispatch.soap_limiter import SoapLimiter
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
@@ -462,3 +462,113 @@ def test_bulk_grant_rechecks_priority_when_checkout_joins_concurrently() -> None
     with patch.object(rig.state, "transact", side_effect=interleave):
         assert rig.limiter.acquire(bulk) is not None
     assert injected
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("operation", [RECEIVE_OPERATION, AUTHORIZE_OPERATION])
+@pytest.mark.parametrize("bulk_waiting", [False, True])
+def test_checkout_retry_uses_whole_windows_and_respects_bulk_demand(
+    operation: str, bulk_waiting: bool
+) -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+
+    def request(identifier: str, issuer: str, lane: DispatchLane) -> DispatchPermit:
+        return replace(rig.ready(identifier, issuer, lane), operation=operation)
+
+    def consume_window(issuer: str) -> None:
+        permit = request(f"used-{issuer}", issuer, DispatchLane.INTERACTIVE)
+        lease = rig.limiter.acquire(permit)
+        assert lease is not None
+        rig.limiter.release(permit, lease)
+
+    tuple(map(consume_window, ISSUERS[:2]))
+    if bulk_waiting:
+        assert rig.limiter.acquire(request("batch", ISSUERS[0], DispatchLane.BULK)) is None
+    waiting = tuple(request(owner, owner, DispatchLane.INTERACTIVE) for owner in ISSUERS)
+    assert all(rig.limiter.acquire(permit) is None for permit in waiting)
+    if operation == AUTHORIZE_OPERATION:
+        assert all(rig.limiter.retry_at(permit) is None for permit in waiting)
+        return
+    first = epoch_ms(START + timedelta(seconds=1))
+    second = epoch_ms(START + timedelta(seconds=2))
+    with patch("invoicing.application.dispatch.soap_fairness.randbelow", side_effect=(1, 1, 0)):
+        assert rig.limiter.retry_at(waiting[0]) == first
+        assert rig.limiter.retry_at(waiting[2]) == (second if bulk_waiting else first)
+        assert rig.limiter.retry_at(waiting[0]) == second
+
+
+def _consume_quota(rig: LimiterRig, permit: DispatchPermit) -> None:
+    lease = rig.limiter.acquire(permit)
+    assert lease is not None
+    rig.limiter.release(permit, lease)
+
+
+def _interleave_poll_registration(
+    rig: LimiterRig, earliest: DispatchPermit, middle: DispatchPermit
+) -> None:
+    transact = rig.state.transact
+    injected = False
+
+    def interleave(operations: tuple[StateOperation, ...]) -> None:
+        nonlocal injected
+        if not injected and len(operations) == 1 and operations[0].key.sort_key == FAIRNESS:
+            injected = True
+            assert rig.limiter.acquire(middle) is None
+        transact(operations)
+
+    with patch.object(rig.state, "transact", side_effect=interleave):
+        assert rig.limiter.acquire(earliest) is None
+    assert injected
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize("lane", [DispatchLane.INTERACTIVE, DispatchLane.BULK])
+def test_earliest_authorization_keeps_issuer_turn_across_attempts(lane: DispatchLane) -> None:
+    rig = LimiterRig(replace(CERTIFICATION_LIMITS, environment_rate=1, reserved_rate=0))
+    rig.state.isolate_bulk = True
+    due = epoch_ms(START)
+
+    def poll(identifier: str, deadline: int) -> DispatchPermit:
+        return replace(
+            rig.ready(identifier, ISSUERS[0], lane),
+            operation=AUTHORIZE_OPERATION,
+            poll_due=deadline,
+        )
+
+    _consume_quota(rig, poll("used", due))
+    recent = poll("recent", due)
+    earliest = poll("earliest", due - 2)
+    middle = poll("middle", due - 1)
+    assert rig.limiter.acquire(recent) is None
+    _interleave_poll_registration(rig, earliest, middle)
+    rig.clock.advance(timedelta(seconds=1))
+
+    assert rig.limiter.acquire(recent) is None
+    assert rig.limiter.acquire(middle) is None
+    assert rig.limiter.acquire(poll("same-deadline", due - 2)) is None
+    _consume_quota(rig, replace(earliest, attempt_id="new-attempt"))
+    rig.clock.advance(timedelta(seconds=1))
+    assert rig.limiter.acquire(recent) is not None
+
+
+@pytest.mark.arch("§8")
+def test_newer_poll_cannot_renew_an_absent_owner() -> None:
+    rig = LimiterRig(CERTIFICATION_LIMITS)
+    rig.state.isolate_bulk = True
+    owner = replace(
+        rig.ready("owner", ISSUERS[0], DispatchLane.BULK),
+        operation=AUTHORIZE_OPERATION,
+        poll_due=epoch_ms(START),
+    )
+    _consume_quota(rig, replace(owner, poll_due=None))
+    assert rig.limiter.acquire(owner) is None
+    later = replace(
+        rig.ready("later", ISSUERS[0], DispatchLane.BULK),
+        operation=AUTHORIZE_OPERATION,
+        poll_due=epoch_ms(START) + 1,
+    )
+    rig.clock.advance(timedelta(milliseconds=WAIT_MS // 2))
+    assert rig.limiter.acquire(later) is None
+    rig.clock.advance(timedelta(milliseconds=WAIT_MS // 2))
+    assert rig.limiter.acquire(later) is not None

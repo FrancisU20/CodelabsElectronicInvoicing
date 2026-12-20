@@ -12,7 +12,7 @@ from invoicing.application.dispatch.dispatch_settings import (
 )
 from invoicing.application.dispatch.slot_lease import SlotLease
 from invoicing.application.dispatch.soap_circuit import INITIAL_MS, SoapCircuit
-from invoicing.application.dispatch.soap_fairness import SoapFairness
+from invoicing.application.dispatch.soap_fairness import SoapFairness, checkout_retry_at
 from invoicing.application.due_index import epoch_ms
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
@@ -30,6 +30,7 @@ from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
 MILLIS_PER_SECOND = 1000
+CHECKOUT_POLL_JITTER_BUCKETS = 64
 HOLDER = "holder"
 LEASE = "leaseUntil"
 CALLS = "calls"
@@ -119,7 +120,12 @@ class SoapLimiter:
         if not change:
             return
         guards = self._receipt_guards(permit, None, held)
-        self._transact((*guards, change))
+        if self._transact((*guards, change)) or not waiting or fairness.candidate is None:
+            return
+        current = SoapFairness.read(self._store, permit, epoch_ms(self._clock.now()))
+        priority = current.change(waiting=True)
+        if priority:
+            self._transact((priority,))
 
     def _receipt_guards(
         self, permit: DispatchPermit, lease: SlotLease | None, held: StateCheck | None
@@ -190,11 +196,20 @@ class SoapLimiter:
         )
 
     def retry_at(self, permit: DispatchPermit) -> int | None:
+        return self.circuit_retry_at(permit) or self.quota_retry_at(permit)
+
+    def circuit_retry_at(self, permit: DispatchPermit) -> int | None:
+        return SoapCircuit.read(self._store, permit).retry_at(epoch_ms(self._clock.now()))
+
+    def quota_retry_at(self, permit: DispatchPermit) -> int | None:
+        if not self._store.isolate_bulk:
+            return None
         now = epoch_ms(self._clock.now())
-        circuit = SoapCircuit.read(self._store, permit).retry_at(now)
-        if circuit is not None or not self._store.isolate_bulk or permit.lane != DispatchLane.BULK:
-            return circuit
-        return SoapFairness.read(self._store, permit, now).retry_at()
+        if permit.lane == DispatchLane.INTERACTIVE and permit.operation == AUTHORIZE_OPERATION:
+            if permit.poll_due is None:
+                return None
+            return checkout_retry_at(now, jitter_buckets=CHECKOUT_POLL_JITTER_BUCKETS)
+        return SoapFairness.read(self._store, permit, now).retry_at(self._limits(permit))
 
     def prepare_result(
         self, permit: DispatchPermit, lease: SlotLease, recorded: datetime, *, healthy: bool | None

@@ -495,6 +495,11 @@
 |---|---|---|
 | §4.1, §6.2, §7.4, §8 | Reserva conjunta, exceso, abandono, repetición y restauración sobre el techo | `test_batch_limit.py`, `test_batch_rows.py` |
 | §7.2, §7.3, §8 | Permisos de recepción y autorización, liberación, demanda simultánea, caducidad y carrera | `test_soap_limiter.py`, `test_processing_receipt_advances_once_before_delayed_authorization` |
+| §7.1, §8 | Espera de caja en segundos enteros según posición, operación y demanda masiva | `test_checkout_retry_uses_whole_windows_and_respects_bulk_demand`, [medición local](../reports/issue-259-checkout-dispatch.md) |
+| §1.1, §6.1, §7.1, §8 | Filtro del publicador solo en dev Celcer. Intenciones pendientes, proyección y métricas | `test_celcer_stream_preserves_pending_intents_feed_and_transition_metrics`, `test_stream_filter_excludes_other_deployments`, `test_outbox_recovers_expired_claim_after_queue_failure`, `test_stream_replays_a_group_once`, `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, [medición de volumen](../reports/issue-259-volume-cost.md) |
+| §5.1, §7.1, §8 | Prioridad por vencimiento dentro del emisor, colisión y caducidad | `test_earliest_authorization_keeps_issuer_turn_across_attempts`, `test_newer_poll_cannot_renew_an_absent_owner` |
+| §5.1, §8 | Cupo local sin falsa conciliación y con alertas para incertidumbre previa | `test_local_quota_preserves_authorization_state_and_alerts`, `test_open_circuit_preserves_escalation_without_counting_a_query` |
+| §17 P-09, P-14 y P-15 parciales | 20 lotes simultáneos, caja y código 70 | [Carga conjunta y controles locales](../reports/issue-259-extreme-load.md) |
 | §5.1, §9 | Escalamiento sin clave fiscal ni rutas de objetos en el registro | `test_escalation_correlates_by_document_without_fiscal_or_storage_keys` |
 | §7.1, §8, §10.4 | Plazos y cursores separados, atraso, página reciente llena y reanudación | `test_reconciliation_window.py`, `test_reconciliation_round.py`, `test_recent_due_page_reads_bounded_range_in_reverse_order` |
 | §17 P-09 y P-15 parciales | 4 × 2.500, carga desigual, replays y caja en memoria | [Mediciones y límites](../reports/issue-259-dev-isolation.md) |

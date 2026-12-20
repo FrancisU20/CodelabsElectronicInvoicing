@@ -1,6 +1,6 @@
 from dataclasses import replace
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 
 import pytest
@@ -16,6 +16,9 @@ from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, DEV_CELCER, P
 from tests.unit.infrastructure.test_stage2 import _template
 
 pytestmark = pytest.mark.arch("§1.1 §7.3 §9")
+OBSERVED_STATES = frozenset(
+    {"CONFLICT", "GAP_DECISION_REQUIRED", "UNCERTAIN", "DEFERRED_QUOTA", "SRI_RECEIVED", "RETURNED"}
+)
 
 
 @pytest.fixture
@@ -45,6 +48,40 @@ def test_dev_celcer_contains_only_new_dev_resources(targets: Targets) -> None:
     _check_routes(template)
     _check_workers(template)
     _check_throttles(template)
+
+
+@pytest.mark.arch("§6.1 §7.1 §8")
+def test_celcer_stream_preserves_pending_intents_feed_and_transition_metrics(
+    targets: Targets,
+) -> None:
+    app = create_app(targets, context={"invoicing:devSri": "celcer"})
+    template = _template(app, "DevStage", DEV_CELCER)
+    publisher = template.get_resource_id(
+        "AWS::Lambda::Function", {"Properties": {"FunctionName": PREFIX + "outbox-publisher"}}
+    )
+    mappings = template.find_resources("AWS::Lambda::EventSourceMapping")
+    (stream,) = (
+        mapping["Properties"]
+        for mapping in mappings.values()
+        if "FilterCriteria" in mapping["Properties"]
+    )
+    assert stream["FunctionName"] == {"Ref": publisher}
+    assert stream["StartingPosition"] == "TRIM_HORIZON" and stream["BatchSize"] == 10
+    assert stream["BisectBatchOnFunctionError"] and stream["MaximumRetryAttempts"] == 5
+    assert stream["FunctionResponseTypes"] == ["ReportBatchItemFailures"]
+    assert stream["DestinationConfig"]["OnFailure"]["Destination"]
+    patterns = [loads(rule["Pattern"]) for rule in stream["FilterCriteria"]["Filters"]]
+    assert len(patterns) == 4
+    intent = {"SK": {"S": [{"prefix": "INTENT#"}]}}
+    group = {"PK": {"S": [{"prefix": "PENDING_FEED#"}]}, "SK": {"S": [{"prefix": "GROUP#"}]}}
+    pending = {"state": {"S": ["PENDING"]}}
+    assert {"dynamodb": {"Keys": intent, "NewImage": pending}} in patterns
+    assert {"dynamodb": {"Keys": group}} in patterns
+    states = {"S": sorted(OBSERVED_STATES)}
+    assert all(
+        {"dynamodb": {"NewImage": {field: states}}} in patterns
+        for field in ("fiscalStatus", "status")
+    )
 
 
 def _check_throttles(template: Template) -> None:

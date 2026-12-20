@@ -8,11 +8,18 @@ from lxml import etree
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.authorization.authorization_poller import AuthorizationPoller
+from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
+from invoicing.application.dispatch.dispatch_permit import DispatchPermit
+from invoicing.application.dispatch.dispatch_settings import CERTIFICATION_LIMITS
+from invoicing.application.dispatch.soap_fairness import SECOND_MS
+from invoicing.application.dispatch.soap_limiter import SoapLimiter
+from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
+from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.dispatch.return_code import ReturnCode
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.intent_status import IntentStatus
@@ -703,4 +710,56 @@ def test_escalation_correlates_by_document_without_fiscal_or_storage_keys(
     assert alert["documentId"] == document
     assert {"accessKey", "issuerId", "signedKey", "requestKey", "resultKey"}.isdisjoint(alert)
     assert rig.access_key(document) not in str(alert)
+    receiver.receive.assert_called_once()
+
+
+def _reserve_earlier_poll(rig: SigningTestRig, document: str) -> None:
+    series = rig.series
+    limiter = SoapLimiter(series.state, series.clock, CERTIFICATION_LIMITS, series.observer)
+    due = series.attributes(document_header_key(document))["nextAuthorizationAt"]
+    assert type(due) is int
+    earlier = DispatchPermit(
+        DocumentProgress(SCOPE.target, "earlier", 1),
+        "waiting",
+        DispatchLane.BULK,
+        AUTHORIZE_OPERATION,
+        poll_due=due - 1,
+    )
+    assert limiter.acquire(earlier) is None
+
+
+@pytest.mark.arch("§5.1 §8")
+@pytest.mark.parametrize("lane", [DispatchLane.INTERACTIVE, DispatchLane.BULK])
+@pytest.mark.parametrize("received", [True, False])
+def test_local_quota_preserves_authorization_state_and_alerts(
+    rig: SigningTestRig, lane: DispatchLane, received: bool
+) -> None:
+    rig.series.state.isolate_bulk = True
+    document, intent, receiver = _start(rig, received=received)
+    _ready(rig, intent)
+    rig.series.clock.advance(timedelta(hours=24))
+    instant = epoch_ms(rig.series.clock.now())
+    partition = f"SOAP_LIMIT#{SCOPE.environment}#{AUTHORIZE_OPERATION}"
+    rate = StateKey(partition, f"SHARD#0#{instant // SECOND_MS}")
+    rig.series.state.transact(
+        (
+            StatePatch(
+                rate, StateChanges(assign={"calls": CERTIFICATION_LIMITS.environment_rate}), ()
+            ),
+        )
+    )
+    if lane == DispatchLane.BULK:
+        _reserve_earlier_poll(rig, document)
+        rig.series.clock.advance(timedelta(seconds=1))
+    authorizer = _authorizer(_soap(rig.access_key(document), _entry(_signed_xml(rig, document))))
+    poller = _poller(rig, authorizer)
+
+    assert poller.process(intent, SCOPE.environment, 1, lane=lane) == OutboxEffectOutcome.RETRY
+    header = rig.series.attributes(document_header_key(document))
+    expected = FiscalStatus.AUTH_PENDING if received else FiscalStatus.RECONCILING
+    assert header["fiscalStatus"] == expected
+    assert header.get("authorizationQueries", 0) == 0
+    assert rig.series.observer.metrics.count("ReconcileEscalated") == int(not received)
+    assert rig.series.observer.metrics.count("ReconcileOverdue") == int(not received)
+    authorizer.authorize.assert_not_called()
     receiver.receive.assert_called_once()
