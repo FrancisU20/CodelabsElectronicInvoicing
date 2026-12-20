@@ -9,7 +9,7 @@ El [ADR 013](../architecture/decisions/dev_celcer.md) establece un único destin
 | Firma y custodia | Codelabs administra el certificado en el entorno aislado. La API separa las facultades de administración y el acceso REST del ERP. [Seis familias autorizadas](stage-3-acceptance.md) | Mantener la comprobación por emisor, ambiente y generación |
 | Volumen y caja | [Carga multiempresa](issue-259-extreme-load.md), [escala y contención](issue-259-scale-validation.md) y [reinicio a mitad del lote](issue-259-dev-readiness.md) | Conservar las mediciones locales separadas de cualquier compromiso de servicio en AWS |
 | Recuperación | [Controles de procedencia](issue-225.md), [conmutación](issue-232.md) y [regresión de recuperación](issue-259-dev-readiness.md) | Completar T5.15 fuera de AWS dev con dos ejecuciones del mismo corte, retorno, conciliación y medición de RPO y RTO |
-| Entrega | RIDE y canal físico en la prueba de Celcer. [Correo aislado](../runbooks/dev_ses.md) | Acreditar el canal de cada emisor, supresiones, eventos y cuotas antes de abrirlo |
+| Entrega | [Codelabs en Celcer](issue-259-celcer-delivery.md). Dos avisos de 01 recibidos con XML y RIDE de marca. Salida cerrada | Acreditar el canal de cada emisor, supresiones, eventos y cuotas antes de abrirlo |
 | Costo | [Modelo aprobado por 1.000 terminales](issue-259-volume-cost.md) | La conciliación de cargos efectivos tiene seguimiento independiente. P-15 mantiene sus requisitos de medición |
 | Aceptación conjunta | [Matriz T5.16](T5.16.md) y [auditoría de preparación](issue-259-dev-readiness.md) | Registrar la revisión, el responsable y el resultado de cada caso. Emitir el dictamen del candidato con las evidencias pendientes resueltas |
 

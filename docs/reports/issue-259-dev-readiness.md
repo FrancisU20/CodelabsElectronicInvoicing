@@ -11,7 +11,7 @@ El 20 de diciembre de 2026 Desarrollo revisó la base `0155da3` del [PR #263](ht
 | Operación | 12 colas cifradas, 15 funciones. Al cierre del punto 13 hubo 33 alarmas en OK y DLQ vacías | La ventana de seis minutos incluía actividad de fondo |
 | Transporte de prueba | Un envío aislado por SES y dos adjuntos recibidos | Sin activar correo externo en la API |
 | Recuperación | Dos ejecuciones locales y reinicios del importador en 250. Verificación de conmutación y retorno con controles negativos | Pendientes la recuperación física y los tiempos de recuperación |
-| Entrega fiscal | Seis RIDE y registro del canal físico de las seis familias | El correo externo queda fuera del [ADR 013](../architecture/decisions/dev_celcer.md) |
+| Entrega fiscal | Seis RIDE y registro del canal físico de las seis familias | En una [prueba posterior](issue-259-celcer-delivery.md) se acreditó el correo con marca de 01 según el ADR 013 actualizado |
 
 ## Archivos
 
@@ -67,7 +67,7 @@ En la base pasaron 1.746 pruebas locales. Tras incorporar los siete casos pasaro
 
 ### Correo
 
-El inventario privado de dev contiene un remitente y dos destinatarios. La consulta de SES confirmó el remitente y la cuenta habilitada. No hay un conjunto de configuración de envío ni identidades de destinatario verificadas en SES. Se validaron fuera de línea XML y PDF sintéticos, con clave coincidente y firma de prueba. El titular autorizó una única entrega al primer buzón de su lista. Se comprobó la ausencia de supresión y se usó el SDK de SES v2 con un intento máximo y constancia local previa. No se modificaron recursos ni se usaron documentos o certificados de Celcer.
+El inventario privado de dev contiene un remitente y dos destinatarios. La consulta de SES confirmó el remitente y la cuenta habilitada. En el corte previo a la integración no había un conjunto de configuración de envío ni identidades de destinatario verificadas en SES. Se validaron fuera de línea XML y PDF sintéticos, con clave coincidente y firma de prueba. El titular autorizó una única entrega al primer buzón de su lista. Se comprobó la ausencia de supresión y se usó el SDK de SES v2 con un intento máximo y constancia local previa. No se modificaron recursos ni se usaron documentos o certificados de Celcer.
 
 El 20 de diciembre a las 17:35 de Ecuador continental, SES aceptó un mensaje de prueba con HTTP 200. Prefijo `[DEV]`. Huellas SHA-256 abreviadas de los archivos enviados, XML `289b4aa6727c` y PDF `0b6a95f78303`. CloudWatch registró una entrega en la métrica regional de SES en el minuto del envío. El titular confirmó la recepción de ambos adjuntos en el buzón. La métrica es agregada. Esta prueba acredita el transporte de dev por separado del worker de la API.
 

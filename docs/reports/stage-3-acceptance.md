@@ -29,6 +29,10 @@ Se esperaba una autorización en revisión 1 por cada documento. Horas de autori
 - Los seis contadores quedaron libres, el siguiente de 01 en 3 y los otros cinco en 2. Las filas 43 y 337 de la serie 001-998 seguían en `RECONCILING`, sin reenvío. Las 12 colas se revisaron al cierre, con dos mensajes en el consultor de autorización y las DLQ vacías.
 - Las 33 alarmas estaban en OK antes y después. Entre 22:00 y 22:06 UTC, CloudWatch registró 169 invocaciones, cero errores y cero limitaciones en las 34 muestras por métrica de las funciones revisadas. Ninguna transición de alarma del servicio. La ventana incluye actividad de fondo.
 
+### Validación posterior de la plantilla de Codelabs
+
+En una [factura nueva de tipo 01](issue-259-celcer-delivery.md) con la revisión `e3222ad` se acreditaron dos avisos reales con las plantillas de correo y RIDE. El siguiente turno de 01 quedó en 4. Se mantienen las evidencias anteriores de las seis familias y el alcance de las excepciones pendientes.
+
 ### Condiciones externas para el cierre de #77
 
 Operaciones mantiene bloqueada la evidencia real de los [casos 1, 5 y 7](../reviews/T3.2-sri-criteria.md) y de la corrección de 05 exigida por la [matriz T3.12](../IMPLEMENTATION_PLAN.md). Las seis recepciones fueron normales y todas las autorizaciones correspondieron a la primera revisión. Desarrollo conserva la cobertura local. No se forzaron devoluciones ni reenvíos al SRI.
