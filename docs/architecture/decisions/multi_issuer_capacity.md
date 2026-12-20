@@ -1,6 +1,8 @@
 # ADR 014 · Capacidad por emisor en dev Celcer
 
-Decisión de Codelabs para #259. Responsable funcional y operativo, Francisco. Aplica al candidato de dev Celcer en ambiente 1, bajo [ADR 013](dev_celcer.md). La comprobación de capacidad y costo en AWS sigue pendiente. Producción conserva su configuración.
+Decisión de Codelabs para #259. Responsable funcional y operativo, Francisco. Aplica a dev Celcer en ambiente 1, bajo [ADR 013](dev_celcer.md). La comprobación de capacidad y costo en AWS sigue pendiente. Producción conserva su configuración.
+
+Las pruebas de volumen se ejecutan de forma aislada en local. Celcer se usa para la [validación funcional](../../runbooks/dev_celcer.md#pruebas-de-volumen). Los límites de admisión por emisor y la tasa SOAP no autorizan una prueba masiva en el SRI.
 
 ## Admisión
 
@@ -20,7 +22,7 @@ Una fila `FAIRNESS` en cada partición `SOAP_LIMIT` contiene una versión, la ú
 
 En dev cada operación dispone de cuatro slots simultáneos y dos inicios por segundo. Masivo puede iniciar a lo sumo una llamada por segundo. Con demanda masiva visible se reserva un inicio y un slot para cada carril. Caja puede utilizar el segundo inicio si llega antes de registrarse demanda masiva. El permiso comprueba versión, cupos, circuito y condiciones del intento en la misma transacción. Una colisión de versión admite una nueva lectura acotada. La espera masiva según posición es de uno a tres segundos y prevalece la suspensión del circuito. Se mantienen la evidencia previa y las reglas de incertidumbre de §5.1.
 
-En el cambio local del [punto 9](../../reports/issue-259-checkout-dispatch.md), el envío de caja con aislamiento activo calcula la espera de §8 en segundos enteros para conservar la variación aleatoria al publicar. Si el circuito permite continuar y el emisor figura en la lista, se estima cuántos emisores caben entre la ventana actual y la siguiente. Se usan los inicios reservados para caja cuando hay demanda masiva y la tasa del ambiente en otro caso. Dentro de esas posiciones, 15 de 16 resultados posibles programan un segundo. Más atrás, 15 de 16 programan dos segundos. Es una estimación para reintentar. La adquisición transaccional sigue decidiendo el permiso. Sin posición registrada se conserva la espera original del consumidor. El [punto 10](../../reports/issue-259-extreme-load.md) extiende el reparto a las consultas pendientes de un mismo emisor.
+En el cambio del [punto 9](../../reports/issue-259-checkout-dispatch.md), el envío de caja con aislamiento activo calcula la espera de §8 en segundos enteros para conservar la variación aleatoria al publicar. Si el circuito permite continuar y el emisor figura en la lista, se estima cuántos emisores caben entre la ventana actual y la siguiente. Se usan los inicios reservados para caja cuando hay demanda masiva y la tasa del ambiente en otro caso. Dentro de esas posiciones, 15 de 16 resultados posibles programan un segundo. Más atrás, 15 de 16 programan dos segundos. Es una estimación para reintentar. La adquisición transaccional sigue decidiendo el permiso. Sin posición registrada se conserva la espera original del consumidor. El [punto 10](../../reports/issue-259-extreme-load.md) extiende el reparto a las consultas pendientes de un mismo emisor.
 
 ### Prioridad de consulta dentro del turno del emisor
 

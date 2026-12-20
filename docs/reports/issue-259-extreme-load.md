@@ -170,6 +170,6 @@ Ninguna respecto de ADR 014 para este cambio. El controlador temporal combina ad
 
 Ninguna abierta para la corrección de prioridad. El diagnóstico de ritmo de llegada queda como evidencia para evaluar costos.
 
-## Pendiente para Francisco
+## Estado en dev
 
-El cambio permanece local en la rama `fix/issue-259-checkout-dispatch`. La comparación de costo por 1.000 terminales corresponde al punto 11. El contraste fiscal requiere una ventana autorizada en dev con los emisores y series habilitados. No se ejecutó una carga contra Celcer ni se modificó producción.
+La corrección se desplegó en dev. La [verificación posterior](issue-259-volume-cost.md) cubrió una factura individual real y dos cargas locales con el filtro desplegado. La ficha del SRI excluye las pruebas masivas y de estrés en Celcer. La capacidad multiempresa en AWS queda sin medir.

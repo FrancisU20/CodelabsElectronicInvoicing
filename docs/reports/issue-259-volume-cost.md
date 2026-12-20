@@ -2,7 +2,7 @@
 
 ## Resumen
 
-El punto 11 queda parcial. La diferencia estimada en operaciones de DynamoDB entre la ventana del lote de #77 y una referencia posterior de igual duración fue **USD 0,09787**. Las escrituras explican el 91,9 % de esa diferencia. El total facturado por 1.000 terminales sigue indeterminado. Los ajustes de los puntos 9 y 10 y el filtro del punto 11 permanecen locales. En la muestra de 2.320 comprobantes el filtro descartó un 90,45 % de los cambios registrados. Su efecto económico queda por medir en dev.
+El punto 11 queda parcial. La diferencia estimada en operaciones de DynamoDB entre la ventana del lote de #77 y una referencia posterior de igual duración fue **USD 0,09787**. Las escrituras explican el 91,9 % de esa diferencia. El total facturado por 1.000 terminales sigue indeterminado. Los ajustes de los puntos 9 y 10 y el filtro del punto 11 se desplegaron en dev. Celcer autorizó la factura individual y el volumen se probó en local. En la muestra de 2.320 comprobantes el filtro descartó un 90,45 % de los cambios registrados. Su efecto económico queda por medir en dev.
 
 ## Archivos y fuentes
 
@@ -12,7 +12,7 @@ El punto 11 queda parcial. La diferencia estimada en operaciones de DynamoDB ent
 
 ## Invariantes de AGENTS.md tocados
 
-Se verificó por STS la cuenta de dev contra el inventario privado. Se consultaron solo inventario, métricas agregadas, contadores y facturación de dev. No se leyeron documentos fiscales ni contenidos de logs, ni se usó la API fiscal, Cognito, la cuenta pagadora o producción. Sin retransmisión, despliegue ni cambios de recursos. Se preservan la separación de ambientes, la identidad de cada intención y revisión, la proyección de eventos, las alertas y la recuperación.
+Se verificó por STS la cuenta de dev contra el inventario privado. En la medición inicial se consultaron solo inventario, métricas agregadas, contadores y facturación de dev. No se leyeron documentos fiscales ni contenidos de logs, ni se usó la API fiscal, Cognito, la cuenta pagadora o producción. Sin retransmisión, despliegue ni cambios de recursos. Se preservan la separación de ambientes, la identidad de cada intención y revisión, la proyección de eventos, las alertas y la recuperación.
 
 ## Pruebas y medición
 
@@ -43,7 +43,7 @@ Al corte de las 19:47 UTC del 20 de diciembre, la lectura fuerte de los contador
 
 La consulta diaria de Cost Explorer, filtrada a dev y agrupada por servicio, devolvió 13 grupos en una página. El costo sin combinar del 20 de diciembre era **USD 0,4109875159**, marcado como estimado y con el día en curso. Incluía USD 0,1456951828 en DynamoDB, 0,0893519715 en CloudWatch, 0,04725 en Cognito, 0,0411134016 en S3, 0,03599906 en KMS, 0,03 en Cost Explorer, 0,0215309 en SQS y 0,000047 en API Gateway. Los USD 0,03 ya figuraban en la respuesta diaria y no se atribuyen a las dos solicitudes de esta revisión.
 
-La segunda consulta usó fechas sin hora UTC y AWS la rechazó por formato. Se agotó el límite de dos solicitudes sin obtener un desglose horario. El inventario de Data Exports y de informes de costo y uso de esta cuenta devolvió cero definiciones. La disponibilidad de desglose horario queda sin confirmar. Los cargos diarios ya incluyen actividad ajena al lote. No se suman a la estimación de operaciones de DynamoDB.
+La segunda consulta usó fechas sin hora UTC y AWS la rechazó por formato. Se agotó el límite de dos solicitudes sin obtener un desglose horario. El inventario de Data Exports y de informes de costo y uso de esta cuenta devolvió cero definiciones. La comprobación posterior del desglose horario se recoge al final del reporte. Los cargos diarios ya incluyen actividad ajena al lote. No se suman a la estimación de operaciones de DynamoDB.
 
 ### Dónde investigar primero
 
@@ -59,7 +59,7 @@ El seguimiento fiscal incluyó 500 adquisiciones de recepción y 508 de autoriza
 
 ### Filtro local del publicador
 
-Se verificó en dev que la tabla publica imágenes anteriores y nuevas y que la asociación del publicador está habilitada sin filtros. La [documentación de Lambda para DynamoDB](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb-filtering.html) describe el filtrado bajo `dynamodb`. La [sintaxis de filtros](https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html) admite prefijos y alternativas. El candidato modifica exclusivamente la asociación de Celcer mediante cuatro patrones alternativos.
+Antes del despliegue, la tabla publicaba imágenes anteriores y nuevas y la asociación del publicador estaba habilitada sin filtros. La [documentación de Lambda para DynamoDB](https://docs.aws.amazon.com/lambda/latest/dg/with-ddb-filtering.html) describe el filtrado bajo `dynamodb`. La [sintaxis de filtros](https://docs.aws.amazon.com/lambda/latest/dg/invocation-eventfiltering.html) admite prefijos y alternativas. El candidato modifica exclusivamente la asociación de Celcer mediante cuatro patrones alternativos.
 
 1. Clave de orden con prefijo de intención e imagen nueva en estado `PENDING`. Incluye modificaciones al vencer una reserva.
 2. Grupo de proyección identificado por la partición y la clave de orden. Se mantiene la comprobación de inserción del consumidor. El feed de Celcer sigue siendo síncrono.
@@ -85,6 +85,48 @@ La síntesis CDK de Celcer con cuentas de ejemplo conservó el conjunto de recur
 
 Pasaron el control de alcance, Ruff, formato de 986 archivos, mypy sobre 768 archivos, construcción del paquete, síntesis sin consultas externas, 78 pruebas dirigidas y revisión independiente. Tanto pytest como la QA local aprobaron las 1.736 pruebas sin integración. Se excluyeron 37. Las pruebas de [dev Celcer](../../tests/unit/infrastructure/test_dev_celcer_stack.py) y [otros destinos](../../tests/unit/infrastructure/test_stage2.py) están vinculadas en [trazabilidad](../architecture/TRACEABILITY.md).
 
+### Despliegue y comprobación de dev
+
+El 20 de diciembre de 2026 se preparó una copia de `fa8f296` del [PR #262](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/262) con los cinco archivos de infraestructura, aplicación y pruebas del [PR #261](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/261) en `bdeb12b` que faltaban en la base de integración. Así se conservó la consulta agrupada del conciliador ya desplegada. Las ramas siguen independientes. Para repetir el despliegue se necesitan ambos cambios. Desplegar únicamente la rama del #262 revertiría parte del #261.
+
+Ruff, formato, mypy sobre 768 archivos y síntesis pasaron en la copia conjunta. Pytest aprobó 1.743 pruebas y excluyó las 37 integraciones. La comparación de 173 recursos mostró cambios directos en el paquete de 15 funciones y en el filtro de la asociación de Streams. Las otras 16 referencias del conjunto de cambios se resolvían mediante ARN estables, sin cambios de permisos.
+
+CloudFormation terminó la actualización de la pila de aplicación de dev a las 20:05 UTC. Se comprobaron plantilla, huella del paquete en las 15 funciones, configuración de grupos, seis asociaciones habilitadas, cuatro patrones efectivos, cinco destinos programados y dos integraciones de API. Las 33 alarmas estaban en OK antes y después de la validación. Las 12 colas se revisaron sin encontrar mensajes en DLQ. Dos consultas del lote anterior permanecen pendientes. No se modificó producción.
+
+### Resultado funcional en Celcer
+
+Se verificaron la cadena del certificado activo, vigencia, huella y lista de revocaciones firmada actualizada. Se comprobó la ausencia de contador, filas y adjudicaciones previas en la serie 001-999. El titular confirmó corte cero para ambiente 1. A las 20:07 UTC se inicializó la serie y se admitió el secuencial 1 por REST con entrega física.
+
+| Control | Resultado |
+|---|---|
+| Idempotencia | HTTP 202 en ambos POST, misma identidad y señal de repetición en el segundo |
+| Recepción y autorización | Un par de evidencias de recepción, RECIBIDA una vez. Consulta REST 200 con AUTHORIZED antes de 28 segundos desde el inicio de la solicitud |
+| Integridad | XML firmado validado contra el esquema y la firma del titular. Coincidieron el hash del archivo de autorización, el comprobante firmado y la clave autorizada |
+| RIDE | PDF autorizado con resumen íntegro, serie y clave de acceso verificadas |
+| Feed y serie | Siete eventos consecutivos desde ACCEPTED hasta AUTHORIZED. Turno libre para el 2, sin reserva del 2 ni referencia de lote nuevo |
+| Lote 001-998 | 498 de 500 autorizadas y dos en conciliación a las 20:08 UTC. Sin reenvío ni sustitución |
+
+La [ficha del SRI 2.34 de julio de 2026, §4, páginas 9 y 10](https://www.sri.gob.ec/o/sri-portlet-biblioteca-alfresco-internet/descargar/f8d9bb36-5632-4f96-b463-b9265b55338c/FICHA%20TE%CC%81CNICA%20COMPROBANTES%20ELECTRO%CC%81NICOS%20ESQUEMA%20OFFLINE%20Versio%CC%81n%202.34.pdf#page=9) excluye las pruebas de estrés y masividad en el ambiente de certificación. Se corrigió el [procedimiento](../runbooks/dev_celcer.md#pruebas-de-volumen). No se enviaron las 500 filas a Celcer.
+
+### Volumen aislado con el paquete conjunto
+
+Se repitió el ensayo local con el código conjunto y los patrones de la plantilla comprobada en dev. Cada emisor obtuvo 202 y conservó el identificador al repetir su lote. Se verificaron firmas, cierre, eventos, capacidad liberada, límites por segundo y separación entre emisores. Las autorizaciones de esta tabla son sintéticas. Los intervalos son de reloj virtual.
+
+| Cuatro empresas | Autorizadas y firmadas | Intenciones pendientes conservadas | Registros seleccionados | Mayor espera de caja para envío |
+|---|---:|---:|---:|---:|
+| 125 filas y 20 ventas por empresa | 580/580 | 4.020/4.020 | 5.760 de 60.183 | 39 s |
+| 500 filas y 80 ventas por empresa | 2.320/2.320 | 16.092/16.092 | 23.052 de 241.363 | 163 s |
+
+El intervalo máximo entre recepciones masivas consecutivas de la misma empresa fue de cuatro segundos en ambos casos. También se observaron cuatro segundos como máximo entre autorizaciones masivas de la misma empresa. En la segunda ejecución hubo 4.962 reintentos internos de emisión y se aplicaron las 2.320 consultas de autorización sin reintento interno. La demora de caja bajo saturación sigue siendo un riesgo.
+
+### Consumo tras el despliegue
+
+Entre las 20:07 y 20:08 UTC CloudWatch registró 25 invocaciones Lambda, incluidas siete del publicador, una del firmante y una del consultor. SQS registró seis mensajes enviados, seis recibidos y seis eliminados. DynamoDB registró 144 unidades de lectura y 228 de escritura entre la tabla y el índice. A las tarifas históricas indicadas arriba equivalen a **USD 0,0001605** de operaciones de DynamoDB para ese minuto completo. Incluye inicialización, consultas, repetición de la petición y trabajo de fondo.
+
+Como indicio de actividad de fondo, se observaron tres invocaciones del publicador entre las 19:58 y las 20:00 UTC y ninguna registrada entre las 20:08 y las 20:10. En cada intervalo hubo diez invocaciones del conciliador. El volumen de escrituras varió y faltan muestras de escritura del índice en el segundo intervalo. Estos datos no permiten atribuir una reducción de costo al filtro.
+
+Se agotaron las dos consultas adicionales autorizadas a Cost Explorer en dev. La consulta por hora con fechas UTC completas confirmó que la granularidad horaria está desactivada. La diaria devolvió en una sola página 13 grupos y el mismo estimado de **USD 0,4109875159** para toda la cuenta. No se accedió a la cuenta pagadora ni se activaron opciones de facturación. El total diario no permite separar el consumo de la factura.
+
 ## Desviaciones de la arquitectura
 
 Ninguna. P-15 y H7 siguen parciales. Se evita extrapolar el subtotal a mil o sumar costos diarios de otra carga. Las métricas no incluyen todos los cargos de almacenamiento, copias, objetos, réplica, cifrado, identidad, transferencia, API y observabilidad ni las tarifas efectivas. La duración de Lambda es la publicada en la métrica de ejecución.
@@ -93,6 +135,6 @@ Ninguna. P-15 y H7 siguen parciales. Se evita extrapolar el subtotal a mil o sum
 
 Ninguna abierta para la corrección local.
 
-## Pendiente para Francisco
+## Pendiente para el cierre
 
-El cierre requiere una campaña con revisión estable, conteo terminal completo, drenaje y referencia de igual duración y configuración. Se debe conciliar el costo atribuible con las partidas efectivas de facturación y dividir la diferencia respecto de la base entre el número de terminales, multiplicando por 1.000. Para comparar con la arquitectura multiempresa se requiere otra ventana autorizada con esa versión desplegada. No se inició una campaña nueva.
+Para H7 se necesita una carga representativa completa, una referencia comparable con la misma revisión y costos atribuibles conciliados. Usar evidencia de actividad permitida o un ensayo aislado del SRI con medición de recursos. La prueba local acredita el comportamiento del código. La validación de Celcer acredita la interoperabilidad de una factura. Ninguna de las dos mide el costo total de 1.000 terminales.

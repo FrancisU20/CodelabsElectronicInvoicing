@@ -100,6 +100,6 @@ Ninguna. Se mantienen los topes, la evidencia antes de SOAP, la reserva del carr
 
 Ninguna para este ajuste.
 
-## Pendiente para Francisco
+## Estado en dev
 
-El cambio está en una rama local. El contraste en dev necesita una ventana autorizada y cuatro emisores habilitados. Las cifras anteriores no acreditan capacidad fiscal ni costos reales. Producción queda fuera del alcance.
+El cambio quedó desplegado en dev junto con los puntos 10 y 11. Se comprobó el flujo individual en Celcer. El reparto entre cuatro empresas se verificó localmente. La [medición de dev](issue-259-volume-cost.md) distingue los resultados funcionales de la capacidad y el costo por volumen.
