@@ -1,40 +1,41 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from invoicing.application.signing.signing_custody import SigningCustody
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.state.state_value import StateValue
 
 MODE = "signingCustody"
 VERSION = "custodyVersion"
+MANAGED = "CODELABS_MANAGED"
 
 
 @dataclass(frozen=True, slots=True)
 class CustodyPolicy:
-    mode: SigningCustody = SigningCustody.CODELABS_MANAGED
     version: int = 1
+    archived: bool = False
 
     def __post_init__(self) -> None:
-        if (
-            not isinstance(self.mode, SigningCustody)
-            or type(self.version) is not int
-            or self.version < 1
-        ):
-            raise ValueError("Invalid signing custody policy")
-
-    @property
-    def managed(self) -> bool:
-        return self.mode is SigningCustody.CODELABS_MANAGED
+        if type(self.version) is not int or self.version < 1:
+            raise ValueError("Invalid signing custody version")
 
     def fields(self) -> dict[str, str | int]:
-        return {MODE: self.mode.value, VERSION: self.version}
+        if self.archived:
+            raise ValueError("Historical custody is read only")
+        return {MODE: MANAGED, VERSION: self.version}
 
     @classmethod
     def read(cls, fields: Mapping[str, StateValue | JsonValue]) -> "CustodyPolicy":
+        policy = cls.read_evidence(fields)
+        if policy.archived or "signingRequestId" in fields:
+            raise ValueError("Inactive signing policy")
+        return policy
+
+    @classmethod
+    def read_evidence(cls, fields: Mapping[str, StateValue | JsonValue]) -> "CustodyPolicy":
         if MODE not in fields and VERSION not in fields:
             return cls()
         mode = fields.get(MODE)
         version = fields.get(VERSION)
-        if not isinstance(mode, str) or type(version) is not int:
-            raise ValueError("Incomplete signing custody policy")
-        return cls(SigningCustody(mode), version)
+        if mode not in (MANAGED, "CLIENT_MANAGED") or type(version) is not int:
+            raise ValueError("Invalid signing custody policy")
+        return cls(version, archived=mode != MANAGED)

@@ -2,7 +2,6 @@ from invoicing.application.admission.admission_writes import create
 from invoicing.application.signing.custody_records import (
     EXPIRES,
     SERIAL,
-    WAIT_SECONDS,
     number,
     text_field,
 )
@@ -16,17 +15,12 @@ from invoicing.ports.state.state_store import StateOperation, StateStore
 
 EXPIRY_NOTICE = 30 * 86400
 EXPIRING = "CertificateExpiring"
-OVERDUE = "SigningOverdue"
 
 
 def deadline(
     environment: FiscalEnvironment, metric: str, instant: int, identifier: str
 ) -> StateKey:
     return StateKey(f"CUSTODY#{environment}#WATCH#{metric}", f"{instant:012d}#{identifier}")
-
-
-def request_deadline(environment: FiscalEnvironment, created: int, identifier: str) -> StateKey:
-    return deadline(environment, OVERDUE, created + WAIT_SECONDS, identifier)
 
 
 def rotation(
@@ -47,11 +41,7 @@ def rotation(
 def monitor(
     store: StateStore, environment: FiscalEnvironment, now: int, observer: TransitionObserver
 ) -> None:
-    def inspect(metric: str) -> None:
-        key = deadline(environment, metric, now, "~")
-        if store.query_strong(StateRange(key.partition_key, "0", key.sort_key), limit=1).items:
-            observer.increment(metric)
-
-    inspect(EXPIRING)
-    inspect(OVERDUE)
+    key = deadline(environment, EXPIRING, now, "~")
+    if store.query_strong(StateRange(key.partition_key, "0", key.sort_key), limit=1).items:
+        observer.increment(EXPIRING)
     observer.increment("CustodyMonitorSucceeded")

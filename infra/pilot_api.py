@@ -14,7 +14,7 @@ from infra.stage2_settings import (
     MANAGED_DEV_CLIENT,
 )
 from infra.stage2_target import Stage2Target
-from invoicing.handlers.custody_handler import ADMIN, CONNECT, ROUTES
+from invoicing.handlers.custody_handler import ADMIN, ROUTES
 from invoicing.handlers.m2m_route import (
     BATCH_UPLOADS,
     BATCHES,
@@ -157,12 +157,7 @@ def _identity(
         for scope_name in ((READ, WRITE) if target.pilot else (READ, WRITE, FEED, SERIES))
     ]
     extra = (
-        [
-            cognito.ResourceServerScope(
-                scope_name=permission.split("/")[1], scope_description=permission
-            )
-            for permission in (ADMIN, CONNECT)
-        ]
+        [cognito.ResourceServerScope(scope_name=ADMIN.split("/")[1], scope_description=ADMIN)]
         if custody
         else []
     )
@@ -176,10 +171,7 @@ def _identity(
         return pool, audiences, None
     audiences, managed_client = _connector(target, pool, resource, scopes)
     if custody:
-        audiences += (
-            _machine_client(pool, resource, [extra[0]], "CustodyAdministration"),
-            _machine_client(pool, resource, [extra[1]], "SigningConnector"),
-        )
+        audiences += (_machine_client(pool, resource, extra, "CustodyAdministration"),)
     if managed_client is not None:
         CfnOutput(scope, "PilotClientId", value=managed_client)
     prefix = "Certification" if target.pilot else "Dev"

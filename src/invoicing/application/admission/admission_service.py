@@ -161,13 +161,15 @@ class AdmissionService:
         decision = self._journal.decision(request.scope.target, request.admission_key)
         if decision is not None:
             return anchor, decision
-        if anchor.custody != request.scope.custody:
+        if anchor.custody.archived or anchor.custody != request.scope.custody:
             raise AdmissionError(UNAVAILABLE)
         return anchor, self._claim(request, anchor, limit, resuming=resuming)
 
     def prepare_row(
         self, request: InvoiceRequest, row: ImportRow
     ) -> tuple[str | None, tuple[StateOperation, ...]]:
+        if request.scope.custody.archived:
+            raise AdmissionError(UNAVAILABLE)
         existing = self._state.reservation_for(request.reservation_key)
         if existing is not None:
             if existing.state != ReservationState.ACTIVE:
@@ -183,7 +185,7 @@ class AdmissionService:
     ) -> tuple[AdmissionAnchor, NoteReservation | None]:
         if request.scope.enforce_profile:
             custody_guard(self._store, request.scope, int(self._clock.now().timestamp()))
-        elif not request.scope.custody.managed:
+        if request.scope.custody.archived:
             raise AdmissionError(UNAVAILABLE)
         limit = None
         if isinstance(request, InvoiceRequest):

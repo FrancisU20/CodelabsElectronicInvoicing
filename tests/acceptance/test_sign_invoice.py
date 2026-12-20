@@ -20,7 +20,6 @@ from invoicing.application.signing.sign_invoice import AFTER_INVOICE_XML, SignIn
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
-from invoicing.application.signing.signing_exchange import SigningExchange
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -129,7 +128,6 @@ class SigningTestRig:
             AdmissionJournal(self.series.objects),
             self.xml_spy,
             self.signer_spy,
-            exchange=SigningExchange(self.series.state, self.series.objects, self.series.clock),
             archive=SignedInvoiceArchive(self.series.objects, self.xml),
             clock=self.series.clock,
             observer=self.series.observer,
@@ -333,8 +331,7 @@ def test_signer_checks_active_version_and_fingerprint_on_a_warm_instance(
     assert rig.certificates.accesses == [CERTIFICATE, rotated, rotated]
 
 
-@pytest.mark.arch("§7.3")
-def test_signing_recovers_archived_evidence_without_a_new_signature(rig: SigningTestRig) -> None:
+def _interrupt_after_signing(rig: SigningTestRig) -> tuple[str, StateKey]:
     document, pending = rig.adjudicate()
     assert rig.series.outbox.publish_pending(pending, SCOPE.environment)
 
@@ -345,6 +342,12 @@ def test_signing_recovers_archived_evidence_without_a_new_signature(rig: Signing
 
     rig.signer_spy.sign.side_effect = sign_and_interrupt
     assert rig.series.process(pending) == OutboxEffectOutcome.RETRY
+    return document, pending
+
+
+@pytest.mark.arch("§7.3")
+def test_signing_recovers_archived_evidence_without_a_new_signature(rig: SigningTestRig) -> None:
+    document, pending = _interrupt_after_signing(rig)
     rig.patch_profile(StateChanges(assign={"certificateStatus": "INACTIVE"}))
 
     assert rig.series.process(pending) == OutboxEffectOutcome.APPLIED
@@ -590,6 +593,7 @@ def test_signer_reuses_certificate_material_while_the_profile_is_unchanged(
 @pytest.mark.parametrize(
     "policy",
     [
+        {"signingRequestId": "obsolete"},
         {"signingCustody": "CLIENT_MANAGED", "custodyVersion": 1},
         {"signingCustody": "CODELABS_MANAGED", "custodyVersion": 2},
         {"signingCustody": "CODELABS_MANAGED"},
@@ -622,3 +626,19 @@ def test_signed_invoice_requires_the_original_content_and_registered_certificate
         verify_signature(signed, certificate.certificate, original=altered)
     with pytest.raises(SigningError, match=SigningErrorCode.INVALID_INVOICE):
         verify_signature(signed, original=request.unsigned_xml)
+
+
+@pytest.mark.arch("§7.2 §9")
+@pytest.mark.parametrize(
+    "fields",
+    [{"signingRequestId": "obsolete"}, {"signingCustody": "CLIENT_MANAGED", "custodyVersion": 2}],
+)
+def test_historical_header_cannot_reuse_an_archived_signature(
+    rig: SigningTestRig, fields: dict[str, StateValue]
+) -> None:
+    document, pending = _interrupt_after_signing(rig)
+    header = document_header_key(document)
+    rig.series.state.transact((StatePatch(header, StateChanges(assign=fields), ()),))
+    assert rig.series.process(pending) == OutboxEffectOutcome.RETRY
+    assert rig.series.attributes(header)["errorCode"] == SigningErrorCode.SIGNING_SCOPE_MISMATCH
+    assert rig.signer_spy.sign.call_count == 1

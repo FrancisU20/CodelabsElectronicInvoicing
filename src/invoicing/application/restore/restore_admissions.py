@@ -79,6 +79,12 @@ class RestoreAdmissions:
         reference = batch_reference_key if anchor.operation == BATCH_OPERATION else business_key
         key = reference(target, external)
         reservation = self._state.reservation_for(key)
+        if anchor.custody.archived and (
+            reservation is None
+            or reservation.owner != line.admission_key
+            or reservation.state != ReservationState.ACTIVE
+        ):
+            raise ValueError("Historical custody requires an active reservation")
         if not verify_only and reservation is not None and reservation.owner != line.admission_key:
             self._release_previous(target, key, reservation)
             reservation = None
@@ -140,7 +146,7 @@ class RestoreAdmissions:
     ) -> bool:
         key = batch_header_key if anchor.operation == BATCH_OPERATION else document_header_key
         header = self._store.get_strong(key(anchor.document_id))
-        if header is None or CustodyPolicy.read(header.attributes) != anchor.custody:
+        if header is None or CustodyPolicy.read_evidence(header.attributes) != anchor.custody:
             raise ValueError("Inconsistent restored custody")
         admission = self._store.get_strong(admission_state_key(reservation.owner))
         if not admission or (

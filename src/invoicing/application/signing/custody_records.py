@@ -18,18 +18,10 @@ PUBLIC = "signingCertificateDer"
 PAUSED = "custodyPause"
 EXPIRES = "certificateExpiresAt"
 TOKEN_BYTES = 24
-PENDING = "PENDING"
-COMPLETE = "COMPLETE"
-REQUEST = "signingRequestId"
-WAIT_SECONDS = 900
 
 
 def custody_key(target: AdmissionTarget, name: str) -> StateKey:
     return StateKey(f"CUSTODY#{target.environment}#{target.issuer_id}", name)
-
-
-def open_key(target: AdmissionTarget, created: int, identifier: str) -> StateKey:
-    return custody_key(target, f"OPEN#{created:012d}-{identifier}")
 
 
 def profile_for(store: StateStore, target: AdmissionTarget) -> StateItem:

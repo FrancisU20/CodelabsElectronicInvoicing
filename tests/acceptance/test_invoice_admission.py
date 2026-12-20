@@ -17,7 +17,6 @@ from invoicing.application.admission.admission_service import (
     AdmissionService,
 )
 from invoicing.application.signing.custody_policy import CustodyPolicy
-from invoicing.application.signing.signing_custody import SigningCustody
 from invoicing.domain.hashing.admission_key import AdmissionKey
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.scaled_decimal import ScaledDecimal
@@ -475,16 +474,41 @@ def test_admission_pins_managed_policy_and_replays_after_custody_change() -> Non
     assert anchor is not None and anchor.custody == managed.custody
     header = store.get_strong(StateKey(f"DOC#{anchor.document_id}", "HEADER"))
     assert header is not None and CustodyPolicy.read(header.attributes) == managed.custody
-    delegated = replace(SCOPE, custody=CustodyPolicy(SigningCustody.CLIENT_MANAGED, 5))
-    replay = handler.post(delegated, "request-alpha", BODY)
+    renewed = replace(SCOPE, custody=CustodyPolicy(version=5))
+    replay = handler.post(renewed, "request-alpha", BODY)
     assert replay.headers["Location"] == issued.headers["Location"]
 
 
 @pytest.mark.arch("§4.1 §9")
-def test_admission_blocks_new_delegated_work_before_anchor_without_connector() -> None:
+def test_admission_refuses_archived_custody_before_anchor() -> None:
     objects = MemoryObjectStore()
     handler = _client(objects, MemoryStateStore(), MemoryFaultInjector())
-    delegated = replace(SCOPE, custody=CustodyPolicy(SigningCustody.CLIENT_MANAGED, 2))
-    attempt = handler.post(delegated, "request-alpha", BODY)
+    historical = replace(SCOPE, custody=CustodyPolicy(version=2, archived=True))
+    attempt = handler.post(historical, "request-alpha", BODY)
     assert attempt.status_code == 503
     assert objects.get(f"{_journal_root('request-alpha')}/anchor.json") is None
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_historical_admission_replays_without_new_writes() -> None:
+    objects, store = MemoryObjectStore(), MemoryStateStore()
+    handler = _client(objects, store, MemoryFaultInjector())
+    issued = handler.post(SCOPE, "request-alpha", BODY)
+    path = f"{_journal_root('request-alpha')}/anchor.json"
+    original = objects.get(path)
+    assert original is not None and original.etag
+    anchor = json.loads(original.content)
+    anchor.update(signingCustody="CLIENT_MANAGED", custodyVersion=2)
+    replacement = objects.put_if_match(path, json.dumps(anchor).encode(), original.etag)
+    objects.set_tags(replacement, original.tags)
+    header = store.get_strong(StateKey(f"DOC#{anchor['id']}", "HEADER"))
+    assert header is not None
+    header.attributes.update(signingCustody="CLIENT_MANAGED", custodyVersion=2)
+    store.transact((StatePut(header, ()),))
+    before = store.snapshot(), tuple(objects.versions("")), objects.get(path)
+    with patch.object(objects, "set_tags", wraps=objects.set_tags) as tagging:
+        replay = handler.post(SCOPE, "request-alpha", BODY)
+    tagging.assert_not_called()
+    assert replay.status_code == 202
+    assert replay.headers["Location"] == issued.headers["Location"]
+    assert before == (store.snapshot(), tuple(objects.versions("")), objects.get(path))

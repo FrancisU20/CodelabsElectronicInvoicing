@@ -146,12 +146,9 @@ class ScopedXmlSigner:
 
 def _managed_policy(record: StateItem) -> CustodyPolicy:
     try:
-        policy = CustodyPolicy.read(record.attributes)
+        return CustodyPolicy.read(record.attributes)
     except ValueError:
         raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH) from None
-    if not policy.managed:
-        raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
-    return policy
 
 
 def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Element:

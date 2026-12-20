@@ -4,9 +4,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from invoicing.adapters.signing.aws_enrollment import AwsEnrollment
 from invoicing.adapters.signing.registered_signature import RegisteredSignature
-from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.signing.custody_watch import monitor
-from invoicing.application.signing.signing_exchange import SigningExchange
 from invoicing.composition.api import proxy_response
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -21,15 +19,15 @@ def _custody() -> CustodyHandler:
     settings = runtime.settings
     return CustodyHandler(
         runtime.environment,
-        SigningExchange(runtime.store, runtime.objects(), runtime.clock),
-        AwsEnrollment(
+        runtime.store,
+        runtime.clock,
+        enrollment=AwsEnrollment(
             runtime.session,
             settings["CERTIFICATE_BUCKET"],
             settings["CERTIFICATE_KEY"],
             settings["SIGNER_ARN"],
         ),
-        RegisteredSignature(),
-        renderer=SriInvoiceXml(),
+        validation=RegisteredSignature(),
         observer=runtime.observer,
     )
 

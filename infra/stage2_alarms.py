@@ -71,12 +71,13 @@ def create_alarms(
         ),
         *_function_alarms(scope, functions),
         *(
-            _alarm(scope, metric, _metric(deployment, metric).with_(period=Duration.minutes(5)), 1)
-            for metric in ("SigningOverdue", "CertificateExpiring")
-            if "custody" in functions
-        ),
-        *(
             (
+                _alarm(
+                    scope,
+                    "CertificateExpiring",
+                    _metric(deployment, "CertificateExpiring").with_(period=Duration.minutes(5)),
+                    1,
+                ),
                 _freshness(
                     scope,
                     deployment,

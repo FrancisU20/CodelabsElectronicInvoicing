@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.signing.custody_policy import MANAGED
 from invoicing.application.signing.custody_records import (
     FINGERPRINT,
     audit,
@@ -32,7 +33,7 @@ class CustodySession:
     def profile(self) -> StateItem:
         return profile_for(self.store, self.target)
 
-    def approval(self, name: str, profile: StateItem, mode: str) -> StateCheck:
+    def approval(self, name: str, profile: StateItem) -> StateCheck:
         key = StateKey(f"APPROVAL#{self.target.environment}#{self.target.issuer_id}", name)
         record = self.store.get_strong(key)
         if record is None or number(record, "validUntil") <= self.now:
@@ -43,7 +44,7 @@ class CustodySession:
                 StateCondition(
                     equal={
                         "ruc": text_field(profile, "ruc"),
-                        "mode": mode,
+                        "mode": MANAGED,
                         "validUntil": number(record, "validUntil"),
                         "approved": True,
                     }
