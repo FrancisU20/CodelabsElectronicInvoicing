@@ -479,3 +479,5 @@
 §1.1 y §7.4 · `test_same_cut_simulators_separate_state_receipts_and_writers` contrasta dos ejecuciones del mismo origen y `test_rehearsal_rejects_missing_or_reused_simulator_identity` exige identificadores distintos y no nulos. Alcance limitado a síntesis pasiva.
 
 §7.4 · `test_custodian_enrollment.py` verifica la huella independiente, la vigencia, el rechazo de archivos inseguros, la publicación única de firmantes y constancia y la reproducción del instalador. La prueba de posesión no acredita permisos de operación.
+
+§1.1, §7.1 y §7.4 · `test_rehearsal_routes.py` contrasta dos ejecuciones con inventarios separados, compara las plantillas sin las variables adicionales y rechaza configuraciones cruzadas de productores, consumidores y fallos. `test_rehearsal_events.py` verifica las colas de publicación y el origen de todo el lote antes del primer efecto sobre intenciones o eventos. Véase el [procedimiento de inventario](../runbooks/restore.md#inventario-de-rutas-antes-del-cambio-de-copia).

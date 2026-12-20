@@ -233,3 +233,11 @@ python3.12 -I -S ./registry/custodian.pyz confirm ./challenge.txt.sig
 Tras un cierre correcto, `registry/enrolled` contiene juntos `receipt.json` y `signers`. Verificar la huella de los firmantes frente a la constancia. Archivar el reto y la firma por el canal protegido del custodio. Usar siempre el registro vigente de revocaciones al verificar cualquier operación posterior. Una segunda confirmación se bloquea. Ante interrupción inspeccionar el directorio y la constancia antes de decidir cómo proceder. No reinstalar encima ni eliminar el registro.
 
 La prueba local usa una clave sintética, dos directorios del mismo equipo y procesos independientes. Solo el custodio externo puede acreditar la instalación definitiva y la separación de administración. Mantener cerrados FREEZE, VALIDATE, SWITCH y RETURN.
+
+### Inventario de rutas antes del cambio de copia
+
+Para cada ejecución, el custodio obtiene de forma independiente el inventario regional de Lambda y SQS con clientes de lectura. Vincular `RehearsalRoutes` a `RehearsalTarget` solo para preparar el paquete contenido. Cotejar la tabla, el depósito de recibos, el rol, el manejador y la reserva cero de ambos simuladores. Contrastar la URL SOAP protegida por AWS_IAM con la función de esa copia y las cinco colas con sus identidades físicas. Repetir la lectura al verificar el paquete. No reutilizar los valores de otra ejecución ni extraer el inventario de la propia plantilla.
+
+Comprobar las versiones regionales, sus variables y destinos de error, y todas las asignaciones de eventos. Rechazar consumidores o productores cruzados y destinos de fallo configurados en el publicador. Una sección de fallo vacía en la lectura de Lambda carece de destino. Inspeccionar también el paquete antes de desplegar. Verificar por separado los permisos efectivos, los destinos de invocación asíncrona y el drenaje. El inventario de variables por sí solo no identifica a todos los productores posibles.
+
+Esta variante conserva las reservas a cero y los bloqueos de proveedor. Ante una discrepancia mantener el ensayo detenido y conservar el inventario depurado. La preparación de rutas no habilita la firma, el envío, la conmutación ni el retorno.
