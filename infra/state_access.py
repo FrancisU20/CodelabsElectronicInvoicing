@@ -142,6 +142,12 @@ def worker_access(
     worker: str, foundation_name: str, fiscal: FiscalEnvironment, deferred_feed: bool = False
 ) -> dict[str, tuple[str, ...]]:
     role = WORKER_ACCESS[worker]
+    if (
+        worker == "reconciler"
+        and foundation_name == DEV_CELCER_FOUNDATION
+        and fiscal == FiscalEnvironment.CERTIFICATION
+    ):
+        role = {**role, QUERY: (*role[QUERY], RECONCILE)}
     if worker == "delivery-worker" and foundation_name != DEV_CELCER_FOUNDATION:
         extensions = (
             {GET: (TEMPLATE,)} if foundation_name == DEV_FOUNDATION else DELIVERY_BREVO_ACCESS
