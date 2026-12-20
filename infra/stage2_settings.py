@@ -28,8 +28,16 @@ class Stage2Settings:
     dev_ses: DevSesSettings | None = None
     dev_template_publisher_role_arn: str | None = None
     dev_bulk_recovery_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS
+    dev_celcer_delivery: DevSesSettings | None = None
 
     def __post_init__(self) -> None:
+        if self.dev_celcer_delivery is not None:
+            issuer = self.dev_celcer_delivery.single_issuer()
+            if (
+                not self.dev_template_publisher_role_arn
+                or self.dev_bulk_recovery_groups.group(issuer) is None
+            ):
+                raise ValueError("Celcer delivery requires a publisher and an assigned issuer")
         if MANAGED_CERTIFICATION_CLIENT in self.dev_audiences + self.production_audiences:
             raise ValueError("The certification client requires certification")
         if self.certification_audiences != DISABLED_CERTIFICATION and not self.certification_pilot:
@@ -87,6 +95,7 @@ class Stage2Settings:
             BulkRecoveryGroups.read(value["devBulkRecoveryGroups"])
             if "devBulkRecoveryGroups" in value
             else UNASSIGNED_GROUPS,
+            DevSesSettings.read(value.get("devCelcerDelivery")),
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:

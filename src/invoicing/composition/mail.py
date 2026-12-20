@@ -37,8 +37,11 @@ from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.outbox.outbox_intent import OutboxIntent
+from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER
 from invoicing.application.templates.template_archive import TemplateArchive
 from invoicing.application.templates.template_catalog import TemplateCatalog
+from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.outbox import outbox
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
@@ -82,7 +85,7 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
     runtime = Runtime()
     objects, cipher = runtime.objects(), recipient_cipher(runtime)
     journal = DeliveryJournal(objects, cipher)
-    catalog = _template_catalog(runtime) if runtime.dev else None
+    catalog = _template_catalog(runtime) if runtime.dev or _celcer_delivery(runtime) else None
     source = DeliverySource(
         runtime.store, objects, AdmissionJournal(objects), _ride_generator(runtime), catalog
     )
@@ -111,9 +114,12 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
 
 
 def _template_catalog(runtime: Runtime) -> TemplateCatalog:
+    scope = None
+    if _celcer_delivery(runtime):
+        scope = TemplateScope(runtime.environment, runtime.settings[PUBLISHER_ISSUER])
     client = runtime.session.client("dynamodb", config=TEMPLATE_LOOKUP_CONFIG)
     store = DynamoStateStore(client, runtime.state_target, metric=runtime.observer.increment)
-    return TemplateCatalog(store)
+    return TemplateCatalog(store, read_scope=scope)
 
 
 def _delivery_guard(
@@ -150,20 +156,33 @@ def _has_ride_time() -> bool:
     return remaining is None or remaining() >= RIDE_REQUIRED_MILLISECONDS
 
 
+def _celcer_delivery(runtime: Runtime) -> bool:
+    return (
+        runtime.settings.get("DEPLOYMENT_ENVIRONMENT") == DEV_CELCER
+        and DEV_SES_PROFILE in runtime.settings
+    )
+
+
 def _mail_senders(
     runtime: Runtime, objects: ObjectStore
 ) -> tuple[dict[EmailProvider, Callable[[], EmailSender]], dict[str, frozenset[str]]]:
-    if not runtime.dev:
-        return {}, {}
-    factories: dict[EmailProvider, Callable[[], EmailSender]] = {
-        EmailProvider.SIMULATOR: lambda: SimulatedEmailSender(
+    factories: dict[EmailProvider, Callable[[], EmailSender]] = {}
+    if runtime.dev:
+        factories[EmailProvider.SIMULATOR] = lambda: SimulatedEmailSender(
             runtime.session.client("lambda", config=SIDE_EFFECT_CONFIG),
             runtime.settings["EMAIL_SIMULATOR_ARN"],
             runtime.settings["DEPLOYMENT_ACCOUNT"],
         )
-    }
+    elif not _celcer_delivery(runtime):
+        return {}, {}
     profile = runtime.settings.get(DEV_SES_PROFILE)
     settings = DevSesSettings.read(loads(profile)) if profile is not None else None
+    if not runtime.dev and (
+        settings is None
+        or settings.single_issuer() != runtime.settings[PUBLISHER_ISSUER]
+        or runtime.settings.get(DEV_SES_CONFIGURATION_SET) != PREFIX + "delivery"
+    ):
+        raise ValueError("Invalid Celcer email binding")
     if settings is None:
         return factories, {}
     factories[EmailProvider.SES] = lambda: SesEmailSender(
@@ -214,7 +233,9 @@ def _events() -> EmailEventHandler:
         attempts,
         runtime.environment,
         ses_topic=runtime.settings["SES_TOPIC_ARN"],
-        brevo_secret=runtime.secret("BREVO_WEBHOOK_KEY"),
+        brevo_secret=None
+        if runtime.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER
+        else runtime.secret("BREVO_WEBHOOK_KEY"),
         dev=runtime.dev,
     )
 

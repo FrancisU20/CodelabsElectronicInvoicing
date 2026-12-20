@@ -32,7 +32,12 @@ from infra.stage2_functions import (
     create_template_publisher,
 )
 from infra.stage2_mail import wire_brevo_reconciliation, wire_mail
-from infra.stage2_permissions import permit_data, permit_ride_evidence, permit_template_publisher
+from infra.stage2_permissions import (
+    permit_data,
+    permit_ride_evidence,
+    permit_template_publisher,
+    permit_template_reader,
+)
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
@@ -65,7 +70,13 @@ class Stage2Stack(Stack):
             synthesizer=CliCredentialsStackSynthesizer(),
             termination_protection=True,
         )
-        functions = create_functions(self, target.name, code, _variables(target))
+        functions = create_functions(
+            self,
+            target.name,
+            code,
+            _variables(target),
+            celcer_ses=target.celcer and target.settings.dev_celcer_delivery is not None,
+        )
         permit_data(self, functions, target.foundation, target.fiscal)
         if "custody" in functions:
             events.Rule(
@@ -80,7 +91,7 @@ class Stage2Stack(Stack):
                 ],
             )
         self._wire_ride_generator(target, functions["delivery-worker"], code)
-        self._wire_template_publisher(target, code)
+        self._wire_template_publisher(target, code, functions["delivery-worker"])
         alarm_topic = create_operations_topic(
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
@@ -140,9 +151,11 @@ class Stage2Stack(Stack):
             )
         )
 
-    def _wire_template_publisher(self, target: Stage2Target, code: lambda_.Code) -> None:
+    def _wire_template_publisher(
+        self, target: Stage2Target, code: lambda_.Code, delivery: lambda_.Function
+    ) -> None:
         role = target.settings.dev_template_publisher_role_arn
-        if target.name != "dev" or role is None:
+        if (target.name != "dev" and not target.celcer) or role is None:
             return
         issuer = target.settings.dev_codelabs_invoice_issuer
         if issuer is None or role.split(":")[4] != self.account:
@@ -152,8 +165,14 @@ class Stage2Stack(Stack):
             code,
             {**_variables(target), PUBLISHER_ROLE: role, PUBLISHER_ISSUER: issuer},
         )
-        permit_template_publisher(function, target.foundation, TemplateScope(target.fiscal, issuer))
+        scope = TemplateScope(target.fiscal, issuer)
+        permit_template_publisher(function, target.foundation, scope)
+        if target.celcer:
+            permit_template_reader(delivery, target.foundation, scope)
+            delivery.add_environment(PUBLISHER_ISSUER, issuer)
         endpoint = function.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
+        if target.celcer:
+            _allow_publisher_url(function, role, endpoint)
         CfnOutput(self, "TemplatePublisherUrl", value=endpoint.url)
 
     def _wire_client_mapper(
@@ -380,6 +399,29 @@ def _queue_target(
     function.add_environment(variable, queue.queue_url)
     if publish:
         queue.grant_send_messages(function)
+
+
+def _allow_publisher_url(
+    function: lambda_.Function, role: str, endpoint: lambda_.FunctionUrl
+) -> None:
+    invoke_url = lambda_.CfnPermission(
+        function,
+        "PublishUrl",
+        action="lambda:InvokeFunctionUrl",
+        function_name=function.function_name,
+        function_url_auth_type="AWS_IAM",
+        principal=role,
+    )
+    invoke = lambda_.CfnPermission(
+        function,
+        "PublishViaUrl",
+        action="lambda:InvokeFunction",
+        function_name=function.function_name,
+        invoked_via_function_url=True,
+        principal=role,
+    )
+    invoke_url.node.add_dependency(endpoint)
+    invoke.node.add_dependency(endpoint)
 
 
 def _variables(target: Stage2Target) -> dict[str, str]:

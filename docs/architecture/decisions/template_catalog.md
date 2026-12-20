@@ -8,7 +8,7 @@ Cada edición crea una revisión inmutable. La publicación mueve el puntero con
 
 ## Activación
 
-La primera implementación es interna. Codelabs es el dueño de sus dos plantillas y Operaciones realiza la primera publicación. El acceso de publicación se limita al emisor y ambiente autorizados mediante una identidad separada de las credenciales del ERP. La API administrativa aún requiere cableado y verificación.
+La primera implementación es interna. Codelabs es el dueño de sus dos plantillas y Operaciones realiza la primera publicación. El acceso de publicación se limita al emisor y ambiente autorizados mediante una identidad separada de las credenciales del ERP. En dev Celcer, el perfil explícito del [ADR 013](dev_celcer.md) habilita el publicador interno por URL Lambda con AWS_IAM y el rol dedicado. El lector de entrega solo puede consultar el catálogo de ese emisor en CERTIFICATION. La publicación aplica a futuras selecciones y conserva los documentos ya fijados.
 
 Para habilitar el renderizado se conservará fuera de PITR una copia verificable de la revisión publicada. La entrega fijará la versión de correo por solicitud y el RIDE fijará su versión por documento, revisión fiscal y variante. El registro durable hará reutilizable esa selección después de un fallo o una restauración. Las variables de renderizado se validarán y escaparán al publicarlas y utilizarlas. La disponibilidad de un catálogo en memoria o en DynamoDB por sí sola no habilita el envío con una plantilla.
 

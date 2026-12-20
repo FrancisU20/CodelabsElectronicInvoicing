@@ -21,6 +21,7 @@ from invoicing.application.templates.template_channel import TemplateChannel
 from invoicing.application.templates.template_publication import TemplatePublication
 from invoicing.application.templates.template_revision import TemplateRevision
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -33,7 +34,10 @@ MAX_LOGO_DIMENSION = 1600
 @cache
 def _publisher() -> tuple[TemplateCatalog, TemplateScope]:
     runtime = Runtime()
-    if not runtime.dev:
+    if not runtime.dev and not (
+        runtime.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER
+        and runtime.settings["AWS_LAMBDA_FUNCTION_NAME"] == PREFIX + "template-publisher"
+    ):
         raise ValueError("This publisher requires the dev account")
     scope = TemplateScope(runtime.environment, runtime.settings[PUBLISHER_ISSUER])
     return TemplateCatalog(runtime.store, TemplateArchive(runtime.objects())), scope

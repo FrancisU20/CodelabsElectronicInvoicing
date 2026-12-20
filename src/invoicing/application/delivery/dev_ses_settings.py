@@ -28,6 +28,11 @@ class DevSesSettings:
             {_issuer(issuer): _recipients(recipients) for issuer, recipients in allowlist.items()},
         )
 
+    def single_issuer(self) -> str:
+        if len(self.allowlist) != 1 or len(self.recipients()) != 1:
+            raise ValueError("Celcer delivery requires one issuer and one recipient")
+        return next(iter(self.allowlist))
+
     def to_json(self) -> str:
         allowlist = {issuer: sorted(addresses) for issuer, addresses in self.allowlist.items()}
         return dumps({"sender": self.sender, "allowlist": allowlist}, sort_keys=True)

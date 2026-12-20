@@ -25,7 +25,14 @@ GENERATION = "generation"
 
 
 class TemplateCatalog:
-    def __init__(self, store: StateStore, archive: TemplateArchive | None = None) -> None:
+    def __init__(
+        self,
+        store: StateStore,
+        archive: TemplateArchive | None = None,
+        *,
+        read_scope: TemplateScope | None = None,
+    ) -> None:
+        self._read_scope = read_scope
         self._store = store
         self._archive = TemplatePublicationArchive(store, archive) if archive is not None else None
 
@@ -151,6 +158,8 @@ class TemplateCatalog:
         return active.evidence
 
     def published(self, scope: TemplateScope, channel: TemplateChannel) -> PublishedTemplate | None:
+        if self._read_scope is not None and scope != self._read_scope:
+            return None
         active = self._store.get_strong(scope.key(f"{channel}#ACTIVE"))
         if active is None:
             return None

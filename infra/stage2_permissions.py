@@ -76,6 +76,14 @@ def permit_ride_evidence(function: lambda_.Function, foundation: FoundationStack
     _evidence(function, foundation, "ride-generator")
 
 
+def permit_template_reader(
+    function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
+) -> None:
+    _partition_access(
+        function, foundation.table.table_arn, GET, (scope.key("OWNER").partition_key,)
+    )
+
+
 def permit_template_publisher(
     function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
 ) -> None:

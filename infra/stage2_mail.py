@@ -31,9 +31,9 @@ def wire_mail(
     deployment, foundation = target.name, target.foundation
     prefix = f"/invoicing/{deployment}"
     parameter(functions["api"], foundation, "FEED_CURSOR_KEY", f"{prefix}/feed/hmac", secret=True)
-    if target.celcer:
-        _mail_role(functions["delivery-worker"], foundation, prefix)
-        _mail_role(functions["reconciler"], foundation, prefix)
+    _mail_role(functions["delivery-worker"], foundation, prefix)
+    _mail_role(functions["reconciler"], foundation, prefix)
+    if target.celcer and target.settings.dev_celcer_delivery is None:
         return
     events = functions["email-events-ingress"]
     topic = _ses_topic(
@@ -44,13 +44,11 @@ def wire_mail(
     topic.add_subscription(subscriptions.LambdaSubscription(events))
     events.configure_async_invoke(retry_attempts=2, max_event_age=Duration.hours(6))
     events.add_environment("SES_TOPIC_ARN", topic.topic_arn)
-    parameter(events, foundation, "BREVO_WEBHOOK_KEY", f"{prefix}/email/brevo-webhook", secret=True)
-    tuple(
-        map(
-            lambda name: _mail_role(functions[name], foundation, prefix),
-            ("delivery-worker", "email-events-ingress", "reconciler"),
+    _mail_role(events, foundation, prefix)
+    if not target.celcer:
+        parameter(
+            events, foundation, "BREVO_WEBHOOK_KEY", f"{prefix}/email/brevo-webhook", secret=True
         )
-    )
 
 
 def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function) -> sns.Topic:
@@ -60,7 +58,11 @@ def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function)
     )
     settings = target.settings.dev_ses if target.name == "dev" else None
     source = {"aws:SourceAccount": stack.account}
-    configuration_arn = _ses_arn(stack, "configuration-set", DEV_CONFIGURATION_NAME)
+    configuration_name = DEV_CONFIGURATION_NAME
+    if target.celcer:
+        settings = target.settings.dev_celcer_delivery
+        configuration_name = f"invoicing-{target.name}-delivery"
+    configuration_arn = _ses_arn(stack, "configuration-set", configuration_name)
     if settings is not None:
         source["aws:SourceArn"] = configuration_arn
     policy = topic.add_to_resource_policy(
@@ -72,7 +74,7 @@ def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function)
         )
     )
     if settings is not None:
-        destination = _wire_dev_ses(topic, worker, settings, configuration_arn)
+        destination = _wire_dev_ses(topic, worker, settings, configuration_name)
         if policy.policy_dependable is not None:
             destination.node.add_dependency(policy.policy_dependable)
     return topic
@@ -82,9 +84,10 @@ def _wire_dev_ses(
     topic: sns.Topic,
     worker: lambda_.Function,
     settings: DevSesSettings,
-    configuration_arn: str,
+    configuration_name: str,
 ) -> ses.CfnConfigurationSetEventDestination:
-    configuration = ses.CfnConfigurationSet(topic, "DevDelivery", name=DEV_CONFIGURATION_NAME)
+    configuration_arn = _ses_arn(Stack.of(topic), "configuration-set", configuration_name)
+    configuration = ses.CfnConfigurationSet(topic, "DevDelivery", name=configuration_name)
     worker.add_environment(DEV_SES_PROFILE, settings.to_json())
     worker.add_environment(DEV_SES_CONFIGURATION_SET, configuration.ref)
     worker.add_to_role_policy(

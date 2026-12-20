@@ -46,6 +46,7 @@ def create_alarms(
     *,
     brevo_capacity: int,
 ) -> None:
+    celcer_mail = deployment == DEV_CELCER and "email-events-ingress" in functions
     alarms = (
         _feed_conflicts(scope, deployment),
         _alarm(scope, POSITION_DEFERRED, _metric(deployment, POSITION_DEFERRED), 1, periods=3),
@@ -69,6 +70,14 @@ def create_alarms(
             1,
         ),
         *_email_alarms(scope, deployment, brevo_capacity),
+        *(
+            (
+                _alarm(scope, metric, _metric(deployment, metric), 1)
+                for metric in ("UNCERTAIN", "DEFERRED_QUOTA", ISSUER_EMAIL_SUSPENDED)
+            )
+            if celcer_mail
+            else ()
+        ),
         *_function_alarms(scope, deployment, functions),
         *(
             (
@@ -102,7 +111,11 @@ def create_alarms(
             if brevo_capacity > 0 and "brevo-reconciler" in functions
             else ()
         ),
-        *(_ses_reputation(scope) if deployment not in {"certification", DEV_CELCER} else ()),
+        *(
+            _ses_reputation(scope)
+            if celcer_mail or deployment not in {"certification", DEV_CELCER}
+            else ()
+        ),
     )
     action = actions.SnsAction(alarm_topic)
     tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))

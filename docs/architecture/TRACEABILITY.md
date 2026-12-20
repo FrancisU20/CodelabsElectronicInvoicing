@@ -530,3 +530,10 @@
 | §7.1, §8, §10.4 | Omitir posiciones de trabajo o vigilancia ante un error o una página incompleta | `test_dev_group_reads_checkpoints_once_and_preserves_all_due_queries` |
 | §7.1, §8 | Omitir un turno entre minutos o repetirlo por una lectura anterior | `test_group_snapshot_cannot_repeat_a_competing_visit_or_skip_the_following_minute`, `test_group_handles_a_previous_minute_owner_finishing_after_the_snapshot` |
 | §1.1, §9 | Ampliar acceso a otras cuentas o consumidores | `test_only_dev_celcer_reconciler_can_query_certification_checkpoints` |
+
+## Entrega de dev Celcer · ADR 013 y #259
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §10.6 | Permitir varios destinos, un emisor sin grupo o perder alarmas SES | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
+| §10.2, §10.4 | Desviar correo, aceptar eventos ajenos o consultar otro catálogo | `test_celcer_ses_closure_defers_only_the_allowed_pair`, `test_ses_only_ingress_rejects_webhook_and_foreign_topic`, `test_celcer_delivery_only_builds_ses_for_matching_catalog`, `test_scoped_catalog_ignores_another_issuer_before_lookup` |

@@ -62,10 +62,17 @@ WORKERS = (
 
 
 def create_functions(
-    scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
+    scope: Construct,
+    deployment: str,
+    code: lambda_.Code,
+    variables: Mapping[str, str],
+    *,
+    celcer_ses: bool = False,
 ) -> dict[str, lambda_.Function]:
     if deployment == DEV_CELCER:
-        excluded = {"brevo-reconciler", "email-events-ingress", "reactivate-issuer-mail"}
+        excluded = {"brevo-reconciler", "reactivate-issuer-mail"}
+        if not celcer_ses:
+            excluded.add("email-events-ingress")
         return {
             spec.component: _function(scope, deployment, code, variables, spec=spec)
             for spec in (*WORKERS, CUSTODY)
@@ -113,7 +120,9 @@ def create_ride_generator(
 def create_template_publisher(
     scope: Construct, code: lambda_.Code, variables: Mapping[str, str]
 ) -> lambda_.Function:
-    return _function(scope, "dev", code, variables, spec=TEMPLATE_PUBLISHER)
+    return _function(
+        scope, variables["DEPLOYMENT_ENVIRONMENT"], code, variables, spec=TEMPLATE_PUBLISHER
+    )
 
 
 def _function(

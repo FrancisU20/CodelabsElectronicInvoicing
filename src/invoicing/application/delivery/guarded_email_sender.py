@@ -89,7 +89,7 @@ class GuardedEmailSender:
             and not self._circuit_open(EmailProvider.SES)
         ):
             return EmailProvider.SES
-        if self._dev:
+        if self._dev or EmailProvider.BREVO not in self._factories:
             return DeliveryStatus.DEFERRED_QUOTA
         balance = self._store.get_strong(BREVO_CREDITS)
         credits = balance.attributes.get("remaining") if balance is not None else 0

@@ -2,9 +2,14 @@
 
 ## Canal de la API
 
-El [ADR 013](../architecture/decisions/dev_celcer.md) establece la entrega física para la campaña fiscal en dev. [El ensamblado de Celcer](../../infra/app.py) omite el perfil de SES y [la configuración de correo](../../infra/stage2_mail.py) excluye el envío y la recepción de eventos externos. El valor `PHYSICAL_DELIVERY` indica el canal registrado. Por sí solo no acredita que se entregó el documento.
+El [ADR 013](../architecture/decisions/dev_celcer.md) mantiene la entrega física por defecto. `PHYSICAL_DELIVERY` indica el canal registrado. El perfil anterior `devSes` no abre la salida de Celcer. Nunca restaurar simuladores ni sus colas.
 
-Mantener los dos proveedores deshabilitados según el [procedimiento de dev](dev_celcer.md). No desplegar simuladores en AWS ni utilizar los parámetros, el conjunto de configuración o las colas del entorno retirado. Una entrada en el inventario privado de pruebas no habilita SES en Celcer.
+1. Validar STS de dev, región, identidad SES verificada, estado del buzón y autorización del titular para el documento y sus avisos. Configurar en el inventario privado `stage2.devCelcerDelivery` con `sender` y `allowlist` para un emisor con grupo asignado y un buzón. Verificar `devTemplatePublisherRoleArn`. No exportar el inventario ni el ensamblado a Git o logs.
+2. Desplegar según [dev Celcer](dev_celcer.md) con ambos proveedores cerrados. Revisar IAM de remitente y destino, el conjunto de configuración, el tópico SNS y suscripción, las alarmas de errores, aplazamientos, incertidumbre, suspensión, rebotes y quejas.
+3. Usar el rol dedicado de la misma cuenta y la URL del publicador comprobada contra Lambda. Firmar con SigV4. Publicar por canal con generación esperada solo si procede. Verificar propiedad, revisión, logo y copia archivada por hash. No sobrescribir una publicación concurrente.
+4. Aislar la ventana del emisor. Verificar en la tabla y las colas que no hay entregas pendientes del par ni otros productores activos. Si no se puede asegurar exclusividad, detenerse. Verificar las supresiones. En `/invoicing/dev-celcer/email/control` comprobar la versión y modificar únicamente `ses` a verdadero. Esperar la renovación de la caché.
+5. Admitir solo el comprobante aprobado con `deliveryEmail` del buzón autorizado. Comprobar decisión, revisión, fijación de plantillas, avisos, XML, RIDE y eventos. Si hay incertidumbre, consultar el expediente y los eventos sin reenviar.
+6. Cerrar `ses`, verificar el control tras la caché y mantener activo el ingreso SNS. Revisar pendientes antes de otra apertura. Para revertir una plantilla publicar la revisión anterior con una generación nueva. Conservar los diarios. No cambiar la numeración.
 
 ## Comprobación aislada del transporte
 
@@ -15,4 +20,4 @@ Una comprobación del transporte requiere autorización expresa para el envío y
 3. Usar un solo destinatario y el prefijo `[DEV]`. Identificar el ejercicio como prueba sin validez tributaria. Limitar el envío a un intento, con reintentos automáticos desactivados y constancia previa del intento. No cambiar políticas, controles de la aplicación ni identidades. Ante un resultado ambiguo, conciliar antes de considerar otro envío.
 4. Separar aceptación de SES, entrega al servidor de destino y recepción en el buzón. Para la última, confirmar asunto y ambos adjuntos. Conservar únicamente resultados agregados y huellas abreviadas. No publicar direcciones ni identificadores del proveedor.
 
-La prueba aislada no acredita la integración del worker con SES. Para habilitarla se requiere una decisión de arquitectura sobre los destinatarios permitidos, permisos, eventos de entrega, supresiones y reversión. Los controles de reintentos y fallos se prueban en local sin red.
+La prueba aislada no acredita la integración del worker con SES. Los controles de reintentos y fallos se prueban en local sin red.

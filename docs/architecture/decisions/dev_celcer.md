@@ -12,7 +12,13 @@ Se retiran definitivamente las instalaciones de simulación y recuperación, inc
 
 El ensamblado general administra la auditoría regional y la identidad de despliegue. La pila `invoicing-dev-stage2` conserva el identificador físico para mantener sin interrupciones el único CloudTrail, su depósito y su política. Si el trail se administra externamente, `managementTrail=existing` evita crear otro. El rol GitHub de dev conserva únicamente la consulta de la versión del bootstrap. Celcer utiliza el trail existente y el acceso de operación autorizado por SSO.
 
-Codelabs administra la credencial mediante un cliente distinto del ERP. Guardar PKCS#12 en S3 privado con SSE-KMS y contraseña en SecureString estándar bajo /invoicing/dev-celcer/CERTIFICATION/certificates/. Restringir lectura y descifrado al rol del firmante mediante etiquetas de sesión y contexto KMS. Exigir aprobación independiente por huella antes del alta y al activar. El ERP solo consume REST y nunca selecciona certificado ni destino. El correo externo queda fuera de esta campaña.
+Codelabs administra la credencial mediante un cliente distinto del ERP. Guardar PKCS#12 en S3 privado con SSE-KMS y contraseña en SecureString estándar bajo /invoicing/dev-celcer/CERTIFICATION/certificates/. Restringir lectura y descifrado al rol del firmante mediante etiquetas de sesión y contexto KMS. Exigir aprobación independiente por huella antes del alta y al activar. El ERP solo consume REST y nunca selecciona certificado ni destino.
+
+## Entrega controlada de #259
+
+La entrega física sigue siendo la opción predeterminada de dev. Como excepción a §1.1 y §10, Operaciones puede habilitar SES para una validación funcional autorizada de un único emisor con grupo asignado y un único buzón bajo control del titular. El perfil privado `stage2.devCelcerDelivery` es independiente de `devSes`. No activa simuladores ni Brevo. Los demás pares mantienen entrega física y se respetan las supresiones. El control de SSM permite cerrar la salida sin interrumpir el ingreso de eventos de SES por SNS ni la emisión fiscal.
+
+El [catálogo](template_catalog.md) opera por emisor y ambiente. El permiso para publicar corresponde al rol dedicado. La lista de destinos limita al par, no al documento. Para una sola factura, exigir una ventana exclusiva sin pendientes de ese par ni reentregas y [cerrar la salida](../../runbooks/dev_ses.md) al concluir. Cerrar la salida puede aplazar avisos del par hasta otra apertura. Conciliarlos antes de reabrir.
 
 ## Consecuencias y reversión
 
