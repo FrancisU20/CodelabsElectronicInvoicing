@@ -11,6 +11,8 @@ from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_key import StateKey
 
+type Visit = Callable[[int, bool, datetime], int]
+
 WATCH_RESERVE = timedelta(seconds=10)
 POSITION_DEFERRED = "ReconcilePositionDeferred"
 
@@ -27,20 +29,29 @@ class ReconciliationRound:
             raise ValueError("Invalid reconciliation fan-out")
 
     def run(
-        self, group: int, deadline: datetime, execute: Callable[[int, bool, datetime], int]
+        self, group: int, deadline: datetime, execute: Visit, *, bulk: Visit | None = None
     ) -> tuple[int, int, int, int]:
         if type(group) is not int or not 0 <= group < self.fanout:
             raise ValueError("Invalid reconciliation group")
         minute = epoch_ms(self.clock.now()) // MINUTE_MS
         work_deadline = deadline - WATCH_RESERVE
+
+        def intervals(monitor: bool) -> tuple[tuple[Visit, datetime], ...]:
+            end = deadline if monitor else work_deadline
+            if bulk is None:
+                return ((execute, end),)
+            start = work_deadline if monitor else self.clock.now()
+            return (execute, start + (end - start) / 2), (bulk, end)
+
         positions = tuple(
-            (shard, monitor, deadline if monitor else work_deadline)
-            for shard, monitor in self._positions(group, minute, False)
-            + self._positions(group, minute, True)
+            (shard, mode, limit, visitor, index == 1)
+            for monitor in (False, True)
+            for index, (visitor, limit) in enumerate(intervals(monitor))
+            for shard, mode in self._positions(group, minute, monitor)
         )
         outcomes = tuple(
-            self._visit(shard, monitor, limit, execute)
-            for shard, monitor, limit in positions
+            self._visit(shard, monitor, limit, visitor, isolated)
+            for shard, monitor, limit, visitor, isolated in positions
             if self.clock.now() < limit
         )
         visited = len(outcomes)
@@ -63,7 +74,8 @@ class ReconciliationRound:
         shard: int,
         monitor: bool,
         deadline: datetime,
-        execute: Callable[[int, bool, datetime], int],
+        execute: Visit,
+        bulk: bool,
     ) -> int | None:
         try:
             return execute(shard, monitor, deadline)
@@ -71,6 +83,8 @@ class ReconciliationRound:
             raise
         except Exception as error:
             mode = "WATCH" if monitor else "WORK"
-            key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{shard:02d}")
+            key = StateKey(
+                f"RECONCILE#{self.environment}", f"{mode}#{'B' if bulk else ''}{shard:02d}"
+            )
             report_failure("reconcile_position_failure", key, error, self.observer)
             return None

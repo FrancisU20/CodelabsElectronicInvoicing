@@ -1,5 +1,6 @@
 import json
 from datetime import timedelta
+from threading import Event
 from unittest.mock import Mock, patch
 
 import pytest
@@ -17,6 +18,7 @@ from invoicing.application.admission.admission_records import (
     document_header_key,
 )
 from invoicing.application.admission.admission_service import AFTER_RESERVATION, AdmissionService
+from invoicing.application.admission.batch_capacity import OPEN_BATCHES, PENDING_ROWS, capacity_key
 from invoicing.application.admission.manifest_admission import manifest_reference
 from invoicing.application.batch_counters import counts, move_row
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
@@ -26,12 +28,14 @@ from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.states.intent_status import IntentStatus
+from invoicing.handlers.invoice_handler import InvoiceHandler
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
+from tests.acceptance.multi_issuer_load import BatchSample, import_all
 from tests.acceptance.test_invoice_admission import (
     BODY,
     BUSINESS_KEY,
@@ -39,8 +43,10 @@ from tests.acceptance.test_invoice_admission import (
     SCOPE,
     _assert_feed,
     _client,
+    _validate_invoice,
 )
-from tests.fakes.batch_rig import TRANSPORT
+from tests.fakes.batch_operations import post_batch
+from tests.fakes.batch_rig import TRANSPORT, BatchRig
 from tests.fakes.import_rig import ImportRig
 from tests.fakes.manifest_rig import ManifestRig
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
@@ -259,3 +265,34 @@ def test_batch_row_waits_for_a_pending_individual_reservation(abandon: bool) -> 
     reference = rig.store.get_strong(BUSINESS_KEY)
     assert reference and reference.attributes["ownerAdmissionKey"] == rig.request.admission_key
     assert reference.attributes["resourceId"] == row.attributes["documentId"]
+
+
+def test_reopening_one_batch_row_restores_pressure_without_reopening_the_closed_batch() -> None:
+    rig = BatchRig()
+    rig.enable_capacity(SCOPE, rows=2, batches=1)
+    accepted = post_batch(rig.service())
+    batch = json.loads(accepted.body)["id"]
+    assert (
+        InvoiceHandler(rig.service(), _validate_invoice).post(SCOPE, "sale", BODY).status_code
+        == 202
+    )
+    import_all(rig, (BatchSample(SCOPE, 0, batch, 0, 0),), Event())
+    ledger = capacity_key(SCOPE.target)
+    remaining = rig.store.get_strong(ledger)
+    assert remaining and remaining.attributes[PENDING_ROWS] == 1
+    second = rig.store.get_strong(document_header_key(row_document_id(batch, 2)))
+    assert second
+    rig.store.transact(move_row(rig.store, second, "NOT_AUTHORIZED"))
+    rig.clock.advance(timedelta(minutes=5))
+    assert BatchLifecycle(rig.store, rig.objects, rig.clock).reconcile(
+        batch_header_key(batch), SCOPE.environment
+    )
+    released = rig.store.get_strong(ledger)
+    assert released and released.attributes[PENDING_ROWS] == released.attributes[OPEN_BATCHES] == 0
+    rig.store.transact(move_row(rig.store, second, "NUMBER_CLAIMED"))
+    reopened = rig.store.get_strong(ledger)
+    assert (
+        reopened
+        and reopened.attributes[PENDING_ROWS] == 1
+        and reopened.attributes[OPEN_BATCHES] == 0
+    )

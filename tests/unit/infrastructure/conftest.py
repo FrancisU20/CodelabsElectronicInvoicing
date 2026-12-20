@@ -2,13 +2,13 @@ import pytest
 from aws_cdk import App, Stack
 from aws_cdk.assertions import Template
 
-from infra.app import create_app
 from infra.settings import Targets
+from tests.unit.infrastructure.simulation_app import create_simulation_app
 
 
 @pytest.fixture(scope="module")
 def infrastructure() -> App:
-    return create_app(
+    return create_simulation_app(
         Targets(
             dev_account="111111111111",
             prod_account="222222222222",

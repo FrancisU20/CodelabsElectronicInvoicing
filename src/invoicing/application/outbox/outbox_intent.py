@@ -31,6 +31,7 @@ class OutboxIntent:
     delivery_request_id: str | None = None
     missed: int = 0
     resume_at: int | None = None
+    publish_count: int = 0
 
     @classmethod
     def read(cls, stored: StateItem, environment: FiscalEnvironment) -> "OutboxIntent | None":
@@ -61,6 +62,7 @@ class OutboxIntent:
                 resume = stored.attributes.get(RESUME_AT)
                 missed = min(MAX_BACKOFF_POWER, max(0, missed)) if type(missed) is int else 0
                 resume = resume if type(resume) is int else None
+                published = stored.attributes.get("publishCount", 0)
                 request_id = stored.attributes.get("deliveryRequestId")
                 if not isinstance(publishing, bool) or not isinstance(operation, str):
                     return None
@@ -76,9 +78,19 @@ class OutboxIntent:
                     request_id if isinstance(request_id, str) else None,
                     missed,
                     resume,
+                    published if type(published) is int else 0,
                 )
             case _:
                 return None
+
+    def retry_persisted(self, saved: "OutboxIntent") -> bool:
+        if saved.version == self.version:
+            return False
+        if saved.state != IntentStatus.PUBLISHED or saved.version != self.next_version:
+            return True
+        if self.state == IntentStatus.CLAIMED:
+            return False
+        return not (self.publishing and saved.publish_count > self.publish_count)
 
     def condition(self) -> StateCondition:
         expected: dict[str, StateScalar] = {"state": self.state, "revision": self.revision}

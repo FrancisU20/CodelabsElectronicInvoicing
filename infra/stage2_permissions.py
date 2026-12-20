@@ -4,7 +4,7 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_s3 as s3
 
 from infra.certificate_access_target import CertificateAccessTarget
-from infra.deployment_names import DEV_FOUNDATION
+from infra.deployment_names import DEV_CELCER_FOUNDATION, DEV_FOUNDATION
 from infra.foundation_stack import FoundationStack
 from infra.signer_certificate_access import create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
@@ -19,6 +19,7 @@ from infra.state_access import (
 )
 from infra.storage_kind import StorageKind
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.ports.services.certificate_scope import password_path
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 GET_OBJECT = (
@@ -53,6 +54,7 @@ def permit_data(
             foundation.certificate_key,
             foundation.certificate_key,
             fiscal,
+            isolated=foundation.stack_name == DEV_CELCER_FOUNDATION,
         ),
     )
     signer.add_environment("CERTIFICATE_ROLE", certificate_access.role_arn)
@@ -322,7 +324,9 @@ def _custody(
     parameter_path = stack.format_arn(
         service="ssm",
         resource="parameter",
-        resource_name=f"invoicing/{fiscal}/certificates/*/*/password",
+        resource_name=password_path(
+            fiscal, "*", "*", isolated=foundation.stack_name == DEV_CELCER_FOUNDATION
+        ).lstrip("/"),
     )
     custody.add_to_role_policy(
         iam.PolicyStatement(

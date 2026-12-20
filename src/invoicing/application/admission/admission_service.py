@@ -7,6 +7,7 @@ from invoicing.application.admission.admission_activator import AdmissionActivat
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
 from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_error import (
+    BULK_CAPACITY_EXCEEDED,
     IN_PROGRESS,
     INVALID_REQUEST,
     KEY_REUSED,
@@ -20,6 +21,7 @@ from invoicing.application.admission.admission_request import AdmissionRequest
 from invoicing.application.admission.admission_resolution import AdmissionResolution
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
+from invoicing.application.admission.batch_capacity import reservation as reserve_capacity
 from invoicing.application.admission.batch_envelope import BATCH_MAX_ROWS, BatchEnvelope
 from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
@@ -197,6 +199,14 @@ class AdmissionService:
         )
         if isinstance(request, BatchRequest):
             _require_batch_limit(request)
+            if self._store.isolate_bulk:
+                try:
+                    reserve_capacity(self._store, request.scope.target, request.row_count)
+                except AdmissionError as error:
+                    if error.code != BULK_CAPACITY_EXCEEDED or not self._state.reservation_for(
+                        request.reservation_key
+                    ):
+                        raise
             request = self._manifests.copy(request, identifier)
         anchor = self._journal.create_anchor(request, identifier)
         self._faults.hit(AFTER_ANCHOR)
@@ -309,9 +319,19 @@ class AdmissionService:
         )
         if note is not None and limit is None:
             limit = note_reservation(self._store, note)
-        with suppress(PreconditionFailed):
-            self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
+        try:
+            with suppress(PreconditionFailed):
+                self._state.reserve(request, anchor, self._clock.now(), credit_limit=limit)
+        except AdmissionError as error:
+            if error.code != BULK_CAPACITY_EXCEEDED:
+                raise
+            winner = self._state.reservation_for(request.reservation_key)
+            if winner is None:
+                raise
+            return winner
         reservation = self._state.reservation_for(request.reservation_key)
+        if reservation is None and isinstance(request, BatchRequest) and self._store.isolate_bulk:
+            reserve_capacity(self._store, request.scope.target, request.row_count)
         if reservation is None and note is not None:
             note_reservation(self._store, note).require_capacity()
         return reservation

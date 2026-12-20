@@ -48,14 +48,15 @@ def monitor_m2m(
     *,
     threshold: int,
     alarm_topic: sns.ITopic,
+    deployment: str = "dev",
 ) -> None:
     if mode is ManagementTrail.CREATE:
-        _trail(scope)
+        create_management_trail(scope)
     group = logs.LogGroup(
         scope,
         "TokenEvents",
         retention=logs.RetentionDays.ONE_WEEK,
-        log_group_name="/aws/events/invoicing-dev-m2m",
+        log_group_name=f"/aws/events/invoicing-{deployment}-m2m",
     )
     group.add_to_resource_policy(_event_log_policy(group))
     _token_rule(scope, group, token_event_pattern(pool_id, clients))
@@ -131,7 +132,7 @@ def _alarm(scope: Construct, index: int, client: str, threshold: int) -> cloudwa
     )
 
 
-def _trail(scope: Construct) -> None:
+def create_management_trail(scope: Construct) -> None:
     stack = Stack.of(scope)
     bucket = s3.Bucket(
         scope,

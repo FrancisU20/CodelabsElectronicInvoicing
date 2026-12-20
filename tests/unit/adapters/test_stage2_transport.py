@@ -311,3 +311,16 @@ def test_feed_writes_are_counted_only_after_commit() -> None:
     metrics.clear()
     store.transact((document, StatePatch(StateKey("DOC#other", "HEADER"), changes)))
     assert metrics == []
+
+
+@pytest.mark.arch("§7.1 §8")
+def test_recent_due_page_reads_bounded_range_in_reverse_order() -> None:
+    client = Mock()
+    client.query.return_value = {"Items": []}
+    store = DynamoStateStore(client, "fixture")
+    store.query_due("DUE#CERTIFICATION#B00", 180000, None, newest_since=60000)
+    query = client.query.call_args.kwargs
+    assert query["ScanIndexForward"] is False and query["Limit"] == 25
+    assert "dueAt BETWEEN :since AND :until" in query["KeyConditionExpression"]
+    assert query["ExpressionAttributeValues"][":since"] == {"N": "60000"}
+    assert query["ExpressionAttributeValues"][":until"] == {"N": "180000"}

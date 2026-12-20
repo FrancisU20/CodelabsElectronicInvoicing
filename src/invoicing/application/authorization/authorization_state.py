@@ -87,13 +87,6 @@ class AuthorizationState:
         prefix = f"authorized/{target.environment}/{target.issuer_id}/{self.access_key}"
         return f"{prefix}/rev-{progress.revision}.xml.gz"
 
-    @property
-    def attempt_path(self) -> str:
-        target = self.document.progress.target
-        return (
-            f"attempts/{target.environment}/{target.issuer_id}/{self.access_key}/{self.attempt_id}"
-        )
-
 
 def _turn_version(store: StateStore, header: StateKey, attempt_id: str) -> int:
     attempt = store.get_strong(StateKey(header.partition_key, f"ATTEMPT#{attempt_id}"))

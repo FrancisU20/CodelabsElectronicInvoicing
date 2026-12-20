@@ -1,6 +1,7 @@
 from aws_cdk import Stack
 
 CDK_BOOTSTRAP_QUALIFIER = "hnb659fds"
+DEV_CELCER_FOUNDATION = "invoicing-dev-celcer-foundation"
 DEV_FOUNDATION = "invoicing-dev-foundation"
 DEV_SIMULATORS = "invoicing-dev-simulators"
 DEV_SRI_SIMULATOR = "invoicing-dev-sri-simulator"

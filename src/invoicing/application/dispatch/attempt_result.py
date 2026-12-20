@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
+from re import fullmatch
 
 from invoicing.domain.dispatch.return_classification import ReturnClassification
 from invoicing.domain.dispatch.return_code import ReturnCode
@@ -20,6 +21,28 @@ class AttemptResult:
     recorded_at: datetime
     transport_failure: TransportFailure | None = None
     rejection_codes: tuple[str, ...] = ()
+    verified_processing_response: bool = False
+    client_error: bool = False
+
+    @property
+    def service_healthy(self) -> bool | None:
+        if self.client_error or self.transport_failure in {
+            TransportFailure.POOL_TIMEOUT,
+            TransportFailure.SEND_LEASE_EXPIRED,
+        }:
+            return None
+        return self.outcome in {ReceptionStatus.RECEIVED, ReceptionStatus.RETURNED}
+
+    @property
+    def key_processing(self) -> bool:
+        return (
+            self.outcome == ReceptionStatus.RETURNED
+            and self.classification == ReturnClassification.RECONCILE
+            and self.transport_failure is None
+            and self.verified_processing_response
+            and bool(self.rejection_codes)
+            and all(code == ReturnCode.ACCESS_KEY_PROCESSING for code in self.rejection_codes)
+        )
 
     @property
     def returned(self) -> bool:
@@ -57,6 +80,10 @@ class AttemptResult:
                     recorded,
                     _transport_failure(record.get("transportFailure")),
                     _rejection_codes(record.get("messages")),
+                    record.get("processingKeyVerified") is True
+                    and isinstance(digest := record.get("responseSha256"), str)
+                    and fullmatch(r"[a-f0-9]{64}", digest) is not None,
+                    record.get("clientError") is True,
                 )
             case _:
                 raise ValueError("Invalid dispatch result")
@@ -86,9 +113,16 @@ def result_record(attempt_id: str, receipt: SriReception, now: datetime) -> dict
         "messages": messages,
         "recordedAt": now.isoformat(),
     }
-    if receipt.status in {ReceptionStatus.PRE_SEND_FAILURE, ReceptionStatus.UNCERTAIN}:
+    if receipt.transport_failure or receipt.status in {
+        ReceptionStatus.PRE_SEND_FAILURE,
+        ReceptionStatus.UNCERTAIN,
+    }:
         result["transportFailure"] = receipt.transport_failure or TransportFailure.UNKNOWN_TRANSPORT
-    if receipt.response is not None:
+    if receipt.client_error:
+        result["clientError"] = True
+    if receipt.processing_key_verified:
+        result["processingKeyVerified"] = True
+    if receipt.response:
         result["responseSha256"] = sha256(receipt.response).hexdigest()
     return result
 
@@ -104,8 +138,9 @@ def _transport_failure(value: JsonValue) -> TransportFailure | None:
 def _rejection_codes(messages: JsonValue) -> tuple[str, ...]:
     if not isinstance(messages, list):
         return ()
-    return tuple(
+    codes = tuple(
         code
         for entry in messages
         if isinstance(entry, dict) and isinstance(code := entry.get("identificador"), str)
     )
+    return codes if len(codes) == len(messages) else ()

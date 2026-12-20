@@ -11,6 +11,12 @@ from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.application.delivery.dev_ses_settings import DEV_SES_PROFILE
+from invoicing.composition.dev_celcer import (
+    DEV_CELCER,
+    celcer_source,
+    recovery_groups,
+    require_isolation,
+)
 from invoicing.composition.metrics import Metrics
 from invoicing.composition.no_faults import NoFaults
 from invoicing.composition.rehearsal_events import (
@@ -98,6 +104,8 @@ def _state_target(settings: Mapping[str, str]) -> str | RehearsalWriter:
 
 class Runtime:
     def __init__(self, settings: Mapping[str, str] = environ) -> None:
+        require_isolation(settings)
+        groups = recovery_groups(settings)
         self.settings = settings
         self.session = Session(region_name=settings["AWS_REGION"])
         self.environment = FiscalEnvironment(settings["FISCAL_ENVIRONMENT"])
@@ -114,11 +122,16 @@ class Runtime:
             self.session.client("dynamodb"),
             self.state_target,
             metric=self.observer.increment,
+            isolate_bulk=bool(groups.slots),
+            bulk_groups=groups,
             deferred_feed=self.dev and settings.get("DEFERRED_FEED") == "enabled",
         )
         self.faults = NoFaults()
 
     def require_sources(self, records: list[JsonValue], *, stream: bool = False) -> None:
+        if self.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER:
+            require_sources(records, celcer_source(self.settings, stream=stream))
+            return
         if isinstance(self.state_target, RehearsalWriter):
             require_sources(
                 records, expected_source(self.settings, self.state_target, stream=stream)

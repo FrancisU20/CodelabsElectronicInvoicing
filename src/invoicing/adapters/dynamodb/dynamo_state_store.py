@@ -1,16 +1,21 @@
 from collections.abc import Callable
+from functools import partial
+from re import fullmatch
 from typing import TYPE_CHECKING
 
 from invoicing.adapters.dynamodb.rehearsal_writer import MAX_BUSINESS_ACTIONS, RehearsalWriter
 from invoicing.adapters.dynamodb.state_codec import SORT_KEY, key_fields, read_item, read_key
+from invoicing.application.due_index import isolate_due
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.certificate_scope import DEV_CELCER
+from invoicing.ports.state.bulk_recovery_groups import UNASSIGNED_GROUPS, BulkRecoveryGroups
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_range import StateRange
-from invoicing.ports.state.state_store import TRANSACTION_ITEM_LIMIT, StateOperation
+from invoicing.ports.state.state_store import DUE_PAGE_SIZE, TRANSACTION_ITEM_LIMIT, StateOperation
 from invoicing.ports.write_conflict import WriteConflict
 
 from .transaction_item import transaction_item
@@ -20,7 +25,7 @@ if TYPE_CHECKING:
     from mypy_boto3_dynamodb.type_defs import QueryInputTypeDef
 
 DUE_INDEX = "GSI_DUE"
-DUE_PAGE_SIZE = 25
+
 FEED_PREFIX = "FEED#"
 
 
@@ -32,7 +37,13 @@ class DynamoStateStore:
         *,
         metric: Callable[[str], None] | None = None,
         deferred_feed: bool = False,
+        isolate_bulk: bool = False,
+        bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> None:
+        if bulk_groups.slots and not isolate_bulk:
+            raise ValueError("Recovery groups require isolated bulk processing")
+        self.bulk_groups = bulk_groups
+        self.isolate_bulk = isolate_bulk
         self.deferred_feed = deferred_feed
         self._client = client
         self._writer = table if isinstance(table, RehearsalWriter) else None
@@ -42,9 +53,24 @@ class DynamoStateStore:
 
     @classmethod
     def recovery(
-        cls, client: "DynamoDBClient", table: str | RehearsalWriter, writable: Callable[[], bool]
+        cls,
+        client: "DynamoDBClient",
+        table: str | RehearsalWriter,
+        writable: Callable[[], bool],
+        *,
+        bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> "DynamoStateStore":
-        store = cls(client, table, deferred_feed=isinstance(table, RehearsalWriter))
+        isolated = (
+            isinstance(table, str)
+            and fullmatch(rf"invoicing-{DEV_CELCER}(?:-restore-[a-f0-9]{{32}})*", table) is not None
+        )
+        store = cls(
+            client,
+            table,
+            deferred_feed=isinstance(table, RehearsalWriter),
+            isolate_bulk=isolated,
+            bulk_groups=bulk_groups,
+        )
         store._writable = writable
         return store
 
@@ -89,7 +115,14 @@ class DynamoStateStore:
             tuple(map(read_item, response.get("Items", ()))), last[SORT_KEY]["S"] if last else None
         )
 
-    def query_due(self, shard: str, until_ms: int, cursor: DueCursor | None) -> DuePage:
+    def query_due(
+        self,
+        shard: str,
+        until_ms: int,
+        cursor: DueCursor | None,
+        *,
+        newest_since: int | None = None,
+    ) -> DuePage:
         request: QueryInputTypeDef = {
             "TableName": self._table,
             "IndexName": DUE_INDEX,
@@ -97,6 +130,15 @@ class DynamoStateStore:
             "ExpressionAttributeValues": {":shard": {"S": shard}, ":until": {"N": str(until_ms)}},
             "Limit": DUE_PAGE_SIZE,
         }
+        if newest_since is not None:
+            request["KeyConditionExpression"] = (
+                "dueShard = :shard AND dueAt BETWEEN :since AND :until"
+            )
+            request["ExpressionAttributeValues"] = {
+                **request["ExpressionAttributeValues"],
+                ":since": {"N": str(newest_since)},
+            }
+            request["ScanIndexForward"] = False
         if cursor is not None:
             request["ExclusiveStartKey"] = {
                 **key_fields(cursor.key),
@@ -109,6 +151,8 @@ class DynamoStateStore:
         return DuePage(tuple(map(read_key, response.get("Items", ()))), next_cursor)
 
     def transact(self, operations: tuple[StateOperation, ...]) -> None:
+        if self.isolate_bulk:
+            operations = tuple(map(partial(isolate_due, groups=self.bulk_groups), operations))
         if self._writable is not None and not self._writable():
             raise PermissionError("Inactive recovery writer")
         self._commit(self._writer.protect(operations) if self._writer else operations)

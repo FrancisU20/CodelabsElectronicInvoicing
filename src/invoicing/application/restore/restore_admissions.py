@@ -188,7 +188,7 @@ class RestoreAdmissions:
             if isinstance(request, InvoiceRequest) and request.family in NOTE_FAMILIES
             else None
         )
-        self._state.reserve(request, anchor, line.at, credit_limit=limit)
+        self._state.reserve(request, anchor, line.at, credit_limit=limit, restoring=True)
 
     def _scope(self, target: AdmissionTarget, anchor: AdmissionAnchor) -> AdmissionScope:
         if not anchor.client_id:

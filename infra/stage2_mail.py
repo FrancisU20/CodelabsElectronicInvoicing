@@ -29,6 +29,12 @@ def wire_mail(
     functions: Mapping[str, lambda_.Function],
 ) -> None:
     deployment, foundation = target.name, target.foundation
+    prefix = f"/invoicing/{deployment}"
+    parameter(functions["api"], foundation, "FEED_CURSOR_KEY", f"{prefix}/feed/hmac", secret=True)
+    if target.celcer:
+        _mail_role(functions["delivery-worker"], foundation, prefix)
+        _mail_role(functions["reconciler"], foundation, prefix)
+        return
     events = functions["email-events-ingress"]
     topic = _ses_topic(
         scope,
@@ -38,9 +44,7 @@ def wire_mail(
     topic.add_subscription(subscriptions.LambdaSubscription(events))
     events.configure_async_invoke(retry_attempts=2, max_event_age=Duration.hours(6))
     events.add_environment("SES_TOPIC_ARN", topic.topic_arn)
-    prefix = f"/invoicing/{deployment}"
     parameter(events, foundation, "BREVO_WEBHOOK_KEY", f"{prefix}/email/brevo-webhook", secret=True)
-    parameter(functions["api"], foundation, "FEED_CURSOR_KEY", f"{prefix}/feed/hmac", secret=True)
     tuple(
         map(
             lambda name: _mail_role(functions[name], foundation, prefix),

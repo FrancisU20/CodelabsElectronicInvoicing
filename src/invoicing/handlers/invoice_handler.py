@@ -4,6 +4,7 @@ from functools import partial
 from urllib.parse import quote
 
 from invoicing.application.admission.admission_error import (
+    BULK_CAPACITY_EXCEEDED,
     CORRECTION_NOT_ENABLED,
     CREDIT_NOTE_DISABLED,
     DEBIT_NOTE_DISABLED,
@@ -68,7 +69,9 @@ BATCHES_PATH = f"/v1/{BATCHES}/"
 DOCUMENTS_PATH = "/v1/documents/"
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 RETRY_AFTER_SECONDS = "1"
+BULK_RETRY_AFTER_SECONDS = "60"
 ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
+    BULK_CAPACITY_EXCEEDED: (429, {"Retry-After": BULK_RETRY_AFTER_SECONDS}),
     IN_PROGRESS: (409, {"Retry-After": RETRY_AFTER_SECONDS}),
     NOT_CONFIRMED: (404, {}),
     NOT_FOUND: (404, {}),

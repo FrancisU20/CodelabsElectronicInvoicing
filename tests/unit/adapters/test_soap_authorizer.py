@@ -98,3 +98,14 @@ def test_authorizer_exposes_undecodable_http_body_as_invalid_soap() -> None:
     client = partial(httpx.Client, transport=httpx.MockTransport(malformed))
     authorizer = SoapAuthorizer(CERTIFICATION, ENDPOINT, client=client)
     assert authorizer.authorize(CERTIFICATION, "test-key") == b""
+
+
+@pytest.mark.arch("§8")
+@pytest.mark.parametrize(("status", "expected"), [(400, b""), (429, None), (408, None)])
+def test_authorization_separates_request_errors_from_unavailability(
+    status: int, expected: bytes | None
+) -> None:
+    client = MagicMock()
+    client.return_value.__enter__.return_value.post.return_value = httpx.Response(status)
+    authorizer = SoapAuthorizer(CERTIFICATION, ENDPOINT, client=client)
+    assert authorizer.authorize(CERTIFICATION, "test-key") == expected

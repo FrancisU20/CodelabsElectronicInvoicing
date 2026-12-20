@@ -4,12 +4,14 @@ from itertools import islice, repeat, starmap
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_records import batch_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_capacity import adjust
 from invoicing.application.admission.batch_content import batch_entries
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.manifest_admission import (
     manifest_destination,
 )
 from invoicing.application.batch_checkpoint import BatchCheckpoint
+from invoicing.application.batch_counters import ROW_STATE, TERMINAL_STATES
 from invoicing.application.batches.row_contention import RowContention
 from invoicing.application.document_effects import ABSENT, IMPORT_OPERATION
 from invoicing.application.fiscal_generation import generation_can_process
@@ -85,6 +87,8 @@ class BatchSource:
             return True
         try:
             attributes, operations = effects(row)
+            if self._store.isolate_bulk and str(attributes.get(ROW_STATE)) in TERMINAL_STATES:
+                operations += (adjust(row.checkpoint.target, rows=-1),)
             stored = StateItem(row.key, {**attributes, "documentId": row.document_id})
             self._store.transact((StatePut(stored, (ABSENT,)), *operations))
         except (PreconditionFailed, WriteConflict):

@@ -20,6 +20,7 @@ from invoicing.application.admission.admission_writes import (
     pending_admission,
     pending_header,
 )
+from invoicing.application.admission.batch_capacity import adjust, reservation
 from invoicing.application.admission.batch_request import BATCH_OPERATION, BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.correction_identity import (
@@ -105,6 +106,7 @@ class AdmissionState:
         at: datetime,
         *,
         credit_limit: NoteReservation | None = None,
+        restoring: bool = False,
     ) -> None:
         if anchor.custody.archived:
             raise AdmissionError(UNAVAILABLE)
@@ -126,6 +128,14 @@ class AdmissionState:
             reference,
             self._reserve_header(request, anchor, credit_limit),
         )
+        if isinstance(request, BatchRequest) and self._store.isolate_bulk:
+            target = request.scope.target
+            capacity = (
+                adjust(target, rows=request.row_count, batches=1)
+                if restoring
+                else reservation(self._store, target, request.row_count)
+            )
+            operations += (capacity,)
         if request.scope.enforce_profile:
             operations += (custody_guard(self._store, request.scope, int(at.timestamp())),)
         if credit_limit is not None:

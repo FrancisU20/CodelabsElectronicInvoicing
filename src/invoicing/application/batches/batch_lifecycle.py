@@ -3,6 +3,7 @@ from datetime import datetime
 from invoicing.application.admission.admission_journal import AdmissionJournal, admission_prefix
 from invoicing.application.admission.admission_records import BATCH_PREFIX
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_capacity import adjust
 from invoicing.application.admission.manifest_admission import extend_closed_manifest
 from invoicing.application.admission.retention_window import FINAL_RETENTION
 from invoicing.application.batch_counters import counts, counts_are_final
@@ -52,8 +53,12 @@ class BatchLifecycle:
             equal={DUE_TIME: due, "fiscalEnvironment": environment}, absent=frozenset({CLOSED_AT})
         )
         changes = self._update(header, environment, now)
+        operations: tuple[StatePatch, ...] = (StatePatch(key, changes, (expected,)),)
+        if self._store.isolate_bulk and CLOSED_AT in changes.assign:
+            target = AdmissionTarget(str(fields["issuerId"]), environment)
+            operations += (adjust(target, batches=-1),)
         try:
-            self._store.transact((StatePatch(key, changes, (expected,)),))
+            self._store.transact(operations)
         except PreconditionFailed:
             return False
         return True

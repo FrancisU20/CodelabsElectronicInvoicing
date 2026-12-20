@@ -1,4 +1,4 @@
-from infra.deployment_names import DEV_FOUNDATION
+from infra.deployment_names import DEV_CELCER_FOUNDATION, DEV_FOUNDATION
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -142,7 +142,7 @@ def worker_access(
     worker: str, foundation_name: str, fiscal: FiscalEnvironment, deferred_feed: bool = False
 ) -> dict[str, tuple[str, ...]]:
     role = WORKER_ACCESS[worker]
-    if worker == "delivery-worker":
+    if worker == "delivery-worker" and foundation_name != DEV_CELCER_FOUNDATION:
         extensions = (
             {GET: (TEMPLATE,)} if foundation_name == DEV_FOUNDATION else DELIVERY_BREVO_ACCESS
         )

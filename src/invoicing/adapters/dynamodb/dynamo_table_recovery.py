@@ -9,6 +9,7 @@ from invoicing.adapters.dynamodb.state_codec import read_key
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.state.bulk_recovery_groups import UNASSIGNED_GROUPS, BulkRecoveryGroups
 from invoicing.ports.state.state_key import StateKey
 
 if TYPE_CHECKING:
@@ -28,11 +29,13 @@ class DynamoTableRecovery:
         evidence: RestoreEvidence,
         *,
         worker_generation: int | None = None,
+        bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> None:
         if worker_generation is not None and (
             type(worker_generation) is not int or worker_generation < 1
         ):
             raise ValueError("Invalid rehearsal generation")
+        self._bulk_groups = bulk_groups
         self._generation = worker_generation
         self._validated: tuple[str, RehearsalWriter | str] | None = None
         self._client = client
@@ -92,7 +95,14 @@ class DynamoTableRecovery:
 
     def _request(self, origin: "TableDescriptionTypeDef", destination: str) -> dict[str, JsonValue]:
         run = self._evidence.run
+        slots = self._bulk_groups.slots
+        routing = (
+            {"bulkRecoveryDigest": sha256(canonical_json_bytes(list(slots))).hexdigest()}
+            if slots
+            else {}
+        )
         return {
+            **routing,
             "source": _identity(origin),
             "destination": sha256(destination.encode()).hexdigest(),
             "point": run.point.isoformat(),
@@ -141,7 +151,7 @@ class DynamoTableRecovery:
         target = self._client.describe_table(TableName=destination)["Table"]
         request = self._evidence.read(REQUEST)
         if (
-            self._generation is not None or request is not None
+            self._generation is not None or self._bulk_groups.slots or request is not None
         ) and request != canonical_json_bytes(self._request(origin, destination)):
             raise ValueError("Conflicting PITR request")
         expected = self._proof(origin, target, capture=False)
@@ -194,11 +204,18 @@ class DynamoTableRecovery:
             raise PermissionError("Missing physical recovery validation")
         source, writer = validated
         if table == source:
-            return DynamoStateStore.recovery(self._client, table, lambda: False)
+            return DynamoStateStore.recovery(
+                self._client, table, lambda: False, bulk_groups=self._bulk_groups
+            )
         destination = writer if isinstance(writer, str) else writer.table
         if table != destination:
             raise PermissionError("Unexpected recovery table")
-        return DynamoStateStore.recovery(self._client, writer, lambda: self._validated is validated)
+        return DynamoStateStore.recovery(
+            self._client,
+            writer,
+            lambda: self._validated is validated,
+            bulk_groups=self._bulk_groups,
+        )
 
 
 def _validate_indexes(table: "TableDescriptionTypeDef") -> None:

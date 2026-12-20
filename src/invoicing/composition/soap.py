@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from functools import cache
+from re import escape, fullmatch
 
 from invoicing.adapters.signing.lambda_xml_signer import LambdaXmlSigner
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
@@ -25,17 +26,20 @@ from invoicing.application.series.series_turn_worker import SeriesTurnWorker
 from invoicing.application.series.series_turns import SeriesTurns
 from invoicing.application.signing.sign_invoice import SignInvoice
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
+from invoicing.composition.dev_celcer import DEV_CELCER, DISPATCHERS
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.outbox import outbox
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.messaging.message_visibility import MessageVisibility
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_key import StateKey
 
 
 def _destination(runtime: Runtime) -> tuple[str, DevDispatcherAuth | None]:
     if not runtime.dev:
+        _require_dispatcher(runtime)
         return f"https://{SRI_HOSTS[runtime.environment]}", None
     url = runtime.settings["SRI_SIMULATOR_URL"]
     credentials = runtime.session.get_credentials()
@@ -43,6 +47,27 @@ def _destination(runtime: Runtime) -> tuple[str, DevDispatcherAuth | None]:
         raise ValueError("AWS credentials required for synthetic SOAP")
     auth = DevDispatcherAuth(url, runtime.settings["AWS_REGION"], credentials)
     return url.rstrip("/"), auth
+
+
+def _require_dispatcher(runtime: Runtime) -> None:
+    settings = runtime.settings
+    deployment = settings["DEPLOYMENT_ENVIRONMENT"]
+    fiscal = {
+        DEV_CELCER: FiscalEnvironment.CERTIFICATION,
+        "certification": FiscalEnvironment.CERTIFICATION,
+        "production": FiscalEnvironment.PRODUCTION,
+    }.get(deployment)
+    table = f"invoicing-{deployment}"
+    name = settings.get("AWS_LAMBDA_FUNCTION_NAME")
+    if (
+        runtime.environment != fiscal
+        or not fullmatch(
+            escape(table) + r"(?:-restore-[a-f0-9]{32})*", settings.get("STATE_TABLE", "")
+        )
+        or name not in {f"{table}-{component}" for component in DISPATCHERS}
+        or "SRI_SIMULATOR_URL" in settings
+    ):
+        raise ValueError("Invalid fiscal dispatcher")
 
 
 def _limits(runtime: Runtime) -> SoapLimiter:

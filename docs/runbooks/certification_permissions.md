@@ -1,3 +1,5 @@
+> **Histórico.** El [ADR 013](../architecture/decisions/dev_celcer.md) retira este procedimiento. Usar [dev-celcer](dev_celcer.md) para #77.
+
 # Permisos de despliegue para Celcer
 
 ## Preparación

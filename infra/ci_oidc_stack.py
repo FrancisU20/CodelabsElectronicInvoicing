@@ -2,7 +2,7 @@ from aws_cdk import Environment, Stack
 from aws_cdk import aws_iam as iam
 from constructs import Construct
 
-from infra.deployment_names import DEV_FOUNDATION, PROD_FOUNDATIONS
+from infra.deployment_names import PROD_FOUNDATIONS
 from infra.deployment_policy import deployment_policy
 from infra.github_deployment import (
     DEV_REF,
@@ -41,9 +41,7 @@ class CiOidcStack(Stack):
                 assume_role_action="sts:AssumeRoleWithWebIdentity",
             ),
             inline_policies={
-                "DeployFoundations": deployment_policy(
-                    self, PROD_FOUNDATIONS if production else (DEV_FOUNDATION,)
-                )
+                "DeployFoundations": deployment_policy(self, PROD_FOUNDATIONS if production else ())
             },
         )
 

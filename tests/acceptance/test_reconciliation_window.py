@@ -223,3 +223,110 @@ def test_window_stops_between_pages_at_the_deadline_and_releases_the_lease() -> 
     clock.advance(MINUTE - budget)
     assert window.run(visited.extend) == 2
     assert len(visited) == len(set(visited)) == 2 * DUE_PAGE_SIZE + 1
+
+
+def test_bulk_checkpoint_is_independent_from_old_and_interactive_records() -> None:
+    clock = MemoryClock(datetime(2026, 1, 1, tzinfo=UTC))
+    store = MemoryStateStore()
+
+    def pending(number: int) -> StatePut:
+        identifier = row_document_id("0" * 26, number)
+        return StatePut(
+            StateItem(
+                StateKey(f"DOC#{identifier}", "INTENT#invoice"),
+                {"dueAt": epoch_ms(clock.now()) - 1000 + number, "dueShard": SHARD},
+            )
+        )
+
+    legacy = pending(1)
+    store.transact((legacy,))
+    store.isolate_bulk = True
+    recent = tuple(map(pending, range(2, 2 + DUE_PAGE_SIZE * 4 + 1)))
+    tuple(map(lambda operation: store.transact((operation,)), recent))
+    window = ReconciliationWindow(store, clock, ENVIRONMENT, 0)
+    bulk = replace(window, bulk=True)
+    visited: list[StateKey] = []
+    assert bulk.run(visited.extend) == 4
+    interactive: list[StateKey] = []
+    assert window.run(interactive.extend) == 1 and interactive == [legacy.key]
+    clock.advance(MINUTE)
+    assert bulk.run(visited.extend) == 1
+    assert visited == [write.key for write in recent]
+
+
+def test_recent_bulk_work_is_seen_before_ten_thousand_older_records_drain() -> None:
+    clock = MemoryClock(datetime(2026, 1, 1, tzinfo=UTC))
+    store = MemoryStateStore(isolate_bulk=True)
+
+    def pending(number: int) -> StatePut:
+        key = StateKey(f"BATCH#{number}", "INTENT#work")
+        return StatePut(StateItem(key, {"dueAt": number, "dueShard": SHARD, "issuerId": "first"}))
+
+    tuple(map(lambda number: store.transact((pending(number),)), range(10000)))
+    newcomer = StateKey("BATCH#new", "INTENT#work")
+    store.transact(
+        (
+            StatePut(
+                StateItem(
+                    newcomer,
+                    {"dueAt": epoch_ms(clock.now()), "dueShard": SHARD, "issuerId": "second"},
+                )
+            ),
+        )
+    )
+    bulk = ReconciliationWindow(store, clock, ENVIRONMENT, 0, bulk=True)
+    visited: list[StateKey] = []
+    assert bulk.run(visited.extend) == 4
+    assert visited.count(newcomer) == 1 and len(visited) == 3 * DUE_PAGE_SIZE + 1
+    clock.advance(MINUTE)
+    following: list[StateKey] = []
+    assert bulk.run(following.extend) == 4
+    assert following[0] == pending(3 * DUE_PAGE_SIZE).key
+
+
+def test_recent_page_at_deadline_releases_only_the_forward_checkpoint() -> None:
+    clock = MemoryClock(datetime(2026, 1, 1, 0, 0, 10, tzinfo=UTC))
+    store = MemoryStateStore(isolate_bulk=True)
+    budget = timedelta(seconds=15)
+    count = DUE_PAGE_SIZE + 1
+
+    def pending(number: int) -> StatePut:
+        key = StateKey(f"BATCH#{number}", "INTENT#work")
+        instant = number if number < count else epoch_ms(clock.now())
+        return StatePut(StateItem(key, {"dueAt": instant, "dueShard": SHARD}))
+
+    tuple(map(lambda number: store.transact((pending(number),)), range(count + 1)))
+    bulk = ReconciliationWindow(store, clock, ENVIRONMENT, 0, bulk=True)
+
+    def consume(keys: tuple[StateKey, ...]) -> None:
+        if pending(count).key in keys:
+            clock.advance(budget)
+
+    assert bulk.run(consume, deadline=clock.now() + budget) == 2
+    clock.advance(timedelta(seconds=40))
+    following: list[StateKey] = []
+    assert bulk.run(following.extend) == 1
+    assert following == [pending(count - 1).key, pending(count).key]
+
+
+def test_full_recent_page_keeps_forward_progress_past_another_issuers_backlog() -> None:
+    clock = MemoryClock(datetime(2026, 1, 1, tzinfo=UTC))
+    store = MemoryStateStore(isolate_bulk=True)
+    older = 4 * DUE_PAGE_SIZE
+    now = epoch_ms(clock.now())
+
+    def pending(number: int) -> StatePut:
+        key = StateKey(f"BATCH#{number}", "INTENT#work")
+        due = number if number < older else now - int(number == older)
+        issuer = "second" if number == older else "first"
+        return StatePut(StateItem(key, {"dueAt": due, "dueShard": SHARD, "issuerId": issuer}))
+
+    tuple(map(lambda number: store.transact((pending(number),)), range(older + DUE_PAGE_SIZE + 1)))
+    window = ReconciliationWindow(store, clock, ENVIRONMENT, 0, bulk=True)
+    visited: list[StateKey] = []
+    assert window.run(visited.extend) == 4
+    newcomer = pending(older).key
+    assert newcomer not in visited
+    clock.advance(MINUTE)
+    assert window.run(visited.extend) == 4
+    assert visited.count(newcomer) == 1

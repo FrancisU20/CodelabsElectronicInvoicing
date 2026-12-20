@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from hashlib import sha256
 from unittest.mock import Mock, patch
 
 import pytest
@@ -18,7 +19,9 @@ from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.table_restore import TableRestore
+from invoicing.composition.dev_celcer import TABLE
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.bulk_recovery_groups import BulkRecoveryGroups
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_put import StatePut
@@ -538,3 +541,28 @@ def test_recovery_stream_rejects_replacement_under_the_same_name(
     target["TableId"] = "replacement"
     with pytest.raises(ValueError, match="identity"):
         tables.require_stream(DESTINATION, "stream", identity=identity)
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_restoring_celcer_requires_the_same_issuer_groups_after_restart(remove: bool) -> None:
+    client = _client("")
+    destination = RUN.table_name(TABLE)
+    origin = {**ORIGIN, "TableName": TABLE}
+    restored = {**_table(""), "TableName": destination}
+    client.describe_table.side_effect = [
+        {"Table": description}
+        for description in (origin, restored, restored, origin, restored, origin, restored)
+    ]
+    evidence = RestoreEvidence(RUN, MemoryObjectStore())
+    digest = sha256(b"issuer").hexdigest()
+    groups = BulkRecoveryGroups((digest, None, None, None))
+    initial = DynamoTableRecovery(client, lambda table, stream: True, evidence, bulk_groups=groups)
+    initial.restore(TABLE, destination, POINT)
+    initial.validate(TABLE, destination, POINT)
+    assert initial.state(destination).bulk_groups.group("issuer") == 0
+    changed = BulkRecoveryGroups() if remove else BulkRecoveryGroups((None, digest, None, None))
+    resumed = DynamoTableRecovery(client, lambda table, stream: True, evidence, bulk_groups=changed)
+    with pytest.raises(ValueError, match="Conflicting PITR request"):
+        resumed.validate(TABLE, destination, POINT)
+    with pytest.raises(PermissionError):
+        resumed.state(destination)

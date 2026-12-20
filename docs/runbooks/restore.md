@@ -1,5 +1,7 @@
 # Recuperación de la tabla fiscal
 
+**Alcance de #77.** El [ADR 013](../architecture/decisions/dev_celcer.md) retira de AWS dev el ensayo sintético y las copias anteriores. Los pasos de simulación que siguen quedan fuera de operación. Nunca dirigirlos a la API, tabla o colas de Celcer.
+
 Procedimiento de Operaciones para [R3](../reviews/stage-5-plan.md#r3--orden-de-restauración-entre-dynamodb-y-s3) y [§7.4](../architecture/ARCHITECTURE_v3_4.md). Ejecutar solo con el dictamen del bloque correspondiente, autorización expresa del ambiente y un responsable del ERP disponible. En el ensayo usar exclusivamente simuladores, credenciales de ensayo y destino aislado. La recuperación de dev requiere además el dictamen H2 de [4d](../reviews/block-4d.md).
 
 ## Abrir el registro

@@ -1,5 +1,7 @@
 # Aislamiento de la recuperación en dev
 
+**Sustituida para AWS dev por el [ADR 013](dev_celcer.md).** El origen, las dos copias y el transporte de ensayo fueron retirados. Este diseño conserva los criterios de aislamiento para revisión de recuperación. No habilita su aprovisionamiento en dev.
+
 ## Decisión
 
 Operaciones prepara el origen sintético con una aplicación CDK separada. La aplicación ordinaria no instancia esta pila. El nombre de la tabla incorpora la identidad del ensayo de origen. Cada copia añade una identidad distinta. Una generación nueva es obligatoria incluso al regresar. El control almacenado en una copia recién restaurada pertenece al origen y no habilita sus escrituras.

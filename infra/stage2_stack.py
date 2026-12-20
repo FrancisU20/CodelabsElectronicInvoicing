@@ -1,3 +1,5 @@
+from json import dumps
+
 from aws_cdk import (
     ArnFormat,
     CfnOutput,
@@ -36,6 +38,7 @@ from infra.storage_kind import StorageKind
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
 from invoicing.ports.services.invoice_mapping_wire import (
@@ -43,6 +46,7 @@ from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_CLIENT,
     INVOICE_MAPPER_ISSUER,
 )
+from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT
 
 
 class Stage2Stack(Stack):
@@ -84,11 +88,12 @@ class Stage2Stack(Stack):
         self._wire_sweep(functions[ADMISSION_SWEEPER], target)
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
-        wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
+        if not target.celcer:
+            wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
         managed_client = create_pilot_api(
             self,
             functions["api"],
-            functions["email-events-ingress"],
+            functions.get("email-events-ingress"),
             custody=functions.get("custody"),
             target=target,
             alarm_topic=alarm_topic,
@@ -174,6 +179,11 @@ class Stage2Stack(Stack):
         alarm_topic: sns.ITopic,
     ) -> None:
         publisher = functions["outbox-publisher"]
+        if target.celcer:
+            stream = target.foundation.table.table_stream_arn
+            if not stream:
+                raise ValueError("Missing Celcer table stream")
+            publisher.add_environment(CELCER_STREAM, stream)
         failed = dead_letter_queue(
             self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq", alarm_topic
         )
@@ -352,7 +362,12 @@ def _queue_target(
 
 def _variables(target: Stage2Target) -> dict[str, str]:
     foundation = target.foundation
+    groups = target.settings.dev_bulk_recovery_groups
+    if target.celcer and groups.slots and RECONCILER_FANOUT != GROUP_COUNT:
+        raise ValueError("Invalid bulk reconciliation fan-out")
+    routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
     return {
+        **routing,
         "FISCAL_ENVIRONMENT": target.fiscal,
         "DEPLOYMENT_ENVIRONMENT": target.name,
         "DEPLOYMENT_ACCOUNT": foundation.account,

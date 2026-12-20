@@ -38,6 +38,7 @@ from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.authorization_decision import AuthorizationDecision
 from invoicing.ports.services.authorization_reply_classifier import AuthorizationReplyClassifier
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -156,12 +157,28 @@ class AuthorizationPoller:
         )
         lease = self._limiter.acquire(permit)
         if lease is None:
-            return self._retry()
+            retry = self._limiter.retry_at(permit)
+            if retry is None:
+                return self._retry()
+            return self._schedule.defer(state, self._clock.now(), blocked_until=retry)
         leases.callback(self._limiter.release, permit, lease)
         environment = progress.target.environment
         response = self._authorizer.authorize(environment, state.access_key)
         decision = self._classifier.classify(environment, state.access_key, signed, response)
         recorded = self._clock.now()
+        self._observe_decision(progress, decision)
+        effect = (
+            self._complete(state, self._archive.save(state, decision, signed, recorded))
+            if decision.status is not None
+            else self._schedule.defer(state, recorded)
+        )
+        healthy = None if decision.unclassified else response is not None
+        circuit = self._limiter.prepare_result(permit, lease, recorded, healthy=healthy)
+        return replace(effect, operations=(*effect.operations, *circuit))
+
+    def _observe_decision(
+        self, progress: DocumentProgress, decision: AuthorizationDecision
+    ) -> None:
         if decision.ignored:
             LOGGER.info(
                 "Ignored authorization entries from other revisions",
@@ -171,21 +188,8 @@ class AuthorizationPoller:
                     "ignoredEntries": decision.ignored,
                 },
             )
-        if decision.status is not None:
-            saved = self._archive.save(state, decision, signed, recorded)
-            return self._complete(state, saved)
         if decision.unclassified:
             self._observer.increment(UNCLASSIFIED_AUTHORIZATION)
-        effect = self._schedule.defer(state, recorded)
-        if response is None:
-            return replace(
-                effect,
-                operations=(
-                    *effect.operations,
-                    *self._limiter.prepare_suspension(permit, recorded),
-                ),
-            )
-        return effect
 
     def _complete(self, state: AuthorizationState, evidence: ArchivedAuthorization) -> OutboxEffect:
         release: tuple[StateOperation, ...] = ()

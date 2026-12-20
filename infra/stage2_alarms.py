@@ -13,6 +13,7 @@ from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.application.reconcile_failure import FAILURE_METRIC, SWEEP_FAILURE
 from invoicing.application.reconciliation_round import POSITION_DEFERRED
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.metrics import METRIC_NAMESPACE
 from invoicing.ports.services.brevo_balance_unavailable import BrevoBalanceUnavailable
 
@@ -28,6 +29,8 @@ STATE_ALARMS = (
     "SoapLimiterSaturated",
     "CertificateNotActive",
     "SigningBlocked",
+)
+EMAIL_ALARMS = (
     "UNCERTAIN",
     "DEFERRED_QUOTA",
     ISSUER_EMAIL_SUSPENDED,
@@ -65,11 +68,8 @@ def create_alarms(
             functions[ADMISSION_SWEEPER].metric_errors(statistic="Sum", period=Duration.days(1)),
             1,
         ),
-        *(_credits(scope, deployment, level) for level in (50, 20, 5)),
-        _alarm(
-            scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
-        ),
-        *_function_alarms(scope, functions),
+        *_email_alarms(scope, deployment, brevo_capacity),
+        *_function_alarms(scope, deployment, functions),
         *(
             (
                 _alarm(
@@ -99,13 +99,26 @@ def create_alarms(
                     Duration.hours(1),
                 ),
             )
-            if brevo_capacity > 0
+            if brevo_capacity > 0 and "brevo-reconciler" in functions
             else ()
         ),
-        *(_ses_reputation(scope) if deployment != "certification" else ()),
+        *(_ses_reputation(scope) if deployment not in {"certification", DEV_CELCER} else ()),
     )
     action = actions.SnsAction(alarm_topic)
     tuple(map(lambda alarm: alarm.add_alarm_action(action), alarms))
+
+
+def _email_alarms(scope: Construct, deployment: str, brevo_capacity: int) -> tuple[cw.Alarm, ...]:
+    if deployment == DEV_CELCER:
+        return ()
+    levels = () if deployment == "dev" and brevo_capacity == 0 else (50, 20, 5)
+    return (
+        *(_alarm(scope, metric, _metric(deployment, metric), 1) for metric in EMAIL_ALARMS),
+        *(_credits(scope, deployment, level) for level in levels),
+        _alarm(
+            scope, "EmailControlClosed", _metric(deployment, "EmailControlClosed"), 1, periods=30
+        ),
+    )
 
 
 def _feed_conflicts(scope: Construct, deployment: str) -> cw.Alarm:
@@ -136,14 +149,25 @@ def monitor_staging(scope: Construct, bucket: str, topic: sns.ITopic) -> None:
     )
 
 
+def _throttle_alarms(
+    scope: Construct, deployment: str, functions: Mapping[str, lambda_.Function]
+) -> tuple[cw.Alarm, ...]:
+    if deployment == DEV_CELCER:
+        regional = lambda_.Function.metric_all_throttles(
+            statistic="Sum", period=Duration.minutes(5)
+        )
+        return (_alarm(scope, "RegionalLambdaThrottles", regional, 1),)
+    return tuple(
+        _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
+        for name, function in functions.items()
+    )
+
+
 def _function_alarms(
-    scope: Construct, functions: Mapping[str, lambda_.Function]
+    scope: Construct, deployment: str, functions: Mapping[str, lambda_.Function]
 ) -> tuple[cw.Alarm, ...]:
     return (
-        *(
-            _alarm(scope, f"{name}Throttled", function.metric_throttles(statistic="Sum"), 1)
-            for name, function in functions.items()
-        ),
+        *_throttle_alarms(scope, deployment, functions),
         _alarm(
             scope,
             "ReconcilerAsyncEventAge",
@@ -164,6 +188,7 @@ def _function_alarms(
                 1,
             )
             for name in ("api", "email-events-ingress")
+            if name in functions
         ),
     )
 

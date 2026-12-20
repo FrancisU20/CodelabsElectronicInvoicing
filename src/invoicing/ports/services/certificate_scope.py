@@ -3,6 +3,15 @@ from dataclasses import dataclass
 
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
+DEV_CELCER = "dev-celcer"
+
+
+def password_path(
+    environment: FiscalEnvironment, issuer: str, version: str, *, isolated: bool
+) -> str:
+    prefix = f"/invoicing/{DEV_CELCER}" if isolated else "/invoicing"
+    return f"{prefix}/{environment}/certificates/{issuer}/{version}/password"
+
 
 @dataclass(frozen=True, slots=True)
 class CertificateScope:
@@ -22,9 +31,11 @@ class CertificateScope:
 
     @property
     def password_parameter(self) -> str:
-        return (
-            f"/invoicing/{self.environment}/certificates/{self.issuer_id}/{self.version}/password"
-        )
+        return password_path(self.environment, self.issuer_id, self.version, isolated=False)
+
+    def password_for_bucket(self, bucket: str) -> str:
+        isolated = bucket.startswith(f"invoicing-{DEV_CELCER}-certs-")
+        return password_path(self.environment, self.issuer_id, self.version, isolated=isolated)
 
     @property
     def session_tags(self) -> dict[str, str]:

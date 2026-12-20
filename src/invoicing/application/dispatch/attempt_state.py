@@ -27,6 +27,14 @@ class AttemptState:
                 "issuerSlot": int(issuer),
                 "sendLeaseUntil": int(until),
             } if all(type(value) is int for value in (allowed, environment, issuer, until)):
-                return cls(AttemptPhase.SENDING, allowed, SlotLease(environment, issuer, until))
+                version = record.attributes.get("circuitVersion", 0)
+                if type(version) is not int:
+                    raise ValueError("Invalid SOAP circuit version")
+                probe = record.attributes.get("circuitProbe") is True
+                return cls(
+                    AttemptPhase.SENDING,
+                    allowed,
+                    SlotLease(environment, issuer, until, version, probe),
+                )
             case _:
                 raise ValueError("Invalid dispatch attempt state")

@@ -43,10 +43,8 @@ Antes de actuar, releer el ítem base con lectura fuerte. Para admisiones exigir
 
 El parámetro `/invoicing/<env>/email/control` de §10.4 se inicializa una vez mediante el [runbook de cuentas](../runbooks/accounts.md#crear-el-control-de-correo). CloudFormation no administra el parámetro. Las restauraciones y los cambios de proveedor modifican el estado operativo en SSM y conservan la progresión de `ingressGeneration`.
 
-## Simuladores de `dev` (T0.6)
+## Simuladores en pruebas (T0.6)
 
-`DevStage/invoicing-dev-simulators` contiene el adaptador SOAP sintético y el simulador de correo. El SRI simulado expone las dos operaciones SOAP en una URL Lambda `AWS_IAM`. `DevDispatcherAuth` firma con SigV4 solo hacia la URL de `dev` configurada. El control de escenarios y el envío de correo se invocan directamente con IAM. La stack se despliega mediante un rol de CloudFormation propio. `GithubDeployDev` conserva su alcance anterior.
+El [ADR 013](decisions/dev_celcer.md) retira de AWS dev el montaje de T0.6 y el ensayo de recuperación con proveedores sintéticos. El ensamblado de pruebas queda en `tests/unit/infrastructure/simulation_app.py` con cuenta ficticia. La aplicación desplegable rechaza la inyección de reinicios de carga. Las pruebas anteriores que requieren recursos retirados no pueden ejecutarse contra Celcer.
 
-`invoicing-dev-simulators` es la tabla de los simuladores. El SRI usa `ISSUER#<ruc>` con RUC sintético, y correo usa `RUN#<runId>` con destinatarios `simulator.invalid`. La recepción se escribe condicionalmente antes de responder o perder la respuesta. Los intentos de correo aceptados se registran antes de responder `ACCEPTED` o `SERVER_ERROR`. La tabla tiene TTL de siete días y guarda claves, resultados y datos de prueba.
-
-Los escenarios y el orden de los eventos se controlan desde la prueba. Correo produce fixtures de SES dentro de un sobre SNS y de Brevo como webhook, con `deliveryAttemptId` y ambiente. T2.8 conectará esos eventos al ingreso de correo. El [reporte T0.6](../reports/T0.6.md) documenta las operaciones disponibles.
+El entorno fiscal se opera con el [procedimiento de dev](../runbooks/dev_celcer.md). El único CloudTrail regional continúa registrando los eventos de los clientes de Celcer. El rol `GithubDeployDev` solo consulta la versión de CDK en Parameter Store.

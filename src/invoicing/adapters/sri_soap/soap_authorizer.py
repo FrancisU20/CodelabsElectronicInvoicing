@@ -5,7 +5,13 @@ from lxml import etree
 
 from invoicing.adapters.sri_soap.authorization_classifier import AUTHORIZATION
 from invoicing.adapters.sri_soap.dev_dispatcher_auth import DevDispatcherAuth
-from invoicing.adapters.sri_soap.soap_protocol import LIMITS, SOAP, SRI_HOSTS, TIMEOUT
+from invoicing.adapters.sri_soap.soap_protocol import (
+    LIMITS,
+    SOAP,
+    SRI_HOSTS,
+    TIMEOUT,
+    request_failure,
+)
 from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
@@ -49,10 +55,12 @@ class SoapAuthorizer:
                     content=etree.tostring(envelope),
                     headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": '""'},
                 )
-        except httpx.DecodingError:
+        except (httpx.DecodingError, httpx.PoolTimeout):
             return b""
         except httpx.TransportError:
             return None
+        if request_failure(response):
+            return b""
         return response.content if response.is_success else None
 
 

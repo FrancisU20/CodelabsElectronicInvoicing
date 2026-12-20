@@ -24,3 +24,10 @@ def scalar(parent: etree._Element, tag: str) -> str:
     if len(element) or element.text is None:
         raise ValueError("Invalid SOAP scalar")
     return element.text.strip()
+
+
+def request_failure(reply: httpx.Response) -> bool:
+    return reply.is_client_error and reply.status_code not in {
+        httpx.codes.REQUEST_TIMEOUT,
+        httpx.codes.TOO_MANY_REQUESTS,
+    }
