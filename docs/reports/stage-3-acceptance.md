@@ -36,7 +36,7 @@ Operaciones mantiene bloqueada la evidencia real de los [casos 1, 5 y 7](../revi
 | Caso bloqueado en Celcer | Comprobación cuando exista el caso |
 |---|---|
 | 1 · Códigos 50 y 43 | Consultar la misma clave sin renumerar ni provocar un reenvío |
-| 5 · NAT 52 | Corregir y autorizar la revisión 2 con la misma clave |
+| 5 · NAT 52 | Corregir y autorizar la revisión 2 con la misma clave. Comprobar que la notificación, el registro de entrega y el RIDE correspondan a esa revisión |
 | 7 · Corrección fuera de orden | Verificar la corrección de 1042 después de 1044 sin retroceder la serie |
 | 05 · Devolución | Corregir el débito devuelto manteniendo la clave |
 
