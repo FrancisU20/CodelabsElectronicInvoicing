@@ -38,6 +38,12 @@ class RehearsalWorkers(Stack):
             "STAGING_BUCKET",
             storage_name(NAMESPACE, StorageKind.STAGING, self.account, self.region),
         )
+        if binding:
+            tuple(
+                functions[name].add_environment(key, value)
+                for name, additions in binding.routes
+                for key, value in additions
+            )
         self._bind_publisher(functions[PUBLISHER], target.stream, binding is not None)
 
     def _bind_publisher(self, publisher: lambda_.Function, stream: str, contained: bool) -> None:

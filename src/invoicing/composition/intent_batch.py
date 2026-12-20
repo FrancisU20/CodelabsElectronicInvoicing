@@ -28,6 +28,7 @@ def consume(
     route = process if isinstance(process, IntentRoute) else IntentRoute(process)
     match event:
         case {"Records": list(records)}:
+            runtime.require_sources(records)
             failures: list[JsonValue] = [
                 {"itemIdentifier": failure}
                 for record in records

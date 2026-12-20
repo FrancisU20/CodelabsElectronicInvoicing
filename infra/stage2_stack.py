@@ -37,17 +37,12 @@ from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.reconcile_group import FANOUT_SETTING
+from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
     INVOICE_MAPPER_ISSUER,
 )
-
-QUEUE_VARIABLES = {
-    "issue-interactive": "INTERACTIVE_QUEUE",
-    "authorization-poller": "AUTHORIZATION_QUEUE",
-    "delivery-worker": "DELIVERY_QUEUE",
-}
 
 
 class Stage2Stack(Stack):

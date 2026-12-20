@@ -5,6 +5,7 @@ from uuid import UUID
 
 from infra.deployment_names import storage_name
 from infra.rehearsal_foundation import NAMESPACE
+from infra.rehearsal_routes import RehearsalRoutes
 from infra.settings import Targets
 from infra.stage2_functions import CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.storage_kind import StorageKind
@@ -18,10 +19,11 @@ class RehearsalTarget:
     source: UUID
     writer: RehearsalWriter
     stream: str
+    inventory: RehearsalRoutes | None = None
 
     def switch_binding(self, targets: Targets) -> RehearsalBinding:
         settings = self.variables(targets)
-        return RehearsalBinding(
+        binding = RehearsalBinding(
             source=f"invoicing-{NAMESPACE}-restore-{self.source.hex}",
             run=self.writer.run_id,
             identity=self.writer.identity,
@@ -33,6 +35,10 @@ class RehearsalTarget:
             ),
             workers=frozenset(spec.component for spec in (*WORKERS, CUSTODY, TEMPLATE_PUBLISHER)),
         )
+
+        if self.inventory is not None:
+            return self.inventory.bind(binding)
+        return binding
 
     def variables(self, targets: Targets) -> dict[str, str]:
         account = targets.dev_account

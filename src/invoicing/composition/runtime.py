@@ -13,7 +13,14 @@ from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.application.delivery.dev_ses_settings import DEV_SES_PROFILE
 from invoicing.composition.metrics import Metrics
 from invoicing.composition.no_faults import NoFaults
+from invoicing.composition.rehearsal_events import (
+    STREAM_SETTING,
+    expected_source,
+    require_queues,
+    require_sources,
+)
 from invoicing.composition.system_clock import SystemClock
+from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 SIDE_EFFECT_CONFIG = Config(retries={"total_max_attempts": 1})
@@ -29,7 +36,9 @@ PROVIDER_SETTINGS = frozenset(
         "SES_TOPIC_ARN",
     }
 )
-REHEARSAL_SETTINGS = frozenset({"WORKER_GENERATION", "REHEARSAL_RUN", "REHEARSAL_IDENTITY"})
+REHEARSAL_SETTINGS = frozenset(
+    {"WORKER_GENERATION", "REHEARSAL_RUN", "REHEARSAL_IDENTITY", STREAM_SETTING}
+)
 
 
 def _requires_rehearsal(settings: Mapping[str, str]) -> bool:
@@ -80,9 +89,11 @@ def _state_target(settings: Mapping[str, str]) -> str | RehearsalWriter:
         or not fullmatch("[a-f0-9]{32}", run)
     ):
         raise ValueError("Invalid rehearsal configuration")
-    return RehearsalWriter(
+    writer = RehearsalWriter(
         table, settings.get("REHEARSAL_IDENTITY", ""), UUID(run), int(generation)
     )
+    require_queues(settings, writer)
+    return writer
 
 
 class Runtime:
@@ -106,6 +117,12 @@ class Runtime:
             deferred_feed=self.dev and settings.get("DEFERRED_FEED") == "enabled",
         )
         self.faults = NoFaults()
+
+    def require_sources(self, records: list[JsonValue], *, stream: bool = False) -> None:
+        if isinstance(self.state_target, RehearsalWriter):
+            require_sources(
+                records, expected_source(self.settings, self.state_target, stream=stream)
+            )
 
     def objects(self, factory: type[S3ObjectStore] = S3ObjectStore) -> S3ObjectStore:
         return factory(

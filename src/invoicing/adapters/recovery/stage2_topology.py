@@ -4,13 +4,16 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
-from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX
+from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
 
 if TYPE_CHECKING:
     from mypy_boto3_lambda import LambdaClient
-    from mypy_boto3_lambda.type_defs import FunctionConfigurationResponseTypeDef
+    from mypy_boto3_lambda.type_defs import (
+        EventSourceMappingConfigurationTypeDef,
+        FunctionConfigurationResponseTypeDef,
+    )
 
 LATEST = "$LATEST"
 
@@ -43,7 +46,8 @@ class Stage2Topology:
         functions = self._require_functions(source, inventory, generation_key, package)
         publisher = functions[self.prefix + PUBLISHER]
         consumers = tuple(functions[name] for name in stack_functions) if package.binding else ()
-        self._require_mapping(stream, publisher, consumers)
+        queue_prefix = package.binding.queue_prefix if package.binding else ""
+        self._require_mapping(stream, publisher, consumers, queue_prefix)
 
     def _revisions(self, names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         revisions = tuple(
@@ -102,9 +106,8 @@ class Stage2Topology:
                 raise ValueError("Unstable Lambda configuration")
             variables = function.get("Environment", {}).get("Variables", {})
             target = variables.get(TABLE, "")
-            if package.binding and name in names:
-                self._require_stopped(name, version)
-                package.binding.require_worker(name.removeprefix(self.prefix), variables)
+            if package.binding:
+                self._require_rehearsal_function(package.binding, function, name in names)
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
@@ -116,7 +119,26 @@ class Stage2Topology:
 
         return dict(map(configuration, self._revisions(names)))
 
-    def _require_mapping(self, stream: str, publisher: str, consumers: tuple[str, ...]) -> None:
+    def _require_rehearsal_function(
+        self,
+        binding: RehearsalBinding,
+        function: "FunctionConfigurationResponseTypeDef",
+        owned: bool,
+    ) -> None:
+        variables = function.get("Environment", {}).get("Variables", {})
+        failure = function.get("DeadLetterConfig", {}).get("TargetArn", "")
+        if failure and (owned or failure.startswith(binding.queue_prefix)):
+            raise ValueError("Unexpected rehearsal failure destination")
+        if not owned:
+            binding.require_external(variables)
+            return
+        name = function["FunctionName"]
+        self._require_stopped(name, function["Version"])
+        binding.require_worker(name.removeprefix(self.prefix), variables)
+
+    def _require_mapping(
+        self, stream: str, publisher: str, consumers: tuple[str, ...], queue_prefix: str
+    ) -> None:
         watched = consumers or (publisher,)
         qualified = tuple(consumer + ":" for consumer in watched)
         matches = [
@@ -128,13 +150,25 @@ class Stage2Topology:
                 or (
                     entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
                     and entry.get("StartingPosition") == STREAM_START
+                    and not _failure_destination(entry)
                 ),
             )
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]
             if entry.get("EventSourceArn") == stream
+            or (
+                queue_prefix
+                and (
+                    entry.get("EventSourceArn", "").startswith(queue_prefix)
+                    or _failure_destination(entry).startswith(queue_prefix)
+                )
+            )
             or entry.get("FunctionArn") in watched
             or entry.get("FunctionArn", "").startswith(qualified)
         ]
         if matches != [(stream, publisher, "Enabled", True)]:
             raise ValueError("Unexpected live stream mapping")
+
+
+def _failure_destination(entry: "EventSourceMappingConfigurationTypeDef") -> str:
+    return entry.get("DestinationConfig", {}).get("OnFailure", {}).get("Destination", "")

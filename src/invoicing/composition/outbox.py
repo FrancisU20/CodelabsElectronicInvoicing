@@ -48,8 +48,10 @@ def _publisher() -> tuple[Runtime, OutboxPublisher]:
 
 def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, publisher = _publisher()
+    records = _records(event)
+    runtime.require_sources(records, stream=True)
     projected: set[str] = set()
-    results = [_publish(runtime, publisher, record, projected) for record in _records(event)]
+    results = [_publish(runtime, publisher, record, projected) for record in records]
     failures: list[JsonValue] = [
         {"itemIdentifier": failed} for failed in results if failed is not None
     ]

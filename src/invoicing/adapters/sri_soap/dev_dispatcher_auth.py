@@ -13,6 +13,12 @@ class DevDispatcherAuth(httpx.Auth):
     def __init__(
         self, destination: str, region: str, credentials: Credentials | RefreshableCredentials
     ) -> None:
+        self._host = self.require_host(destination, region)
+        self._region = region
+        self._credentials = credentials
+
+    @staticmethod
+    def require_host(destination: str, region: str) -> str:
         url = httpx.URL(destination)
         host_pattern = rf"[a-z0-9]+\.lambda-url\.{escape(region)}\.on\.aws"
         if (
@@ -25,9 +31,7 @@ class DevDispatcherAuth(httpx.Auth):
             or not fullmatch(host_pattern, url.host)
         ):
             raise ValueError("Dev SOAP destination must be the configured Lambda URL")
-        self._host = url.host
-        self._region = region
-        self._credentials = credentials
+        return url.host
 
     def auth_flow(self, request: httpx.Request) -> Generator[httpx.Request, httpx.Response, None]:
         if (

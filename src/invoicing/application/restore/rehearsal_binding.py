@@ -17,6 +17,7 @@ class RehearsalBinding:
     workers: frozenset[str]
     settings: tuple[tuple[str, str], ...]
     staging: str
+    routes: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = ()
 
     @property
     def table(self) -> str:
@@ -35,12 +36,37 @@ class RehearsalBinding:
         ):
             raise ValueError("Invalid rehearsal binding")
 
+    @property
+    def queue_prefix(self) -> str:
+        region, account = self.stream.split(":")[3:5]
+        return f"arn:aws:sqs:{region}:{account}:{REHEARSAL_PREFIX}{self.run.hex}-"
+
+    def require_external(self, variables: Mapping[str, str]) -> None:
+        destinations = {
+            value.rstrip("/")
+            for _, routes in self.routes
+            for key, value in routes
+            if key != "DISPATCH_LANE"
+        }
+        prefix = f"{REHEARSAL_PREFIX}{self.run.hex}-"
+        if any(
+            value.rstrip("/") in destinations
+            or self.queue_prefix in value
+            or ("/" + prefix in value and ".amazonaws.com/" in value)
+            for value in variables.values()
+        ):
+            raise ValueError("Unexpected external rehearsal route")
+
     def require_worker(self, name: str, variables: Mapping[str, object]) -> None:
         if name not in self.workers:
             if variables:
                 raise ValueError("Unexpected stateless configuration")
             return
         expected = dict(self.settings)
+        additions = dict(self.routes).get(name, ())
+        if any(key in expected for key, _ in additions):
+            raise ValueError("Conflicting rehearsal settings")
+        expected.update(additions)
         if name == "api":
             expected["STAGING_BUCKET"] = self.staging
         if (
