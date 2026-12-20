@@ -122,7 +122,7 @@ El [consultor](../../src/invoicing/application/authorization/authorization_polle
 | Estados autorizados locales en cada ejecución | 1.160 | 11.600 |
 | Muestras verificadas en cada ejecución | 16 | 48 |
 
-En el caso grande corregido, el peor p95 de admisión por empresa fue de 2,018 ms. Hubo 23.402 aplazamientos internos de emisión, incluidos los de espera por cupo. Son independientes de los reintentos de autorización. No hubo pérdidas ni duplicados. Las pruebas de 50.000 y 100.000 anteriores corresponden a la base. La mitigación se validó en las dos cargas con conflicto inducido, sin despliegue ni cálculo de ahorro facturado.
+En el caso grande corregido, el peor p95 de admisión por empresa fue de 2,018 ms. Hubo 23.402 aplazamientos internos de emisión, incluidos los de espera por cupo. Son independientes de los reintentos de autorización. No hubo pérdidas ni duplicados. Las pruebas de 50.000 y 100.000 anteriores corresponden a la base. La mitigación se validó en las dos cargas con conflicto inducido, sin cálculo de ahorro facturado. Después se desplegó la corrección en dev y se [verificaron seis familias en Celcer](stage-3-acceptance.md). Las cifras de contención corresponden exclusivamente al ensayo local.
 
 Las [pruebas del consultor](../../tests/acceptance/test_authorization_poller.py) intercalan una venta real del entorno de prueba antes de confirmar el evento y simulan uno o dos conflictos de escritura. La venta concurrente y el conflicto único fallaron antes del ajuste. Después pasaron los tres casos, las 47 pruebas locales del consultor y 1.746 pruebas locales en total. Guard, Ruff, formato, mypy y construcción de paquete pasaron sobre el cambio. Véase la [trazabilidad](../architecture/TRACEABILITY.md).
 
