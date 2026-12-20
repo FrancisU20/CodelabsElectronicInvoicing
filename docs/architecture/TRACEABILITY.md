@@ -516,3 +516,11 @@
 | §4.1, §7.4, §7.5 | Reserva no decidida, divergencia y ausencia prematura de la decisión | `test_uncommitted_owner_is_counted_until_abandonment`, `test_counter_discrepancy_cannot_open_capacity`, `test_missing_decision_is_accepted_only_after_verified_batch_retention` |
 | §7.1, §8 | Reversión con operación anterior o admisión duplicada | `test_suspension_keeps_replays_and_requires_a_fresh_count_before_reopening`, `test_renewing_suspension_fences_an_unapplied_activation_across_rollback` |
 | §1.1, §8 | Desplegar el lector sin exigir un saldo prematuro | `test_first_deployment_reads_both_lanes_without_requiring_capacity_from_writers` |
+
+### #259 · Lectura de controles del conciliador
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §7.1, §8, §10.4 | Omitir posiciones de trabajo o vigilancia ante un error o una página incompleta | `test_dev_group_reads_checkpoints_once_and_preserves_all_due_queries` |
+| §7.1, §8 | Omitir un turno entre minutos o repetirlo por una lectura anterior | `test_group_snapshot_cannot_repeat_a_competing_visit_or_skip_the_following_minute`, `test_group_handles_a_previous_minute_owner_finishing_after_the_snapshot` |
+| §1.1, §9 | Ampliar acceso a otras cuentas o consumidores | `test_only_dev_celcer_reconciler_can_query_certification_checkpoints` |

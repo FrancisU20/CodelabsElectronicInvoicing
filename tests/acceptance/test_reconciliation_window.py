@@ -1,18 +1,21 @@
 import re
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import pytest
 
-from infra.state_access import GET, UPDATE, WORKER_ACCESS, worker_access
+from infra.deployment_names import DEV_CELCER_FOUNDATION, PRODUCTION_FOUNDATION
+from infra.state_access import GET, QUERY, UPDATE, WORKER_ACCESS, worker_access
 from invoicing.application.admission.admission_records import admission_state_key
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
-from invoicing.application.reconciliation_window import ReconciliationWindow
+from invoicing.application.reconciliation_window import ReconciliationWindow, group_checkpoints
 from invoicing.composition.reconcile import _watch_admissions
 from invoicing.domain.batch_row import row_document_id
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.due_cursor import DueCursor
+from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
@@ -330,3 +333,66 @@ def test_full_recent_page_keeps_forward_progress_past_another_issuers_backlog() 
     clock.advance(MINUTE)
     assert window.run(visited.extend) == 4
     assert visited.count(newcomer) == 1
+
+
+def test_only_dev_celcer_reconciler_can_query_certification_checkpoints() -> None:
+    grants = {
+        (foundation, fiscal, worker, partition)
+        for foundation in (DEV_CELCER_FOUNDATION, PRODUCTION_FOUNDATION)
+        for fiscal in FiscalEnvironment
+        for worker in WORKER_ACCESS
+        for partition in worker_access(worker, foundation, fiscal).get(QUERY, ())
+        if partition.startswith("RECONCILE#")
+    }
+    assert grants == {
+        (DEV_CELCER_FOUNDATION, ENVIRONMENT, "reconciler", f"RECONCILE#{ENVIRONMENT}")
+    }
+
+
+def test_group_snapshot_cannot_repeat_a_competing_visit_or_skip_the_following_minute() -> None:
+    window, clock = _window(1)
+    reader = group_checkpoints(window.store, clock, ENVIRONMENT, RecordingTransitionObserver())
+    grouped = replace(window, checkpoints=reader)
+    visited: list[StateKey] = []
+    assert replace(grouped, shard=1).run(visited.extend) == 0
+    assert window.run(visited.extend) == 1
+
+    assert grouped.run(visited.extend) == 0
+    assert len(visited) == 1
+    clock.advance(MINUTE)
+    assert grouped.run(visited.extend) == 1
+    assert len(visited) == 2
+
+
+@pytest.mark.parametrize("before_claim", [True, False])
+def test_group_handles_a_previous_minute_owner_finishing_after_the_snapshot(
+    before_claim: bool,
+) -> None:
+    window, clock = _window(4 * DUE_PAGE_SIZE + 1)
+    clock.advance(timedelta(seconds=59))
+    query = window.store.query_due
+    snapshots: list[ReconciliationWindow] = []
+
+    def snapshot() -> None:
+        clock.advance(timedelta(seconds=1))
+        reader = group_checkpoints(window.store, clock, ENVIRONMENT, RecordingTransitionObserver())
+        grouped = replace(window, checkpoints=reader)
+        assert replace(grouped, shard=4).run(Mock()) == 0
+        snapshots.append(grouped)
+
+    def interleave(shard: str, horizon: int, cursor: DueCursor | None) -> DuePage:
+        if before_claim and shard == SHARD and not snapshots:
+            snapshot()
+        return query(shard, horizon, cursor)
+
+    def visit(keys: tuple[StateKey, ...]) -> None:
+        assert keys
+        if not before_claim and not snapshots:
+            snapshot()
+
+    with patch.object(window.store, "query_due", side_effect=interleave):
+        assert window.run(visit) == 4
+    clock.advance(timedelta(seconds=1))
+    visited: list[StateKey] = []
+    assert snapshots[0].run(visited.extend) == 1
+    assert visited == [_pending(4 * DUE_PAGE_SIZE, 0).key]

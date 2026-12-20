@@ -1,5 +1,6 @@
+from collections.abc import Callable
 from datetime import datetime, timedelta
-from functools import cache, partial
+from functools import cache
 
 from aws_lambda_powertools import Logger
 from aws_lambda_powertools.metrics import MetricUnit
@@ -23,7 +24,11 @@ from invoicing.application.due_index import DUE_TIME, epoch_ms
 from invoicing.application.due_reconciler import DueReconciler
 from invoicing.application.reconcile_failure import isolate_record
 from invoicing.application.reconciliation_round import POSITION_DEFERRED, ReconciliationRound
-from invoicing.application.reconciliation_window import ReconciliationWindow
+from invoicing.application.reconciliation_window import (
+    CheckpointReader,
+    ReconciliationWindow,
+    group_checkpoints,
+)
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
@@ -72,7 +77,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, reconciler = _runtime()
     if isinstance(event, dict) and "shard" in event:
         page = ReconcileCursor.from_event(event)
-        _position(runtime, reconciler, page, None)
+        _visitor(runtime, reconciler)(page.shard, page.monitor, None)
         return {}
     worker = ReconciliationRound(
         int(runtime.settings[FANOUT_SETTING]), runtime.clock, runtime.environment, runtime.observer
@@ -90,13 +95,14 @@ def _group(
 ) -> None:
     deadline = runtime.clock.now() + RECONCILE_GROUP_BUDGET
 
-    def execute(shard: int, monitor: bool, mode_deadline: datetime, *, bulk: bool = False) -> int:
-        return _position(
-            runtime, reconciler, ReconcileCursor(shard, monitor=monitor), mode_deadline, bulk=bulk
-        )
-
     isolated = runtime.settings.get("DEPLOYMENT_ENVIRONMENT") == DEV_CELCER
-    bulk_worker = partial(execute, bulk=True) if isolated else None
+    checkpoints = (
+        group_checkpoints(runtime.store, runtime.clock, runtime.environment, runtime.observer)
+        if isolated
+        else None
+    )
+    execute = _visitor(runtime, reconciler, checkpoints)
+    bulk_worker = _visitor(runtime, reconciler, checkpoints, bulk=True) if isolated else None
     visited, deferred, failed, pages = worker.run(event.group, deadline, execute, bulk=bulk_worker)
     if deferred:
         runtime.observer.publish(POSITION_DEFERRED, deferred, MetricUnit.Count)
@@ -112,28 +118,34 @@ def _group(
     )
 
 
-def _position(
+def _visitor(
     runtime: Runtime,
     reconciler: DueReconciler,
-    page: ReconcileCursor,
-    deadline: datetime | None,
+    checkpoints: CheckpointReader | None = None,
     *,
     bulk: bool = False,
-) -> int:
-    window = ReconciliationWindow(
-        runtime.store, runtime.clock, runtime.environment, page.shard, runtime.observer, bulk=bulk
-    )
-    if page.monitor:
-        return window.run(
-            lambda keys: _watch_admissions(runtime, keys),
-            lookahead=ADMISSION_TIMEOUT,
-            deadline=deadline,
-        )
-
+) -> Callable[[int, bool, datetime | None], int]:
     def visit(keys: tuple[StateKey, ...]) -> None:
         reconciler.reconcile_page(runtime.environment, keys)
 
-    return window.run(visit, deadline=deadline)
+    def watch(keys: tuple[StateKey, ...]) -> None:
+        _watch_admissions(runtime, keys)
+
+    def execute(shard: int, monitor: bool, deadline: datetime | None) -> int:
+        window = ReconciliationWindow(
+            runtime.store,
+            runtime.clock,
+            runtime.environment,
+            shard,
+            runtime.observer,
+            bulk=bulk,
+            checkpoints=checkpoints,
+        )
+        if monitor:
+            return window.run(watch, lookahead=ADMISSION_TIMEOUT, deadline=deadline)
+        return window.run(visit, deadline=deadline)
+
+    return execute
 
 
 def _schedule(runtime: Runtime, fanout: int) -> None:

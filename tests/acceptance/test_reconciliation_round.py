@@ -10,12 +10,14 @@ from invoicing.application.due_index import DUE_SHARDS, epoch_ms
 from invoicing.application.reconciliation_round import ReconciliationRound
 from invoicing.application.reconciliation_window import ReconciliationWindow
 from invoicing.composition import reconcile
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_page import StatePage
 from invoicing.ports.state.state_put import StatePut
 from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_state_store import MemoryStateStore
@@ -246,3 +248,33 @@ def test_other_issuer_gets_both_modes_in_first_round_despite_ten_thousand_overdu
         when - START + timedelta(milliseconds=1) < timedelta(minutes=2)
         for group, monitor, when in visits
     )
+
+
+@pytest.mark.parametrize("scenario", ["complete", "truncated", "failed"])
+def test_dev_group_reads_checkpoints_once_and_preserves_all_due_queries(scenario: str) -> None:
+    store = Mock(wraps=MemoryStateStore())
+    if scenario == "truncated":
+        store.query_strong.return_value = StatePage((), "WATCH#00")
+    if scenario == "failed":
+        store.query_strong.side_effect = TimeoutError
+    observer = RecordingTransitionObserver()
+    runtime = Mock(
+        environment=ENVIRONMENT,
+        settings={"RECONCILE_FANOUT": "4", "DEPLOYMENT_ENVIRONMENT": DEV_CELCER},
+        clock=MemoryClock(START),
+        store=store,
+        observer=observer,
+    )
+    with patch.object(reconcile, "_runtime", return_value=(runtime, Mock())):
+        reconcile.handler({"group": 0}, None)
+
+    assert store.query_strong.call_count == 1
+    assert store.get_strong.call_count == (0 if scenario == "complete" else 16)
+    assert observer.metrics == ([] if scenario == "complete" else ["ReconcileRecordFailure"])
+    assert store.query_due.call_count == 16
+    assert {entry.args[:2] for entry in store.query_due.call_args_list} == {
+        (f"DUE#{ENVIRONMENT}#{lane}{shard:02d}", epoch_ms(START + lookahead))
+        for lane in ("", "B")
+        for shard in range(0, DUE_SHARDS, 4)
+        for lookahead in (timedelta(), ADMISSION_TIMEOUT)
+    }
