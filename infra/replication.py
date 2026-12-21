@@ -7,6 +7,7 @@ from aws_cdk import aws_s3 as s3
 from constructs import Construct
 
 from infra.deployment_names import replication_role_name, storage_name
+from infra.production_scope import ENVIRONMENT as PRODUCTION
 from infra.replication_target import ReplicationTarget
 from infra.storage_kind import StorageKind
 
@@ -31,7 +32,9 @@ def create_replication_role(
         inline_policies={
             "ReplicateJournalAndFiscalEvidence": iam.PolicyDocument(
                 statements=[
-                    *_replication_statements(source_buckets, destination_buckets),
+                    *_replication_statements(
+                        source_buckets, destination_buckets, evidence.environment
+                    ),
                     _kms_replication_policy(
                         source_key.key_arn, stack.region, source_buckets, ["kms:Decrypt"]
                     ),
@@ -118,8 +121,20 @@ def authorize_replica_key(
     )
 
 
+def replica_version_actions(environment: str) -> list[str]:
+    actions = [
+        "s3:GetObjectVersionForReplication",
+        "s3:GetObjectVersionTagging",
+        "s3:GetObjectRetention",
+        "s3:GetObjectLegalHold",
+    ]
+    if environment == PRODUCTION:
+        actions.append("s3:GetObjectVersionAcl")
+    return actions
+
+
 def _replication_statements(
-    source_buckets: list[str], destination_buckets: list[str]
+    source_buckets: list[str], destination_buckets: list[str], environment: str
 ) -> list[iam.PolicyStatement]:
     return [
         iam.PolicyStatement(
@@ -127,12 +142,7 @@ def _replication_statements(
             resources=source_buckets,
         ),
         iam.PolicyStatement(
-            actions=[
-                "s3:GetObjectVersionForReplication",
-                "s3:GetObjectVersionTagging",
-                "s3:GetObjectRetention",
-                "s3:GetObjectLegalHold",
-            ],
+            actions=replica_version_actions(environment),
             resources=[f"{bucket}/*" for bucket in source_buckets],
         ),
         iam.PolicyStatement(actions=["s3:GetBucketVersioning"], resources=destination_buckets),

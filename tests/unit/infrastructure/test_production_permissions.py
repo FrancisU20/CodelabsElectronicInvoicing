@@ -215,3 +215,27 @@ def _assert_replica_keys(boundary: Grant, production: ProductionScope) -> None:
             ),
         )
     }
+
+
+def test_version_acl_read_matches_only_production_replication_sources(
+    production: ProductionScope,
+    prod_foundation: Template,
+    certification_foundation: Template,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(certification_policy, "_read", _inventory)
+    records = [production.key(), production.key(certificate=True)]
+    boundary = policies(production.targets, "installed", records)[LIMIT]
+    (role,) = prod_foundation.find_resources("AWS::IAM::Role").values()
+    (policy,) = role["Properties"]["Policies"]
+    expected = {
+        f"arn:aws:s3:::invoicing-production-{purpose}-222222222222-us-east-1/*"
+        for purpose in ("journal", "fiscal")
+    }
+    action = "s3:GetObjectVersionAcl"
+    assert action not in dumps(certification_foundation.to_json())
+    assert all(
+        {path for grant in statements if action in grant["Action"] for path in grant["Resource"]}
+        == expected
+        for statements in (boundary["Statement"], policy["PolicyDocument"]["Statement"])
+    )
