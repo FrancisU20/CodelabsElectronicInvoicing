@@ -1,3 +1,5 @@
+> **Decisión histórica.** El [ADR 013](dev_celcer.md) retiró la instalación de certificación en producción. No aprovisionar estos roles ni reutilizar sus políticas.
+
 # Aislamiento del despliegue de certificación
 
 ## Contexto

@@ -16,7 +16,11 @@ from infra.github_deployment import DEV_ROLE_NAME, GITHUB_OIDC_HOST, PROD_ROLE_N
 from infra.settings import ACCOUNT_ID, AWS_REGION
 from infra.storage_kind import StorageKind
 
-FISCAL_ENVIRONMENTS = ("certification", "production")
+STORAGE_ENVIRONMENTS = {
+    AccountKind.DEV: ("dev",),
+    AccountKind.PROD: ("production",),
+    AccountKind.EVIDENCE: ("certification", "production"),
+}
 RESTORE_POLICY_ACTIONS = [
     "iam:CreatePolicy",
     "iam:DeletePolicy",
@@ -45,7 +49,7 @@ KEY_MANAGEMENT_ACTIONS = [
 def execution_policy(account: str, region: str, kind: AccountKind) -> dict[str, object]:
     if not ACCOUNT_ID.fullmatch(account) or not AWS_REGION.fullmatch(region):
         raise ValueError("Bootstrap policy requires a valid AWS account and region")
-    environments = ("dev",) if kind is AccountKind.DEV else FISCAL_ENVIRONMENTS
+    environments = STORAGE_ENVIRONMENTS[kind]
     statements = [
         _storage_statement(account, region, kind),
         _statement(
@@ -86,7 +90,7 @@ def _restore_inventory_policy(account: str, kind: AccountKind) -> dict[str, obje
 
 
 def _storage_statement(account: str, region: str, kind: AccountKind) -> dict[str, object]:
-    environments = ("dev",) if kind is AccountKind.DEV else FISCAL_ENVIRONMENTS
+    environments = STORAGE_ENVIRONMENTS[kind]
     purposes = (
         (StorageKind.JOURNAL, StorageKind.FISCAL)
         if kind is AccountKind.EVIDENCE
@@ -105,7 +109,7 @@ def _identity_resources(account: str, kind: AccountKind) -> list[str]:
         if kind is AccountKind.DEV
         else [
             PROD_ROLE_NAME,
-            *map(replication_role_name, FISCAL_ENVIRONMENTS),
+            *map(replication_role_name, STORAGE_ENVIRONMENTS[kind]),
         ]
     )
     return [

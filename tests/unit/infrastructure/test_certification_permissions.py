@@ -9,7 +9,6 @@ from aws_cdk import Stack
 from aws_cdk.assertions import Template
 
 from infra import certification_policy
-from infra.app import create_app
 from infra.certification_grants import Grant
 from infra.certification_policy import access, policies
 from infra.certification_scope import (
@@ -24,6 +23,7 @@ from infra.certification_scope import (
 from infra.certification_statement import CertificationStatement
 from infra.settings import Targets
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT
+from tests.unit.infrastructure.simulation_app import create_simulation_app
 
 pytestmark = pytest.mark.arch("§1.1 §1.2")
 
@@ -77,7 +77,7 @@ def test_roles_require_their_own_boundary_and_limited_delegation(
     settings = scope.targets.stage2
     if active:
         settings = replace(settings, certification_audiences=(MANAGED_CERTIFICATION_CLIENT,))
-    infrastructure = create_app(replace(scope.targets, stage2=settings))
+    infrastructure = create_simulation_app(replace(scope.targets, stage2=settings))
     foundation = infrastructure.node.find_child("ProdStage").node.find_child(
         "invoicing-certification-foundation"
     )
