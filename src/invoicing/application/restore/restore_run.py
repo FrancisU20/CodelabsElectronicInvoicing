@@ -19,3 +19,6 @@ class RestoreRun:
     @property
     def prefix(self) -> str:
         return f"restores/{self.run_id}/{self.environment}/"
+
+    def table_name(self, source: str) -> str:
+        return f"{source}-restore-{self.run_id.hex}"

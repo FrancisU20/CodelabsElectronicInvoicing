@@ -28,6 +28,7 @@ def consume(
     route = process if isinstance(process, IntentRoute) else IntentRoute(process)
     match event:
         case {"Records": list(records)}:
+            runtime.require_sources(records)
             failures: list[JsonValue] = [
                 {"itemIdentifier": failure}
                 for record in records
@@ -104,6 +105,7 @@ def _apply(
 ) -> tuple[OutboxEffectOutcome, bool]:
     match payload:
         case {"issuerId": str(issuer), "resourceId": str(resource), "intentId": str(intent_id)}:
+            runtime.require_issuer(issuer)
             key = route.key(resource, intent_id)
         case _:
             raise ValueError("Invalid intent message")
@@ -126,7 +128,7 @@ def _apply(
         return outcome, True
     latest = runtime.store.get_strong(key)
     saved = OutboxIntent.read(latest, runtime.environment) if latest is not None else None
-    return outcome, saved is not None and saved.version != intent.version
+    return outcome, saved is not None and intent.retry_persisted(saved)
 
 
 def _confirmed_publication(
@@ -146,6 +148,7 @@ def _confirmed_publication(
 def _process(
     runtime: Runtime, intent: OutboxIntent, process: Callable[[OutboxIntent], OutboxEffectOutcome]
 ) -> OutboxEffectOutcome:
+    runtime.require_issuer(intent.message.issuer_id)
     outcome = process(intent)
     if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
         runtime.observer.increment("IntentPublicationPending")

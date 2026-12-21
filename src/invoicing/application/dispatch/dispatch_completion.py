@@ -1,6 +1,5 @@
 from dataclasses import replace
 from datetime import datetime, timedelta
-from secrets import randbits
 
 from invoicing.application.authorization.authorization_settings import (
     ALERT_AT,
@@ -29,7 +28,7 @@ from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
-from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
+from invoicing.domain.ulid import derive_ulid
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.state.state_changes import StateChanges
@@ -72,12 +71,16 @@ class DispatchCompletion:
         if not effect.operations:
             return effect
         permit = context.attempt.permit
-        if result.outcome in {ReceptionStatus.PRE_SEND_FAILURE, ReceptionStatus.UNCERTAIN}:
-            suspension = self._limiter.prepare_suspension(permit, result.recorded_at)
-            effect = replace(effect, operations=(*effect.operations, *suspension))
         if lease is None:
             return effect
-        return replace(effect, after_commit=lambda: self._limiter.release(permit, lease))
+        circuit = self._limiter.prepare_result(
+            permit, lease, result.recorded_at, healthy=result.service_healthy
+        )
+        return replace(
+            effect,
+            operations=(*effect.operations, *circuit),
+            after_commit=lambda: self._limiter.release(permit, lease),
+        )
 
     def _retry_attempt(
         self, context: DispatchContext, result: AttemptResult, now: datetime
@@ -85,7 +88,7 @@ class DispatchCompletion:
         old = context.attempt
         counter = context.counter
         allowed = epoch_ms(result.recorded_at + R1_DELAY)
-        next_id = encode_ulid(now, randbits(ULID_ENTROPY_BITS))
+        next_id = derive_ulid(result.recorded_at, f"R1#{old.permit.attempt_id}")
         successor = replace(
             old,
             permit=replace(old.permit, attempt_id=next_id),
@@ -129,7 +132,7 @@ class DispatchCompletion:
             attempt.permit.attempt_id,
             attempt.turn_version,
             result.outcome,
-            classified_return=result.returned,
+            classified_return=result.returned or result.key_processing,
         )
         header = (
             attempt.document.progress.current_header(self._store)
@@ -148,11 +151,15 @@ class DispatchCompletion:
             advance = (held_turn(context),)
         authorization: tuple[StateOperation, ...] = ()
         if status in {FiscalStatus.RECONCILING, FiscalStatus.SRI_RECEIVED}:
-            held = status == FiscalStatus.RECONCILING
-            base = self._journal.verify_request(attempt) if held else result.recorded_at
+            reconciling = status == FiscalStatus.RECONCILING
+            base = self._journal.verify_request(attempt) if reconciling else result.recorded_at
             due = result.recorded_at + self._authorization.first
-            changes = {BASE: epoch_ms(base), HELD: held, NEXT_POLL: epoch_ms(due)}
-            if held:
+            changes = {
+                BASE: epoch_ms(base),
+                HELD: not receipt.advances_series,
+                NEXT_POLL: epoch_ms(due),
+            }
+            if reconciling:
                 changes.update(
                     {
                         ALERT_AT: epoch_ms(base + self._authorization.alert_after),

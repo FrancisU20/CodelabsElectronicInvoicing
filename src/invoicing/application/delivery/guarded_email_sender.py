@@ -55,6 +55,7 @@ class GuardedEmailSender:
         allowlist: Mapping[str, frozenset[str]],
         environment: FiscalEnvironment,
         clock: Clock,
+        pilot_issuer: str | None = None,
         faults: FaultInjector | None = None,
     ) -> None:
         self._store = store
@@ -65,9 +66,12 @@ class GuardedEmailSender:
         self._allowlist = allowlist
         self._environment = environment
         self._clock = clock
+        self._pilot_issuer = pilot_issuer
         self._faults = faults
 
     def select(self, issuer: str, recipient: str) -> EmailProvider | DeliveryStatus | DeferReason:
+        if self._pilot_issuer is not None and issuer != self._pilot_issuer:
+            return DeferReason.ISSUER_SUSPENDED
         if self._suppressions.blocked(issuer, recipient):
             return DeliveryStatus.SUPPRESSED
         allowed = recipient in self._allowlist.get(issuer, ())
@@ -86,15 +90,19 @@ class GuardedEmailSender:
         if (
             control.mode != EmailControlMode.FORCE_BREVO
             and control.ses_enabled
+            and EmailProvider.SES in self._factories
             and not self._circuit_open(EmailProvider.SES)
         ):
             return EmailProvider.SES
-        if self._dev:
+        return self._fallback(control.brevo_enabled)
+
+    def _fallback(self, enabled: bool) -> EmailProvider | DeliveryStatus:
+        if self._dev or EmailProvider.BREVO not in self._factories:
             return DeliveryStatus.DEFERRED_QUOTA
         balance = self._store.get_strong(BREVO_CREDITS)
         credits = balance.attributes.get("remaining") if balance is not None else 0
         if (
-            control.brevo_enabled
+            enabled
             and type(credits) is int
             and credits > 0
             and not self._circuit_open(EmailProvider.BREVO)

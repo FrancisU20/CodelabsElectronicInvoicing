@@ -8,6 +8,7 @@ from invoicing.application.due_index import epoch_ms
 from invoicing.application.outbox.outbox_effect import OutboxEffect
 from invoicing.application.series.series_document import SeriesDocument
 from invoicing.application.series.series_updates import update_document
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
 from invoicing.application.signing.signing_error import SigningError
@@ -105,6 +106,10 @@ class SignInvoice:
         if not isinstance(access_key, str) or not isinstance(admission_key, str):
             raise SigningError(SigningErrorCode.ACCESS_KEY_MISSING)
         validate_access_key(access_key, document)
+        try:
+            CustodyPolicy.read(header.attributes)
+        except ValueError:
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH) from None
         previous = self._archive.read(progress, access_key)
         if previous is not None:
             return previous

@@ -19,6 +19,7 @@ from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
 from invoicing.application.series.series_claims import SeriesClaims
+from invoicing.composition.production_pilot import PILOT_ISSUER
 from invoicing.composition.runtime import S3_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
 from invoicing.handlers.batch_handler import BatchHandler
@@ -53,6 +54,7 @@ def _api() -> tuple[Runtime, M2mHandler]:
     return runtime, M2mHandler(
         ClientAccess(runtime.store, runtime.clock),
         runtime.environment,
+        pilot_issuer=runtime.settings.get(PILOT_ISSUER),
         invoice=InvoiceHandler(service, _invoice_fields, _invoice_mapper(runtime)),
         document_actions=DocumentActionHandler(
             ActionAdmission(

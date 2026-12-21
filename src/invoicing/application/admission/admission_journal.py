@@ -17,6 +17,7 @@ from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.retention_window import INITIAL_RETENTION
 from invoicing.application.document_actions.action_request import ActionRequest
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.domain.batch_row import row_document_id
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
@@ -39,17 +40,19 @@ class AdmissionJournal:
         stored = self._objects.get(f"{admission_prefix(target, key)}/anchor.json")
         if stored is None:
             return None
-        match _record(stored.content):
+        record = _record(stored.content)
+        if not isinstance(record, dict):
+            raise AdmissionError(UNAVAILABLE)
+        match record:
             case {
                 "id": str(identifier),
                 "hash": str(digest),
                 "activationGeneration": int(generation),
-                **remaining,
             } if type(generation) is int:
-                client = remaining.get("clientId")
-                reference = remaining.get("businessKey")
-                operation = remaining.get("operation")
-                revision = remaining.get("baseRevision")
+                client = record.get("clientId")
+                reference = record.get("businessKey")
+                operation = record.get("operation")
+                revision = record.get("baseRevision")
                 return AdmissionAnchor(
                     identifier,
                     digest,
@@ -58,6 +61,7 @@ class AdmissionJournal:
                     reference if isinstance(reference, str) else None,
                     operation if isinstance(operation, str) else None,
                     revision if type(revision) is int else None,
+                    _custody(record),
                 )
             case _:
                 raise AdmissionError(UNAVAILABLE)
@@ -124,6 +128,7 @@ class AdmissionJournal:
             "issuerId": request.scope.issuer_id,
             "clientId": request.scope.client_id,
             "activationGeneration": generation,
+            **request.scope.custody.fields(),
         }
         key = f"{admission_prefix(request.scope.target, request.admission_key)}/anchor.json"
         try:
@@ -146,6 +151,7 @@ class AdmissionJournal:
             request.business_reference,
             request.operation,
             correction.base_revision if correction else None,
+            request.scope.custody,
         )
 
     def decision(self, target: AdmissionTarget, key: str) -> AdmissionDecision | None:
@@ -206,6 +212,13 @@ class AdmissionJournal:
 
 def admission_prefix(target: AdmissionTarget, admission_key: str) -> str:
     return f"admissions/{target.environment}/{target.issuer_id}/{admission_key}"
+
+
+def _custody(fields: dict[str, JsonValue]) -> CustodyPolicy:
+    try:
+        return CustodyPolicy.read_evidence(fields)
+    except ValueError:
+        raise AdmissionError(UNAVAILABLE) from None
 
 
 def _record(content: bytes) -> JsonValue:

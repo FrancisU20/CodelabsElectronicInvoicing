@@ -57,7 +57,7 @@ def access(scope: CertificationScope, api_id: str | None) -> Grant:
                 }
             },
         ),
-        *_children(root, api_id),
+        *_children(root, api_id, scope.region),
     )
 
 
@@ -112,7 +112,7 @@ def _pool(scope: CertificationScope) -> list[CertificationStatement]:
     ]
 
 
-def _children(root: str, api_id: str | None) -> list[CertificationStatement]:
+def _children(root: str, api_id: str | None, region: str) -> list[CertificationStatement]:
     if api_id is None:
         return []
     if not fullmatch("[a-z0-9]{10}", api_id):
@@ -122,6 +122,11 @@ def _children(root: str, api_id: str | None) -> list[CertificationStatement]:
     ]
     return [
         allow("apigateway:POST", paths),
+        allow(
+            "apigateway:TagResource",
+            f"{root}/{api_id}/stages",
+            {"StringEquals": {"aws:RequestedRegion": region}},
+        ),
         allow("apigateway:GET apigateway:PATCH apigateway:DELETE", [f"{path}/*" for path in paths]),
     ]
 

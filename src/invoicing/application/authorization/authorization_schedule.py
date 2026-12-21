@@ -36,19 +36,21 @@ class AuthorizationSchedule:
         self._settings = settings
         self._observer = observer
 
-    def defer(self, state: AuthorizationState, now: datetime) -> OutboxEffect:
+    def defer(
+        self, state: AuthorizationState, now: datetime, *, blocked_until: int | None = None
+    ) -> OutboxEffect:
         current = epoch_ms(now)
         alert_at = _integer(state, ALERT_AT, state.base + self._settings.alert_after // MILLISECOND)
         escalate_at = _integer(
             state, ESCALATE_AT, state.base + self._settings.escalate_after // MILLISECOND
         )
-        queries = _integer(state, QUERY_COUNT, 0) + 1
+        queries = _integer(state, QUERY_COUNT, 0) + int(blocked_until is None)
         warn = ALERTED_AT not in state.header.attributes and current >= alert_at
         escalate = ESCALATED_AT not in state.header.attributes and current >= escalate_at
-        deadline = epoch_ms(
-            now
-            + self._settings.interval(queries, escalate or ESCALATED_AT in state.header.attributes)
-        )
+        deadline = blocked_until
+        if deadline is None:
+            escalated = escalate or ESCALATED_AT in state.header.attributes
+            deadline = epoch_ms(now + self._settings.interval(queries, escalated))
         if ALERTED_AT not in state.header.attributes and not warn:
             deadline = min(deadline, alert_at)
         if ESCALATED_AT not in state.header.attributes and not escalate:
@@ -57,6 +59,26 @@ class AuthorizationSchedule:
             **({ALERTED_AT: current} if warn else {}),
             **({ESCALATED_AT: current} if escalate else {}),
         }
+        if blocked_until is not None and not markers:
+            return OutboxEffect(retry_at=deadline)
+        schedule: dict[str, int] = {
+            NEXT_POLL: deadline,
+            QUERY_COUNT: queries,
+            ALERT_AT: alert_at,
+            ESCALATE_AT: escalate_at,
+            **markers,
+        }
+        return self._record(state, now, schedule, markers)
+
+    def _record(
+        self,
+        state: AuthorizationState,
+        now: datetime,
+        schedule: dict[str, int],
+        markers: dict[str, int],
+    ) -> OutboxEffect:
+        deadline = schedule[NEXT_POLL]
+        queries = schedule[QUERY_COUNT]
         status = state.document.status
         if status != FiscalStatus.RECONCILING:
             status = FiscalStatus.apply(
@@ -64,16 +86,7 @@ class AuthorizationSchedule:
             )
         change = StatePatch(
             state.header.key,
-            StateChanges(
-                assign={
-                    "fiscalStatus": status,
-                    NEXT_POLL: deadline,
-                    QUERY_COUNT: queries,
-                    ALERT_AT: alert_at,
-                    ESCALATE_AT: escalate_at,
-                    **markers,
-                }
-            ),
+            StateChanges(assign={"fiscalStatus": status, **schedule}),
             (state.condition(absent=frozenset(markers)),),
         )
         feed = (
@@ -95,14 +108,9 @@ class AuthorizationSchedule:
             "Authorization reconciliation escalated",
             extra={
                 "documentId": progress.identifier,
-                "issuerId": progress.target.issuer_id,
                 "fiscalEnvironment": progress.target.environment,
-                "accessKey": state.access_key,
                 "revision": progress.revision,
                 "attemptId": state.attempt_id,
-                "signedKey": state.signed.key,
-                "requestKey": f"{state.attempt_path}.request.json",
-                "resultKey": f"{state.attempt_path}.result.json",
                 "queryCount": queries,
             },
         )

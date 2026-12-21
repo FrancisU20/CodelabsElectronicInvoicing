@@ -2,6 +2,15 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §5.1 §7.3 §8 ADR 004 | `SoapCircuit`, `SoapLimiter`, `DispatchCompletion`, `AuthorizationPoller` | `test_three_issuers_share_recovery_probes_without_blocking_authorization`, `test_repeated_outage_backs_off_to_five_minutes`, `test_late_probe_result_cannot_change_the_replacement_lease`, `test_open_circuit_preserves_escalation_without_counting_a_query`, `test_receipt_timeout_and_authorization_outage_recover_without_resending`, `test_conflicting_failure_replay_keeps_exactly_one_successor_request`, `test_unreadable_compressed_response_is_uncertain` | #77 |
+| §7.1 §8 · Acuse de cola | `OutboxIntent.retry_persisted`, `intent_batch.consume` | `test_retry_distinguishes_publication_from_persisted_work`, `test_consume_shortens_visibility_of_early_unpersisted_retries` | #77 |
+| §5.1 §7.2 §7.3 ADR 014 P-14(f) | `SoapReceiver`, `AttemptResult`, `DispatchCompletion`, `SeriesEvidence` | `test_processing_receipt_requires_signed_access_key`, `test_processing_receipt_advances_once_before_delayed_authorization`, `test_reconcile_codes_keep_the_turn_even_with_other_returned_codes`, `test_restore_reconciles_an_already_authorized_correction_as_done` | #77 |
+| §1.1 §11 · Único dev y auditoría | `infra/app.py`, `infra/ci_oidc_stack.py` | `test_default_dev_contains_only_audit_and_deployment_identity`, `test_existing_trail_omits_dev_audit_stack`, `test_dev_role_isolate_deploy_permissions_from_prod_and_evidence` | #77 |
+| §9 §11 · Seguimiento en dev-celcer | `CelcerReadAuth`, `_sample_control`, `_throttle_alarms` | `test_celcer_read_auth.py`, `test_scheduled_celcer_skips_mail_sampling_and_keeps_reconciliation`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §11 · Alertas de dev | `infra/stage2_alarms.py` | `test_brevo_reconciliation_alarm_requires_capacity`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §1.1 §7.3 §9 ADR 013 | [Dev fiscal](decisions/dev_celcer.md), Runtime, Stage2Stack, CertificateScope | `test_dev_celcer.py`, `test_dev_celcer_stack.py` | #77 |
+| §7.4 · Procedencia PITR | [#225](../reports/issue-225.md), RestoreEvidence y DynamoTableRecovery | `test_restore_reuses_creation_proof_after_summary_disappears`, `test_validate_rejects_unproven_or_replaced_destination` | #225 |
+| §4.1 §6.1 §7.3 §7.4 §9 P-11 | [A5](decisions/feed_sequencing.md), `stage_events`, `FeedProjector`, `TableRestore` | `test_feed_sequencer.py`, `test_restore_table.py`, `test_stage2.py` | #175 |
 | §1.1 | `infra.stage2_target`, `infra.pilot_api`, `infra.stage2_queues` | `tests/unit/infrastructure/test_certification_pilot.py` | T3.12 · #77 |
 | §2.2 | `access_key.AccessKey.encode` | `tests/unit/test_access_key.py` | T0.2 |
 | §2.2 | `civil_date.civil_date` | `tests/unit/test_civil_date.py` | T0.2 |
@@ -88,6 +97,10 @@
 | §4.1, §7.1, §7.2, §9, §17 P-10 | `AdmissionJournal`, `AdmissionState`, `SeriesTurns` | `test_admission_persists_the_same_client_in_the_header_and_recovery_anchor`, `test_blocked_client_is_retried_before_taking_the_turn`, `test_missing_client_binding_blocks_without_claiming`, `test_revocation_does_not_strand_an_already_written_claim` | T2.9 |
 | §9, §17 P-07 y P-10 | `M2mHandler`, `TokenClaims`, `ClientAccess`, `ScopedXmlSigner` | `test_document_routes_hide_cross_issuer_existence`, `test_feed_routes_deny_other_issuer`, `test_signer_checks_active_version_and_fingerprint_on_a_warm_instance`, `test_token_validation_contract`, `test_each_route_requires_its_scope`, `test_gateway_claims_are_required_even_when_headers_supply_a_client`, `test_expired_profile_cache_is_not_reused_when_strong_read_fails` | T2.9 |
 | §1.1, §17 P-06 | Generación fiscal fijada y aislamiento de destinos | `test_certification_bulk_intent_stays_in_certification_after_promotion`, `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` | T3.4 · simulación local |
+| §1.1, §9, §10.4, §11 | `check_pilot_template` | `test_pilot_preflight_identifies_disabled_release_components`, `test_pilot_preflight_requires_the_mapping_of_the_expected_function` | #259 |
+| §10.3, §10.5 | `NoticeEmailTemplate` | `test_credit_note_keeps_base_email_without_pinning_an_invoice_template` | #259 |
+| §6, §9, §17 P-10 | `M2mHandler`, `DownloadUrls`, `BatchUploads` | `test_signed_url_lifetime_includes_authorization_reads` | #259 |
+| §10.1, §10.4, invariante 12 | `GuardedEmailSender` | `test_missing_ses_sender_requires_an_available_fallback` | #259 |
 | §6, §9, §17 P-10, invariante 10 | `M2mHandler`, `DownloadUrls`, `S3DownloadUrlSigner` | `test_blocking_denies_new_download_despite_warm_api_cache`, `test_download_refuses_when_artifact_lookup_consumes_full_lifetime`, `test_download_bypasses_warm_issuer_permission_cache`, `test_authorized_download_only_uses_the_current_revision`, `test_s3_presigns_the_exact_version_without_response_caching` | T2.9 |
 | §9, §10.3, §10.6 | `DeliveryWorker`, `DeliverySource`, `DownloadUrls` | `test_authorized_ride_archived_without_recipient`, `test_ride_selection_never_falls_back_after_definitive_result`, `test_ride_with_invalid_digest_is_not_presigned` | T2.9 |
 | §4.1, §7.1, §9, §17 P-10 | `AdmissionJournal.anchor`, `ClientAccess.profile`, `SeriesTurns` | `test_post_recovers_same_document_after_interruption`, `test_client_without_profile_blocks_without_claiming`, `test_client_check_failure_retries_with_its_own_metric` | T2.9 · revisión |
@@ -180,6 +193,12 @@
 | §2, §4.1, §6.2 | 03 · Domicilio obligatorio, solo 05/06, rechazo de RUC y campos de comprador sin anclaje (#81), causal, pagos, fecha local y replay | `test_settlement_policy_before_anchor`, `test_settlement_midnight_and_replay` |
 | §2, §7.2, §7.3 P-05 | XSD, firma, serie, corrección e identidad previa | `test_settlement_schema_signature_series_and_ride`, `test_settlement_correction_preserves_identity`, `test_debit_xml_bytes_remain_unchanged` |
 | §10.3, §10.5 | Entrega de XML y PDF o archivo físico | `test_settlement_uses_shared_delivery` |
+
+### RIDE con plantilla de emisor · #97
+
+| Sección | Comportamiento | Pruebas |
+| --- | --- | --- |
+| §9, §10.5 | Marca, autorización, información adicional, detalle y valores de las familias 03 a 07. Paginación y plantilla de la factura 01. | `test_branded_ride_keeps_the_family_details`, `test_codelabs_ride_paginates_a_long_payment_section` |
 
 ## Etapa 4 · Lotes
 
@@ -366,6 +385,7 @@
 | §4.1, §6.2, §7.4, §7.5, §17 P-02(d) · T5.5 | PITR antes y después de la reserva, activación única, identidad y contadores en individual, línea y manifiesto fijado. Rechazo de dueño, recurso o hash ajenos incluso en ACTIVE | `test_restore_activates_committed_admissions_once_without_client`, `test_restore_rechecks_active_reservation_before_advancing_cursor` |
 | §4.1, §6.2, §7.2, §7.4, §17 P-02(e) · T5.6 | Abandono de A, recuperación de B y un avance de serie en tres variantes. Conservar SUPERSEDED, bloquear ante doble commit o ausencia de evidencia y comprobar dueño y estado al borrar | `test_restore_activates_the_committed_winner_after_abandonment`, `test_restore_preserves_superseded_owner_decision`, `test_restore_blocks_when_the_owner_cannot_be_released`, `test_restore_release_is_conditional_at_write_time`, `test_restore_owners_gate_rechecks_the_winner_without_repairing_it` |
 | §5.1, §7.2–4, §17 P-05 · T5.7 | Serie restaurada antes del 1042, permiso pendiente en competencia con 1043, revisión autorizada y bloqueo ante evidencia incompleta | `test_restore_rebuilds_the_pending_correction_before_racing_the_next_turn`, `test_restore_reconciles_an_already_authorized_correction_as_done`, `test_restore_does_not_qualify_a_series_without_last_dispatch_evidence` |
+| §6.2, §7.4, §17 P-09 · #259 | Anulación con resultado anterior o simultáneo a la solicitud. Una referencia huérfana impide finalizar la recuperación. | `test_restore_cancellation_result_requires_its_request`, `test_restore_note_cancellation_releases_balance_before_invoice_cancellation` |
 | §6.2, §7.4, §17 P-09 · T5.8 | Día 30 y PITR, referencias de corrección, reentrega, anulación y dos variantes de lote. Replay con dos claves, rechazo de cambios y recuperación desde antes de la factura con evidencia fiscal | `test_document_references_replay_at_day_thirty_and_after_restore`, `test_batch_references_replay_at_day_thirty_and_after_restore`, `test_correction_restores_from_before_the_original_admission` |
 
 ### T4.21
@@ -390,6 +410,7 @@
 | §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
 | §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
 | §7.4, §17 P-05 | El avance del cursor restaurado reactiva una fila en espera una sola vez | `test_restored_cursor_rearms_a_waiting_bulk_row_once` |
+| §7.1, §7.2, §7.4, §17 P-05 | Cerrar una intención fiscal sustituida solo si la cabecera confirma la revisión superior del mismo emisor y ambiente dentro de la transacción | `test_restored_turn_finishes_only_the_superseded_revision`, `test_restored_turn_rechecks_the_superseding_header_at_commit`, `test_turn_without_proof_of_a_newer_revision_stays_retryable` |
 | §7.1, §7.2 | Conflicto del titular con el primer vigilante activo durante dos ciclos | `test_conflict_does_not_duplicate_the_active_gap_watcher` |
 
 ### T4.20
@@ -421,3 +442,128 @@
 | §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
 | §7.3, §8 | Reaplicar el resultado tras un conflicto y liberar ambos espacios sin repetir SOAP | `test_feed_conflict_after_reception_resumes_without_resending` |
 | §7.3, §8 | Publicación pendiente, conflicto en la segunda recepción y finalización en la tercera sin repetir SOAP | `test_feed_conflict_after_pending_publication_resumes_without_resending` |
+| §4.1, §9 | Admisión gestionada, repetición histórica sin escrituras y rechazo de altas históricas | `test_admission_pins_managed_policy_and_replays_after_custody_change`, `test_historical_admission_replays_without_new_writes`, `test_admission_refuses_archived_custody_before_anchor` |
+| §9 | Política del documento y del perfil antes de acceder al certificado. Verificación del contenido firmado contra el original | `test_signer_rejects_changed_or_invalid_custody_before_key_access`, `test_signed_invoice_requires_the_original_content_and_registered_certificate` |
+| §4.1, §7.1, §9 | Propagación de la versión admitida del lote a la fila | `test_import_keeps_the_admitted_custody_version_on_each_document` |
+| §7.4, §9 | Detención de la restauración ante divergencia de custodia entre el anchor y el encabezado | `test_restore_rejects_custody_different_from_the_committed_anchor` |
+| §4.1, §7.5 | Reanudación del barrido de admisiones y paginación de versiones de S3 con ambos marcadores | `test_versions_resumes_admissions_and_follows_both_pagination_markers` |
+| §4.1, §9 | Reserva condicional contra el perfil y la huella | `test_pause_between_read_and_reservation_prevents_stale_write`, `test_admission_rejects_invalid_legacy_fingerprint` |
+| §9 | Acreditación, renovación, vencimiento, aislamiento y revocación | `test_management_requires_separate_grants_and_fresh_scope`, `test_renewal_preserves_the_existing_custody_version`, `test_renewal_requires_independent_approval_and_blocks_enrollment_replay`, `test_expiring_certificate_is_still_monitored`, `test_legacy_uppercase_fingerprint_cannot_be_reactivated_after_revocation`, `test_custody_only_grants_administration_to_a_dedicated_client` |
+| §7.2, §7.3, §9 | Firma gestionada en seis familias, corrección y bloqueo de firmas históricas | `test_managed_signer_receives_only_the_expected_content_for_each_family`, `test_correction_freezes_new_revision_without_repeating_original_reception`, `test_historical_header_cannot_reuse_an_archived_signature` |
+
+## #115 · Límite por lote y continuidad histórica
+
+§4.1, §6.2, §7.4 y §17 P-15 · [Decisión](decisions/batch_limit.md). En línea se verifica con `test_batch_inline_row_limit`. Por archivo, `tests/acceptance/test_batch_limit.py` cubre 500, 501, anclaje sin decisión y repetición histórica por ambas claves tras restauración. La selección del corte en 250 se verifica en `test_batch_load.py` y `test_batch_infrastructure.py`. La evidencia de AWS requiere una ejecución independiente.
+
+## #232 · Destino único y límite de retorno
+
+§7.4 y §17 P-02, P-12 · [Diseño de conmutación](../reports/issue-232.md). En `tests/acceptance/test_restore_switch.py` se comprueba la dependencia de C2, la aprobación inmutable y la reanudación de SWITCH. El verificador de aplicación exige nueva observación, identidad física vigente, correo sin caché y aprobación ligada al plan incluso tras completar el paso. El control de retorno exige cero compromisos, escrituras y efectos pendientes. La conmutación efectiva sigue pendiente.
+
+§7.4 y §17 P-12 · `test_switch_package.py` contrasta el paquete de Stage 2, funciones y asignaciones paginadas. `test_restore_table.py` comprueba que el stream sigue ligado al destino. `test_restore_switch.py` verifica que dos inventarios coincidentes pero incompletos no autorizan la operación, registra fallos de lectura y exige el plan aprobado y correo pausado para el retorno.
+
+§7.4 y §17 P-12 · `test_switch_package.py` verifica la generación efectiva, versiones calificadas y consumidores ajenos del origen y destino. `test_restore_switch.py` comprueba que se entrega el origen y el inventario aprobado al verificar el cambio y el retorno. La exclusión de escrituras en vuelo exige evidencia operativa independiente.
+
+§7.1, §7.4 y §17 P-05 · `test_rehearsal_writer.py` verifica el rechazo atómico de una generación retirada. `test_restore_table.py` cubre deriva de TTL y rotación al reanudar. `test_restore_series.py` verifica cobertura del ERP, cuarentena congelada, destino de escritura y vinculación del diario al reanudar.
+
+§7.4.6 y §10.5 · P-03 · `test_restore_deliveries.py` comprueba una nueva recuperación después del único sucesor marcado, la reconstitución condicionada de la intención, el bloqueo si desaparece el respaldo del intento original o del sucesor y la conservación de una entrega terminal bajo repetición.
+
+§6.1 y §7.4 · `test_feed_sequencer.py` contrasta límites efectivos de 99 y 100 acciones y la condición de generación en la adquisición y la publicación. `test_restore_table.py` comprueba pérdida de respuesta de la primera solicitud, cambio de modo al reanudar, restricción del origen y revocación ante fallo de validación física. También verifica la revocación ante fallos de inventario, series, aprobación y pérdida de evidencia al solicitar el almacén. `test_restore_switch.py` comprueba la generación del escritor antes de aprobar, al reanudar y al retornar, así como el rechazo tras perder la constancia de validación y reiniciar.
+
+§7.4 y §12 · [Base pasiva de recuperación](decisions/rehearsal_foundation.md). `test_rehearsal_foundation.py` limita el inventario a almacenamiento cifrado sin tráfico. `test_rehearsal_writer.py` verifica las escrituras de aplicación y catálogo en origen y copia, la separación de ambientes, el rechazo de un destino cualificado sin identidad y el bloqueo del identificador heredado. La prueba del servicio ordinario conserva el presupuesto de escritura sin condición adicional.
+
+§1.1 y §7.4 · `test_rehearsal_simulators_are_disconnected_and_partitioned` verifica dos simuladores con concurrencia cero, URL protegida, recursos propios y restricciones de partición diferenciadas. La evidencia del origen vacío y la separación de la preparación frente a las compuertas constan en [T5.15](../reports/T5.15.md).
+
+§1.2 y §7.4 · `test_simulator_rehearsal_execution_is_scoped_to_the_reviewed_package` y `test_simulator_execution_rejects_invalid_rehearsal_asset` cubren el activo exacto, la autorización de URL del SRI simulado y los límites del rol de despliegue aislado.
+
+§7.4 · `test_rehearsal_workers.py` comprueba la separación de las 18 funciones vinculadas y dos sin tabla, roles sin escritura, asignación única apagada, rechazo de una ruta de otra cuenta, región u origen, y rechazo del ensamblado pasivo como evidencia de SWITCH.
+
+§7.4 · `test_switch_package_requires_the_independently_bound_copy`, `test_live_worker_must_match_the_copy_even_after_rebinding` y `test_recovery_stream_rejects_replacement_under_the_same_name` comprueban el vínculo de la copia aislada, la generación de trabajadores, el stream, la identidad efectiva y la sustitución de una tabla conservando el nombre. La plantilla pasiva sigue excluida de SWITCH.
+
+§7.4 · `test_replacement_revokes_writers_before_switch_on_resume_and_return` recorre el orquestador con una recuperación sintética. Rechaza una clave de generación distinta, comprueba la identidad antes de registrar la aprobación, alcanza el cambio con el destino correcto y rechaza la reanudación y el retorno tras sustituirlo. Comprueba además la revocación de la referencia de escritura.
+
+§7.4 · `test_transport_segregates_each_run_without_consumers_or_grants` y `test_transport_rejects_missing_or_reused_identity` verifican inventarios disjuntos, TLS, cifrado, restricciones de cada cola de fallos, ausencia de conexiones y denegación de acciones de mensajes durante la preparación.
+
+§7.4 · `test_contained_copy_changes_only_the_stream_contract`, `test_contained_template_rejects_drift` y `test_live_containment_rejects_drift` verifican el vínculo de la copia, las reservas a cero, la posición inicial y la ausencia de variables imprevistas en la preparación del cambio.
+
+§7.4 · `test_concurrent_approvals_execute_freeze_once`, `test_interrupted_completion_never_repeats_the_effect`, `test_status_reads_claim_between_strong_reads`, `test_validation_requires_matching_freeze_and_destination` y `test_return_requires_its_own_authorization_and_completed_switch` cubren el consumo condicional, la reanudación y la secuencia de autorizaciones del custodio. `test_owner_signature.py` verifica el contrato local del verificador y la exigencia de revocaciones.
+
+§7.4 · `test_premature_freeze_does_not_reserve_authorization` y el caso `missing_table` de validación comprueban que una solicitud prematura deja libre la reserva. `test_return_orders_checks_before_single_effect` exige verificar el retorno antes de su único efecto, incluso ante una interrupción al registrar el cierre.
+
+§1.1 y §7.4 · `test_same_cut_simulators_separate_state_receipts_and_writers` contrasta dos ejecuciones del mismo origen y `test_rehearsal_rejects_missing_or_reused_simulator_identity` exige identificadores distintos y no nulos. Alcance limitado a síntesis pasiva.
+
+§7.4 · `test_custodian_enrollment.py` verifica la huella independiente, la vigencia, el rechazo de archivos inseguros, la publicación única de firmantes y constancia y la reproducción del instalador. La prueba de posesión no acredita permisos de operación.
+
+§1.1, §7.1 y §7.4 · `test_rehearsal_routes.py` contrasta dos ejecuciones con inventarios separados, compara las plantillas sin las variables adicionales y rechaza configuraciones cruzadas de productores, consumidores y fallos. `test_rehearsal_events.py` verifica las colas de publicación y el origen de todo el lote antes del primer efecto sobre intenciones o eventos. Véase el [procedimiento de inventario](../runbooks/restore.md#inventario-de-rutas-antes-del-cambio-de-copia).
+
+## #259 · Aislamiento multiempresa en dev Celcer
+
+| Secciones | Comportamiento | Pruebas |
+|---|---|---|
+| §4.1, §6.2, §7.4, §8 | Reserva conjunta, exceso, abandono, repetición y restauración sobre el techo | `test_batch_limit.py`, `test_batch_rows.py` |
+| §7.2, §7.3, §8 | Permisos de recepción y autorización, liberación, demanda simultánea, caducidad y carrera | `test_soap_limiter.py`, `test_processing_receipt_advances_once_before_delayed_authorization` |
+| §7.1, §8 | Espera de caja en segundos enteros según posición, operación y demanda masiva | `test_checkout_retry_uses_whole_windows_and_respects_bulk_demand`, [medición local](../reports/issue-259-checkout-dispatch.md) |
+| §1.1, §6.1, §7.1, §8 | Filtro del publicador solo en dev Celcer. Intenciones pendientes, proyección y métricas | `test_celcer_stream_preserves_pending_intents_feed_and_transition_metrics`, `test_stream_filter_excludes_other_deployments`, `test_outbox_recovers_expired_claim_after_queue_failure`, `test_stream_replays_a_group_once`, `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, [medición de volumen](../reports/issue-259-volume-cost.md) |
+| §5.1, §7.1, §8 | Prioridad por vencimiento dentro del emisor, colisión y caducidad | `test_earliest_authorization_keeps_issuer_turn_across_attempts`, `test_newer_poll_cannot_renew_an_absent_owner` |
+| §5.1, §6.1, §7.1, §8 | Un conflicto antes de consultar permite reconstruir una vez el evento y los contadores con las condiciones originales. Si persiste se difiere sin llamar al SRI | `test_pending_authorization_concurrent_sale_preserves_poll_window`, `test_pending_authorization_write_conflict_rechecks_once` |
+| §5.1, §8 | Cupo local sin falsa conciliación y con alertas para incertidumbre previa | `test_local_quota_preserves_authorization_state_and_alerts`, `test_open_circuit_preserves_escalation_without_counting_a_query` |
+| §17 P-09, P-14 y P-15 parciales | 20 lotes simultáneos, caja y código 70 | [Carga conjunta y controles locales](../reports/issue-259-extreme-load.md) |
+| §5.1, §9 | Escalamiento sin clave fiscal ni rutas de objetos en el registro | `test_escalation_correlates_by_document_without_fiscal_or_storage_keys` |
+| §7.1, §8, §10.4 | Plazos y cursores separados, atraso, página reciente llena y reanudación | `test_reconciliation_window.py`, `test_reconciliation_round.py`, `test_recent_due_page_reads_bounded_range_in_reverse_order` |
+| §17 P-09 y P-15 parciales | 4 × 2.500, carga desigual, replays y caja en memoria | [Mediciones y límites](../reports/issue-259-dev-isolation.md) |
+
+### #197 · Recuperación con grupos reservados
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §7.1, §8 | Otra empresa ocupa el recorrido ascendente y la página reciente | `test_other_issuer_gets_both_modes_in_first_round_despite_ten_thousand_overdue` |
+| §4.1, §6.2 | Activación con otra identidad, ausencia de grupo y repetición | `test_bulk_header_and_import_share_the_issuer_group_after_activation`, `test_unassigned_issuer_keeps_checkout_and_replay_but_cannot_open_another_batch` |
+| §7.4 | Cambio de grupo durante PITR o restauración de un emisor previo | `test_restoring_celcer_requires_the_same_issuer_groups_after_restart`, `test_committed_manifest_outside_current_assignment_recovers_in_bulk` |
+| §1.1, §9 | Asignación incoherente entre funciones o número de grupos incorrecto | `test_recovery_assignment_reaches_dev_writers_without_exposing_issuer_names`, `test_reconciler_validates_issuer_groups_before_initializing_clients`, `test_invalid_bulk_assignment_blocks_synthesis` |
+
+### #259 · Activación y reversión de capacidad
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §4.1, §7.1, §8 | Un saldo obsoleto sustituye una autorización nueva o pierde dos cambios opuestos | `test_authorization_during_cutover_invalidates_old_count_without_blocking_dispatch`, `test_offsetting_corrections_revoke_the_inventory_even_without_a_net_change` |
+| §4.1, §7.4, §7.5 | Reserva no decidida, divergencia y ausencia prematura de la decisión | `test_uncommitted_owner_is_counted_until_abandonment`, `test_counter_discrepancy_cannot_open_capacity`, `test_missing_decision_is_accepted_only_after_verified_batch_retention` |
+| §7.1, §8 | Reversión con operación anterior o admisión duplicada | `test_suspension_keeps_replays_and_requires_a_fresh_count_before_reopening`, `test_renewing_suspension_fences_an_unapplied_activation_across_rollback` |
+| §1.1, §8 | Desplegar el lector sin exigir un saldo prematuro | `test_first_deployment_reads_both_lanes_without_requiring_capacity_from_writers` |
+
+### #259 · Lectura de controles del conciliador
+
+| Secciones | Riesgo | Prueba |
+|---|---|---|
+| §7.1, §8, §10.4 | Omitir posiciones de trabajo o vigilancia ante un error o una página incompleta | `test_dev_group_reads_checkpoints_once_and_preserves_all_due_queries` |
+| §7.1, §8 | Omitir un turno entre minutos o repetirlo por una lectura anterior | `test_group_snapshot_cannot_repeat_a_competing_visit_or_skip_the_following_minute`, `test_group_handles_a_previous_minute_owner_finishing_after_the_snapshot` |
+| §1.1, §9 | Ampliar acceso a otras cuentas o consumidores | `test_only_dev_celcer_reconciler_can_query_certification_checkpoints` |
+
+## Entrega de dev Celcer · ADR 013 y #259
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §10.6 | Permitir varios destinos, un emisor sin grupo o perder alarmas SES | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
+| §10.2, §10.4 | Desviar correo, aceptar eventos ajenos o consultar otro catálogo | `test_celcer_ses_closure_defers_only_the_allowed_pair`, `test_ses_only_ingress_rejects_webhook_and_foreign_topic`, `test_celcer_delivery_only_builds_ses_for_matching_catalog`, `test_scoped_catalog_ignores_another_issuer_before_lookup` |
+
+## Preparación de un emisor · ADR 015
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §11 | Mezclar ambientes, privilegios o credenciales y abrir admisión prematuramente | [Plantilla y mutaciones de configuración](../../tests/unit/infrastructure/test_production_pilot.py) |
+| §4.1, §9 | Activar una admisión pendiente desde una consulta o aceptar un token con escritura | [Pruebas de acceso del piloto](../../tests/acceptance/test_m2m_security.py) |
+| §1.1, §8, §9, §10.2 | Consumir mensajes ajenos, desviar correo o perder el diseño durante la contingencia | [Orígenes, consumidores y envío](../../tests/unit/composition/test_pilot_bindings.py) |
+| §8, §11 | Perder la asignación del lote o reabrir el escritor anterior al restaurar | [Recuperación con tablas ficticias](../../tests/unit/adapters/test_pilot_recovery.py) |
+
+## #259 · Corte del piloto y custodia de Codelabs
+
+| Sección | Comprobación | Evidencia local |
+|---|---|---|
+| §7.4, §17 P-12 | Validar la ruta del publicador y el grupo aprobado en el cambio y la evaluación del retorno | `test_pilot_topology_verifies_the_approved_route`, `test_completed_switch_rejects_changed_writer_on_resume_and_return` |
+| §8, §11, ADR 015 | Rechazar la pérdida o el desplazamiento del grupo antes de operar | `test_pilot_requires_its_original_recovery_group_before_io` |
+| §10.2, §10.4, §17 P-13 | Control de pausa en las tres funciones de correo. Bloqueo de reactivación de otro emisor | `test_preflight_rejects_missing_operating_controls`, `test_mail_reactivation_rejects_another_issuer_before_reputation_access` |
+| §7.4, §17 P-12, ADR 015 | Rechazar un expediente de otro ambiente, generación ausente o grupo inválido antes del PITR. Mantener el control del escritor en la transacción y el feed inmediato | `test_pilot_rejects_inconsistent_recovery_before_pitr`, `test_pilot_restoration_preserves_writer_condition_and_group_with_immediate_feed` |
+| §1.1, §7.1, §11, ADR 015 | Rechazar el mensaje de otro emisor antes de consultar la intención. Registrar la métrica y reintentar solo el registro ajeno, incluso sin fila o con emisor distinto. | `test_pilot_retries_foreign_intent_without_blocking_its_neighbor` |
+| §7.4, §11, ADR 015 | Cotejar generación y grupo al reanudar y ante retorno. Rechazar indicadores de ensayo en el piloto | `test_pilot_package_rejects_a_substitute_generation_key_and_rebound_inventory`, `test_pilot_rechecks_recovery_group_on_resume_and_return`, `test_pilot_topology_verifies_the_approved_route` |
+| §1.1, §7.1, §7.4, §17 P-12 | Rechazar un ambiente cruzado y un publicador sin la regla de pendientes, inicio desde el historial o respuesta por registro en el piloto | `test_pilot_topology_verifies_the_approved_route`, `test_pilot_topology_rejects_filter_loss_after_package_approval`, `test_pilot_package_rejects_an_incomplete_publisher`, `test_preflight_rejects_a_publisher_without_pending_intents` |
+| §7.1, §7.4, §11, ADR 015 | Excluir al escritor anterior, separar recuperación de aplicación y limitar permisos al control transaccional | `test_writer_transfer_fences_prepared_transactions_in_both_directions`, `test_pilot_write_checks_the_approved_table_and_generation_atomically`, `test_only_pilot_writers_can_check_the_control_in_a_transaction` |
+| §7.4, §17 P-12 | Rechazar otra identidad o ejecución y bloquear el cambio o el retorno ante un control incoherente | `test_pilot_switch_rejects_unrelated_writer_before_approval`, `test_pilot_rejects_an_unsafe_writer_during_switch_or_return` |
+| §7.4, §11, §17 P-12, ADR 015 | Mantener tabla, índice, roles y stream del piloto en la misma ruta y bloquear consumidores residuales | `test_pilot_routes_every_table_consumer_and_permission_to_the_restored_stream`, `test_pilot_preflight_rejects_a_mixed_table_route`, `test_pilot_rejects_a_foreign_restored_stream`, `test_pilot_rejects_writers_that_can_change_their_own_control`, `test_pilot_package_rejects_drift_in_worker_access`, `test_pilot_topology_rejects_reassigned_publisher_role`, `test_pilot_rejects_a_consumer_left_on_the_source_stream`, `test_pilot_rejects_a_new_stream_on_the_same_table` |

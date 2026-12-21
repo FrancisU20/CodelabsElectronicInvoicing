@@ -11,6 +11,8 @@ from invoicing.application.restore.restore_orchestrator import RestoreOrchestrat
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.series_evidence import SeriesEvidence
+from invoicing.application.restore.series_inventory import RECONCILED_RUN as RECONCILED_RUN
+from invoicing.application.restore.series_inventory import bind_ledgers
 from invoicing.application.restore.verified_dispatch import VerifiedDispatch
 from invoicing.application.series.bulk_turns import wake_waiting_row
 from invoicing.application.series.grant_reason import GrantReason
@@ -28,8 +30,6 @@ from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.state.state_value import StateScalar, StateValue
 
-RECONCILED_RUN = "reconciledRun"
-
 
 class RestoreSeries:
     def __init__(self, store: StateStore, evidence: SeriesEvidence) -> None:
@@ -39,10 +39,13 @@ class RestoreSeries:
     def apply(self, restore: RestoreOrchestrator, ledgers: tuple[ErpSeries, ...]) -> int:
         if not ledgers or len({ledger.series for ledger in ledgers}) != len(ledgers):
             raise ValueError("Missing or repeated ERP series")
-        return restore.execute(
-            RestoreStep.SERIES,
-            lambda: sum(self.reconcile(restore.run, ledger) for ledger in ledgers),
-        )
+        bind_ledgers(restore.evidence, ledgers)
+
+        def apply_ledgers() -> int:
+            destination = RestoreSeries(restore.replay_store(self._store), self._evidence)
+            return sum(destination.reconcile(restore.run, ledger) for ledger in ledgers)
+
+        return restore.execute(RestoreStep.SERIES, apply_ledgers)
 
     def reconcile(self, run: RestoreRun, ledger: ErpSeries) -> int:
         series = ledger.series

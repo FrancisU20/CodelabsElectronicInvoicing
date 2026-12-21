@@ -7,7 +7,6 @@ from aws_cdk import App, Stack
 from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
-from infra.app import create_app
 from infra.m2m_events import ISSUED, monitor_m2m
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
@@ -15,6 +14,8 @@ from infra.settings import Targets
 from infra.stage2_settings import Stage2Settings
 from invoicing.application.dispatch.dispatch_settings import SEND_LEASE
 from invoicing.domain.hashing.canonical_json import JsonValue
+from tests.unit.infrastructure.simulation_app import create_simulation_app
+from tools.check_pilot_template import blockers
 
 
 @pytest.fixture
@@ -321,8 +322,19 @@ def _matches(pattern: object, event: JsonValue) -> bool:
     return False
 
 
+@pytest.fixture
+def funded_stage(monkeypatch: pytest.MonkeyPatch) -> Template:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    configured = replace(
+        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
+    )
+    return _template(create_simulation_app(configured), "DevStage", "dev")
+
+
 @pytest.mark.arch("§11")
-def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template) -> None:
+def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(
+    stage2: Template, funded_stage: Template
+) -> None:
     expected = {
         "SourcePayloadUnavailable",
         "AdmissionPendingOverdue",
@@ -347,7 +359,9 @@ def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(stage2: Template)
     ]
     assert expected <= {alarm.get("MetricName") for alarm in alarms}
     assert {
-        alarm["Threshold"] for alarm in alarms if alarm.get("MetricName") == "BrevoCreditPercent"
+        alarm["Properties"]["Threshold"]
+        for alarm in funded_stage.find_resources("AWS::CloudWatch::Alarm").values()
+        if alarm["Properties"].get("MetricName") == "BrevoCreditPercent"
     } == {50, 20, 5}
     error_alarms = stage2.find_resources(
         "AWS::CloudWatch::Alarm",
@@ -381,6 +395,24 @@ def _function_ref(template: Template, worker: str) -> dict[str, str]:
             "AWS::Lambda::Function", {"Properties": {"FunctionName": f"invoicing-dev-{worker}"}}
         )
     }
+
+
+@pytest.mark.arch("§1.1 §7.1")
+def test_stream_filter_excludes_other_deployments(infrastructure: App) -> None:
+    destinations = (
+        ("DevStage", "dev"),
+        ("ProdStage", "certification"),
+        ("ProdStage", "production"),
+    )
+
+    def unfiltered(stage: str, name: str) -> bool:
+        template = _template(infrastructure, stage, name)
+        mappings = template.find_resources("AWS::Lambda::EventSourceMapping")
+        return bool(mappings) and all(
+            "FilterCriteria" not in mapping["Properties"] for mapping in mappings.values()
+        )
+
+    assert all(unfiltered(stage, name) for stage, name in destinations)
 
 
 @pytest.mark.arch("§3 §9")
@@ -607,15 +639,14 @@ def test_only_brevo_reconciler_can_read_brevo_api_key(stage2: Template) -> None:
 
 @pytest.mark.arch("§11")
 def test_brevo_reconciliation_alarm_requires_capacity(
-    stage2: Template, monkeypatch: pytest.MonkeyPatch
+    stage2: Template, funded_stage: Template
 ) -> None:
     predicate = {"Properties": {"MetricName": "BrevoReconcileSucceeded"}}
     assert not stage2.find_resources("AWS::CloudWatch::Alarm", predicate)
-    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    configured = replace(
-        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
+    assert not stage2.find_resources(
+        "AWS::CloudWatch::Alarm", {"Properties": {"MetricName": "BrevoCreditPercent"}}
     )
-    template = _template(create_app(configured), "DevStage", "dev")
+    template = funded_stage
     topic = template.get_resource_id(
         "AWS::SNS::Topic",
         {
@@ -655,7 +686,7 @@ def test_codelabs_mapper_is_private_and_only_the_dev_api_can_invoke_its_alias(
 ) -> None:
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
     settings = Stage2Settings.read({"devCodelabsInvoiceIssuer": "codelabs-test"})
-    app = create_app(replace(Targets.from_environment(), stage2=settings))
+    app = create_simulation_app(replace(Targets.from_environment(), stage2=settings))
     template = _template(app, "DevStage", "dev")
     production = _template(app, "ProdStage", "production")
     alias = template.get_resource_id("AWS::Lambda::Alias", {"Properties": {"Name": "active"}})
@@ -769,7 +800,7 @@ def test_dev_ses_wires_only_the_delivery_worker_and_exact_identities(
         "allowlist": {"fixture": ["mailbox@example.invalid"]},
     }
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    app = create_app(
+    app = create_simulation_app(
         replace(Targets.from_environment(), stage2=Stage2Settings.read({"devSes": settings}))
     )
     dev = _template(app, "DevStage", "dev")
@@ -870,7 +901,9 @@ def test_template_publisher_can_query_only_its_issuer_partition(
             ),
         }
     )
-    template = _template(create_app(replace(targets, stage2=settings)), "DevStage", "dev")
+    template = _template(
+        create_simulation_app(replace(targets, stage2=settings)), "DevStage", "dev"
+    )
     publisher = template.get_resource_id(
         "AWS::IAM::Role", {"Properties": {"RoleName": "invoicing-dev-template-publisher"}}
     )
@@ -1187,3 +1220,127 @@ def test_only_self_redriving_functions_allow_recursive_loops(
             "reconciler",
         )
     ]
+
+
+@pytest.mark.arch("§9")
+def test_custody_only_grants_administration_to_a_dedicated_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    app = create_simulation_app(
+        Targets.from_environment(), context={"invoicing:signingCustody": "dev"}
+    )
+    template = _template(app, "DevStage", "dev")
+    scopes = {
+        route["Properties"]["RouteKey"]: route["Properties"]["AuthorizationScopes"]
+        for route in template.find_resources("AWS::ApiGatewayV2::Route").values()
+        if "signing-" in route["Properties"]["RouteKey"]
+    }
+    assert scopes == {
+        "POST /v1/issuers/{issuerId}/signing-credentials/{operation}": ["invoicing/custody.manage"]
+    }
+    clients = template.find_resources("AWS::Cognito::UserPoolClient")
+    permissions = [entry["Properties"]["AllowedOAuthScopes"] for entry in clients.values()]
+    assert (
+        sum(len(grants) == 1 and "/custody.manage" in dumps(grants) for grants in permissions) == 1
+    )
+    assert "signatures.write" not in dumps(template.to_json())
+    assert all(
+        "/custody.manage" not in dumps(grants)
+        for grants in permissions
+        if "/documents.write" in dumps(grants)
+    )
+    provisioner = dumps(_role_policies(template, "custody"))
+    assert "ssm:PutParameter" in provisioner and "ssm:GetParameter" not in provisioner
+    assert "ssm:Overwrite" in provisioner and "s3:if-none-match" in provisioner
+    assert "DOC#" not in provisioner
+    assert all(
+        "signing/" not in dumps(_role_policies(template, name))
+        for name in ("issue-bulk", "issue-interactive", "custody")
+    )
+
+
+@pytest.mark.arch("§6.1 §9")
+def test_feed_projection_is_opt_in_and_dev_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
+    app = create_simulation_app(
+        Targets.from_environment(), context={"invoicing:deferredFeed": "dev"}
+    )
+    template = _template(app, "DevStage", "dev")
+    configured = {
+        entry["Properties"]["FunctionName"]
+        for entry in template.find_resources("AWS::Lambda::Function").values()
+        if entry["Properties"].get("Environment", {}).get("Variables", {}).get("DEFERRED_FEED")
+        == "enabled"
+    }
+    assert configured == {
+        f"invoicing-dev-{component}"
+        for component in (
+            "api",
+            "admission-activator",
+            "batch-importer",
+            "issue-bulk",
+            "issue-interactive",
+            "authorization-poller",
+            "delivery-worker",
+            "reconciler",
+            "outbox-publisher",
+        )
+    }
+    assert "PENDING_FEED#CERTIFICATION#*" in dumps(template.to_json())
+    assert "DEFERRED_FEED" not in dumps(_template(app, "ProdStage", "production").to_json())
+
+
+@pytest.mark.arch("§1.1 §9 §10.4 §11")
+def test_pilot_preflight_identifies_disabled_release_components(infrastructure: App) -> None:
+    template = _template(infrastructure, "ProdStage", "production")
+
+    failures = blockers(template)
+
+    assert {"custody", "erp-audience", "mail-contingency", "reconciler", "outbox-publisher"} <= set(
+        failures
+    )
+    assert "issue-interactive" in failures and "api" not in failures and "signer" not in failures
+
+
+@pytest.mark.arch("§1.1 §11")
+@pytest.mark.parametrize(
+    ("binding", "queue", "audience"),
+    [
+        ("Dispatch", "Interactive", "fixtureclient"),
+        ("Unrelated", "Interactive", "fixtureclient"),
+        ("Dispatch", "Bulk", "certification-disabled"),
+    ],
+)
+def test_pilot_preflight_requires_the_mapping_of_the_expected_function(
+    binding: str, queue: str, audience: str
+) -> None:
+    variables = {"DEPLOYMENT_ENVIRONMENT": "production", "FISCAL_ENVIRONMENT": "PRODUCTION"}
+    dispatch = {
+        "FunctionName": "invoicing-production-issue-interactive",
+        "Environment": {"Variables": variables},
+    }
+    authorizer = {
+        "Name": "M2mJwt",
+        "AuthorizerType": "JWT",
+        "JwtConfiguration": {"Audience": [audience]},
+    }
+    mapping = {
+        "Enabled": True,
+        "FunctionName": {"Ref": binding},
+        "EventSourceArn": {"Fn::GetAtt": [queue, "Arn"]},
+    }
+    resources = {
+        "Dispatch": {"Type": "AWS::Lambda::Function", "Properties": dispatch},
+        "Interactive": {
+            "Type": "AWS::SQS::Queue",
+            "Properties": {"QueueName": dispatch["FunctionName"]},
+        },
+        "Authorizer": {"Type": "AWS::ApiGatewayV2::Authorizer", "Properties": authorizer},
+        "Consumer": {"Type": "AWS::Lambda::EventSourceMapping", "Properties": mapping},
+    }
+
+    failures = blockers(Template.from_json({"Resources": resources}))
+
+    assert ("issue-interactive" in failures) == (binding != "Dispatch" or queue != "Interactive")
+    assert ("erp-audience" in failures) == (audience != "fixtureclient")

@@ -5,9 +5,15 @@ from itertools import batched, starmap
 from json import loads
 from operator import attrgetter
 
+from invoicing.application.admission.admission_error import AdmissionError
 from invoicing.application.admission.admission_journal import AdmissionJournal
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.decision_outcome import DecisionOutcome
+from invoicing.application.document_actions.cancellation_rules import (
+    CANCELLATION_RESULT_CONFLICT,
+    DOCUMENT_HAS_CREDIT_NOTES,
+    DOCUMENT_HAS_DEBIT_NOTES,
+)
 from invoicing.application.restore.object_pages import object_pages
 from invoicing.application.restore.plan_line import PlanLine
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
@@ -44,18 +50,20 @@ class AdmissionDiscovery:
     def apply(self, restore: RestoreOrchestrator, operation: ApplyAdmission) -> int:
         if restore.run != self._run:
             raise ValueError("Unexpected recovery run")
-        return restore.execute(RestoreStep.ADMISSIONS, lambda: self._apply(operation))
+        return restore.execute(
+            RestoreStep.ADMISSIONS, lambda: self._apply(operation, RestoreStep.ADMISSIONS)
+        )
 
     def verify_owners(self, restore: RestoreOrchestrator, verify: ApplyAdmission) -> int:
         if restore.run != self._run:
             raise ValueError("Unexpected recovery run")
-        return restore.execute(RestoreStep.OWNERS, lambda: self._apply(verify, verify_only=True))
+        return restore.execute(RestoreStep.OWNERS, lambda: self._apply(verify, RestoreStep.OWNERS))
 
     def restore_references(self, restore: RestoreOrchestrator, operation: ApplyAdmission) -> int:
         if restore.run != self._run:
             raise ValueError("Unexpected recovery run")
         return restore.execute(
-            RestoreStep.REFERENCES, lambda: self._apply(operation, verify_only=True)
+            RestoreStep.REFERENCES, lambda: self._apply(operation, RestoreStep.REFERENCES)
         )
 
     def _issuers(self) -> tuple[str, ...]:
@@ -156,7 +164,7 @@ class AdmissionDiscovery:
     def _chunk_key(self, issuer: str, number: int) -> str:
         return f"{self._run.prefix}{issuer}/plan-{number:04d}.jsonl"
 
-    def _apply(self, operation: ApplyAdmission, *, verify_only: bool = False) -> int:
+    def _apply(self, operation: ApplyAdmission, step: RestoreStep) -> int:
         roster = loads(self._required(self._index))
         if not isinstance(roster, dict):
             raise ValueError("Invalid restore roster")
@@ -164,11 +172,45 @@ class AdmissionDiscovery:
         def resume(issuer: str) -> int:
             match roster[issuer]:
                 case [int(total), int(size)] if 0 <= size <= total and issuer and "/" not in issuer:
-                    return self._resume(issuer, size, operation, verify_only=verify_only)
+                    if step == RestoreStep.REFERENCES:
+                        return self._replay_references(issuer, size, operation)
+                    return self._resume(
+                        issuer, size, operation, verify_only=step == RestoreStep.OWNERS
+                    )
             raise ValueError("Invalid restore counts")
 
         with ThreadPoolExecutor(max_workers=ISSUER_WORKERS) as pool:
             return sum(pool.map(resume, roster))
+
+    def _replay_references(self, issuer: str, size: int, operation: ApplyAdmission) -> int:
+        blocked_invoices: dict[str, tuple[AdmissionTarget, PlanLine]] = {}
+        pending_results: dict[str, tuple[AdmissionTarget, PlanLine]] = {}
+
+        def replay(target: AdmissionTarget, line: PlanLine) -> None:
+            try:
+                operation(target, line)
+            except AdmissionError as failure:
+                if failure.code == CANCELLATION_RESULT_CONFLICT:
+                    deferred = pending_results
+                elif failure.code in (DOCUMENT_HAS_CREDIT_NOTES, DOCUMENT_HAS_DEBIT_NOTES):
+                    deferred = blocked_invoices
+                else:
+                    raise
+                if line.document_id in deferred:
+                    raise
+                deferred[line.document_id] = target, line
+
+        count = self._resume(issuer, size, replay, verify_only=True)
+        ready = (
+            entry for document, entry in pending_results.items() if document not in blocked_invoices
+        )
+        tuple(starmap(operation, ready))
+        tuple(starmap(operation, blocked_invoices.values()))
+        remaining = (
+            entry for document, entry in pending_results.items() if document in blocked_invoices
+        )
+        tuple(starmap(operation, remaining))
+        return count
 
     def _resume(
         self, issuer: str, size: int, operation: ApplyAdmission, *, verify_only: bool

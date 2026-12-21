@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from aws_cdk import (
     CfnOutput,
@@ -22,30 +23,35 @@ from infra.deployment_names import (
     DEV_SRI_SIMULATOR,
     storage_name,
 )
+from infra.simulator_names import SimulatorNames
 
 
 class SimulatorStack(Stack):
-    def __init__(self, scope: Construct, env: Environment) -> None:
+    def __init__(
+        self,
+        scope: Construct,
+        env: Environment,
+        *,
+        namespace: Literal["dev", "rehearsal"] | SimulatorNames = "dev",
+    ) -> None:
+        if not isinstance(namespace, SimulatorNames) and namespace not in ("dev", "rehearsal"):
+            raise ValueError("Unexpected simulator namespace")
+        self._rehearsal = namespace != "dev"
+        self._namespace = namespace
+        name = "invoicing-rehearsal-simulators" if self._rehearsal else DEV_SIMULATORS
+        if isinstance(namespace, SimulatorNames):
+            name = namespace.stack
         super().__init__(
             scope,
-            DEV_SIMULATORS,
-            stack_name=DEV_SIMULATORS,
+            name,
+            stack_name=name,
             env=env,
             synthesizer=CliCredentialsStackSynthesizer(),
             termination_protection=True,
         )
-        table = dynamodb.Table(
-            self,
-            "SimulatorState",
-            table_name=DEV_SIMULATORS,
-            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
-            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
-            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
-            time_to_live_attribute="expiresAt",
-            removal_policy=RemovalPolicy.DESTROY,
-        )
-        sri = self._function(DEV_SRI_SIMULATOR, "simulators.sri.handler.handler", table)
-        email = self._function(DEV_EMAIL_SIMULATOR, "simulators.email.handler.handler", table)
+        table = self._state()
+        sri = self._function("sri", table)
+        email = self._function("email", table)
         url = sri.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
         self.sri = sri
         self.email = email
@@ -55,11 +61,29 @@ class SimulatorStack(Stack):
         CfnOutput(self, "SriControlArn", value=sri.function_arn)
         CfnOutput(self, "EmailSimulatorArn", value=email.function_arn)
 
+    def _state(self) -> dynamodb.Table:
+        return dynamodb.Table(
+            self,
+            "SimulatorState",
+            table_name=self.stack_name,
+            partition_key=dynamodb.Attribute(name="pk", type=dynamodb.AttributeType.STRING),
+            sort_key=dynamodb.Attribute(name="sk", type=dynamodb.AttributeType.STRING),
+            billing_mode=dynamodb.BillingMode.PAY_PER_REQUEST,
+            time_to_live_attribute="expiresAt",
+            deletion_protection=True if self._rehearsal else None,
+            removal_policy=self._removal(),
+        )
+
+    def _removal(self) -> RemovalPolicy:
+        return RemovalPolicy.RETAIN if self._rehearsal else RemovalPolicy.DESTROY
+
     def _receipt_bucket(self, sri: lambda_.Function) -> None:
         bucket = s3.Bucket(
             self,
             "SyntheticReceipts",
-            bucket_name=storage_name("dev", "sri-receipts", self.account, self.region),
+            bucket_name=self._namespace.receipts
+            if isinstance(self._namespace, SimulatorNames)
+            else storage_name(self._namespace, "sri-receipts", self.account, self.region),
             versioned=True,
             encryption=s3.BucketEncryption.S3_MANAGED,
             block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
@@ -82,13 +106,15 @@ class SimulatorStack(Stack):
             )
         )
 
-    def _function(self, name: str, handler: str, table: dynamodb.ITable) -> lambda_.Function:
+    def _execution(
+        self, name: str, table: dynamodb.ITable, prefix: str
+    ) -> tuple[iam.Role, logs.LogGroup]:
         log_group = logs.LogGroup(
             self,
             f"{name}-logs",
             log_group_name=f"/aws/lambda/{name}",
             retention=logs.RetentionDays.ONE_WEEK,
-            removal_policy=RemovalPolicy.DESTROY,
+            removal_policy=self._removal(),
         )
         role = iam.Role(
             self,
@@ -100,16 +126,36 @@ class SimulatorStack(Stack):
             iam.PolicyStatement(
                 actions=["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:Query"],
                 resources=[table.table_arn],
+                conditions={
+                    "ForAllValues:StringLike": {"dynamodb:LeadingKeys": [prefix]},
+                    "Null": {"dynamodb:LeadingKeys": "false"},
+                }
+                if self._rehearsal
+                else None,
             )
         )
         log_group.grant_write(role)
+        return role, log_group
+
+    def _function(
+        self, channel: Literal["sri", "email"], table: dynamodb.ITable
+    ) -> lambda_.Function:
+        name = DEV_SRI_SIMULATOR if channel == "sri" else DEV_EMAIL_SIMULATOR
+        if isinstance(self._namespace, SimulatorNames):
+            name = self._namespace.function(channel)
+        elif self._rehearsal:
+            name = f"invoicing-rehearsal-{channel}-simulator"
+        role, log_group = self._execution(
+            name, table, "ISSUER#00*" if channel == "sri" else "RUN#*"
+        )
         return lambda_.Function(
             self,
             name,
             function_name=name,
             role=role,
             log_group=log_group,
-            handler=handler,
+            handler=f"simulators.{channel}.handler.handler",
+            reserved_concurrent_executions=0 if self._rehearsal else None,
             architecture=lambda_.Architecture.ARM_64,
             runtime=lambda_.Runtime.PYTHON_3_12,
             timeout=Duration.seconds(30),

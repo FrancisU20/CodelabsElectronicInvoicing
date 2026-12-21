@@ -1,0 +1,47 @@
+# ADR 015 · Preparación del primer emisor
+
+Codelabs aprueba para #259 la preparación local de un único emisor. Esta decisión precisa §10.2 y §15. Mantiene la [separación de ambientes](dev_celcer.md), la [custodia de Codelabs](signing_custody.md) y los límites SOAP. La apertura fiscal requiere una decisión independiente de T5.17.
+
+## Custodia y aprobaciones de Codelabs
+
+El titular confirmó para el primer piloto de #259 que Codelabs es el único custodio del certificado, la contraseña, las evidencias y las autorizaciones operativas. El piloto prescinde del custodio independiente del ensayo retirado. El ERP solo usa la API REST. El emisor acredita la representación y Codelabs verifica su vigencia, la cadena y la huella. El rol que registra esa constancia se mantiene separado de la función de alta.
+
+Operaciones de Codelabs registra por separado las decisiones de congelación, validación, cambio y retorno con el alcance, la revisión y la identidad de cada ejecución. Se mantiene una cuenta de evidencia separada bajo control de Codelabs. Las decisiones no autorizan otra operación ni sustituyen la aprobación de apertura fiscal de T5.17.
+
+## Identidad y alcance
+
+El perfil opcional `stage2.productionPilot` solo se aplica en la fundación de producción con ambiente fiscal 2. Requiere un emisor, un titular de catálogo, un remitente, un rol de publicación de la misma cuenta, capacidad de contingencia y destino de alarmas. Sin el perfil se conserva la configuración anterior. Se rechazan la combinación con el destino de Celcer, las audiencias externas y el piloto de certificación.
+
+El ERP tiene un cliente de consulta de documentos y cambios. Codelabs usa otro cliente para administrar la credencial previa validación interna. La creación de estos clientes no concede acceso a emisores. Los permisos de negocio deben darse de alta aparte. La preparación elimina las rutas de escritura, el permiso para administrar series y la escritura del rol de la API. La aplicación vuelve a verificar los permisos. Una consulta pendiente devuelve 404 con `ADMISSION_NOT_CONFIRMED` y deja la activación al proceso de recuperación.
+
+El firmante solo puede asumir la identidad lectora con la etiqueta del emisor del piloto. La aplicación valida ambiente y emisor. El publicador usa su propio rol IAM y el titular del catálogo. No se copian identidades, contraseñas, plantillas, documentos ni series desde dev.
+
+## Trabajo pendiente y recuperación
+
+Se conectan los cinco consumidores, el flujo de cambios de DynamoDB, el conciliador y los procesos de mantenimiento. **Un despliegue de este perfil puede ejecutar efectos pendientes del emisor** aunque la API de admisión siga cerrada. Antes de usarlo se requiere inventario vacío o conciliado de tabla, colas, tareas y evidencias, autorización de operación y verificación de la cuenta. Un evento de origen ajeno se rechaza. Un mensaje de otro emisor falla individualmente, registra la métrica del consumidor y sigue la política de reintento y cola de errores. No se autoriza su efecto.
+
+El emisor ocupa el primer grupo de recuperación de los cuatro existentes. Conservar el mapa durante restauración y retorno. La huella de la solicitud de recuperación incluye el mapa. El origen permanece con escritura bloqueada y solo se admite el nombre de tabla previsto con sufijos de restauración válidos. Antes de añadir empresas se debe planificar y validar el reparto de grupos sin mover trabajo en curso.
+
+El paquete aprobado fija el emisor y la generación de los trabajadores. Al preparar o actualizar el perfil se exige `stage2.productionPilot.workerGeneration` como entero positivo explícito. Cada función con tabla recibe el mismo valor decimal sin ceros iniciales en `PRODUCTION_PILOT_WORKER_GENERATION` y exactamente el primer grupo del emisor, con los otros tres libres. Un perfil anterior sin este valor requiere nueva preparación. Se rechazan las variables de ensayo `WORKER_GENERATION`, `REHEARSAL_RUN`, `REHEARSAL_IDENTITY` y `REHEARSAL_STREAM`.
+
+Operaciones de Codelabs aprueba la generación separadamente de las de admisión y feed. En el cambio y la evaluación del retorno deben coincidir el paquete, el inventario, la generación de restauración y la configuración efectiva. Se exige también que el ARN del stream de destino coincida en el inventario, la asignación habilitada y `PRODUCTION_PILOT_STREAM` del publicador. Una diferencia bloquea la maniobra. La variable por sí sola no detiene ejecuciones anteriores. Se mantienen la exclusión y el drenaje físico de escritores, y el control transaccional de las escrituras de recuperación.
+
+### Ruta de la tabla del piloto
+
+Operaciones de Codelabs fija una sola ruta para el paquete de Stage 2. Al omitir `stage2.productionPilot.restoredStreamArn` se usan las referencias a la tabla de fundación. Para una copia restaurada se exige el ARN completo del stream vigente en la misma cuenta y región. De él se derivan la tabla, su índice `GSI_DUE` y los recursos de las políticas. El último sufijo de restauración debe coincidir con `writerRun`. Se conservan las exportaciones de la tabla base y la copia sigue bajo gestión de Operaciones. La plantilla no crea ni administra esa copia.
+
+La preparación coteja los permisos declarados y las referencias de las funciones. El cambio y la evaluación del retorno exigen un paquete para la copia, el origen inmediato correcto y coincidencia con el inventario. La lectura de Lambda incluye cuenta, región, rol por función y consumidores de ambos streams. Las políticas efectivas, los permisos externos a la plantilla, la pausa y el drenaje requieren verificación operativa. Una vez autorizado el retorno se prepara otro paquete para el origen con su identidad y ejecución previas y una generación nueva. Si el origen ya era una copia, se usa el ARN de su propio stream vigente.
+
+### Exclusión transaccional del escritor del piloto
+
+El perfil requiere además `stage2.productionPilot.tableIdentity` y `stage2.productionPilot.writerRun`. La identidad es la huella SHA-256 del JSON canónico de la pareja ordenada `[TableArn, TableId]`. La ejecución es un UUID no nulo en 32 dígitos hexadecimales minúsculos. Operaciones asigna uno para la activación de la base. En cada restauración se usa el identificador de su expediente, que debe coincidir con el último sufijo de la tabla. Una vuelta a una tabla anterior conserva su identidad y su identificador de activación y exige una generación nueva. La generación admite de 1 a 38 dígitos sin ceros iniciales. Todo paquete anterior requiere nueva preparación bajo pausa.
+
+Las 18 funciones con tabla reciben la misma vinculación. Los 16 escritores, incluido el publicador de plantillas, pueden comprobar la partición de control solo dentro de `TransactWriteItems`. La API de consulta y el firmante conservan solo lectura. Ninguna de esas funciones administra el control. La aplicación añade una condición a cada transacción y conserva hasta 99 acciones de negocio. Se mantienen el feed inmediato y la dimensión de producción. Este mecanismo se limita al perfil del piloto.
+
+El control `RESTORE#CONTROL` / `WRITER` contiene `tableIdentity`, `runId`, `workerGeneration` y `enabled`. Para la aplicación del piloto también exige `applicationTable` igual al nombre de la tabla. El escritor de recuperación del piloto exige que ese atributo esté ausente. Así, una transacción preparada durante la recuperación se rechaza después de ceder el control a la aplicación, incluso si conserva la misma generación. Un rechazo del control requiere una revisión operativa. No equivale a un conflicto de negocio.
+
+Operaciones controla la transferencia bajo pausa, verifica la identidad física y mantiene deshabilitado el origen. La verificación del cambio exige el control de aplicación habilitado en destino. Para evaluar el retorno se exigen ambos controles deshabilitados. Se repite la lectura fuerte antes y después de observar el inventario. Es obligatorio bloquear los cambios concurrentes de configuración durante la maniobra y drenar también los efectos externos. Una transacción de DynamoDB no cancela llamadas en curso a S3, SQS, el SRI o el proveedor de correo.
+
+## Correo
+
+SES es el proveedor principal. Entrega, ingreso de eventos y conciliación deben compartir el parámetro de control de correo del ambiente. Solo se admite reactivar el correo del emisor configurado para el piloto. La contingencia usa dos SecureString independientes bajo el prefijo de correo del piloto. Solo el conciliador horario lee la referencia de saldo y solo el trabajador de entrega recibe la de envío. El ingreso de eventos requiere su propio secreto de autenticación del webhook, incluso para inicializar el receptor de SNS. El valor y el alcance reales de cada credencial se comprueban al aprovisionar. Los controles de pausa, supresión, saldo y circuito siguen vigentes. Un fallo de correo no limita la admisión fiscal. En Celcer se conserva exclusivamente la excepción controlada de SES.

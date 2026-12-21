@@ -16,7 +16,7 @@ El intento sin cupo espera 1–2 s con variación aleatoria. Las reservas de con
 
 Cuando falta el acuse, el consumidor reduce la visibilidad a 1–2 s para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1. El límite de dos permite recuperar un conflicto tras SOAP aunque la publicación estuviera pendiente en la primera entrega. Si ya existe resultado, la finalización lo aplica sin repetir SOAP y libera ambos espacios por propietario.
 
-Sin contador de recepción, ante una excepción o al superar el límite aplicable, se conserva la visibilidad de la cola. Una actualización de versión que permite confirmar el mensaje tampoco requiere ajustar su visibilidad. La política de DLQ se mantiene.
+Sin contador de recepción, ante una excepción o al superar el límite aplicable, se conserva la visibilidad de la cola. Al recibir `RETRY`, distinguir el progreso del consumidor de la confirmación de envío a la cola. Si `CLAIMED` pasa a `PUBLISHED` en la versión siguiente, conservar el mensaje. En una republicación, comprobar también que haya aumentado `publishCount` para identificar esa misma carrera. Un diferimiento persistido después de que venza la reserva de publicación puede avanzar la versión sin aumentar el contador y permite confirmar. No repetir el efecto dentro del mismo manejo de `RETRY`. La política de DLQ se mantiene.
 
 ## Alternativas y reversión
 

@@ -1,9 +1,17 @@
 from collections import Counter
 
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
+from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.admission.batch_capacity import (
+    CAPACITY,
+    PENDING_ROWS,
+    adjust,
+    balance_patch,
+)
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.domain.batch_row import is_batch_row
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
@@ -86,7 +94,15 @@ def move_row(
         equal={ROW_STATE: previous, "documentId": header.key.partition_key.split("#", 1)[1]}
     )
     changes = StateChanges(assign={ROW_STATE: status, **({"errorCode": error} if error else {})})
-    return StatePatch(key, changes, (expected,)), counter(key, previous, -1), counter(key, status)
+    writes = StatePatch(key, changes, (expected,)), counter(key, previous, -1), counter(key, status)
+    delta = int(previous in TERMINAL_STATES) - int(status in TERMINAL_STATES)
+    if store.isolate_bulk and delta:
+        fields = header.attributes
+        target = AdmissionTarget(
+            str(fields["issuerId"]), FiscalEnvironment(str(fields["fiscalEnvironment"]))
+        )
+        return *writes, adjust(target, rows=delta)
+    return writes
 
 
 def combine(*groups: tuple[StatePatch, ...]) -> tuple[StatePatch, ...]:
@@ -94,7 +110,9 @@ def combine(*groups: tuple[StatePatch, ...]) -> tuple[StatePatch, ...]:
     deltas: Counter[StateKey] = Counter()
 
     def accumulate(patch: StatePatch) -> None:
-        delta = patch.changes.increment.get("count")
+        delta = patch.changes.increment.get(
+            PENDING_ROWS if patch.key.sort_key == CAPACITY else "count"
+        )
         if type(delta) is int:
             deltas[patch.key] += delta
 
@@ -102,9 +120,11 @@ def combine(*groups: tuple[StatePatch, ...]) -> tuple[StatePatch, ...]:
     return (
         *(patch for patch in changes if patch.key not in deltas),
         *(
-            StatePatch(key, StateChanges(increment={"count": delta}))
+            balance_patch(key, rows=delta)
+            if key.sort_key == CAPACITY
+            else StatePatch(key, StateChanges(increment={"count": delta}))
             for key, delta in deltas.items()
-            if delta
+            if delta or key.sort_key == CAPACITY
         ),
     )
 

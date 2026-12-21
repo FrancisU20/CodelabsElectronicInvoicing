@@ -20,6 +20,7 @@ from invoicing.application.admission.admission_writes import (
     pending_admission,
     pending_header,
 )
+from invoicing.application.admission.batch_capacity import adjust, reservation
 from invoicing.application.admission.batch_request import BATCH_OPERATION, BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.correction_identity import (
@@ -36,6 +37,7 @@ from invoicing.application.admission.credit_invoice_snapshot import credit_invoi
 from invoicing.application.admission.credit_note_limit import (
     NoteReservation,
 )
+from invoicing.application.admission.custody_guard import custody_guard
 from invoicing.application.admission.invoice_request import (
     InvoiceRequest,
 )
@@ -50,6 +52,7 @@ from invoicing.application.due_index import (
     DUE_TIME,
 )
 from invoicing.application.import_row import ImportRow
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -103,7 +106,10 @@ class AdmissionState:
         at: datetime,
         *,
         credit_limit: NoteReservation | None = None,
+        restoring: bool = False,
     ) -> None:
+        if anchor.custody.archived:
+            raise AdmissionError(UNAVAILABLE)
         key, identifier = request.admission_key, anchor.document_id
         correction = request.correction if isinstance(request, InvoiceRequest) else None
         admission = pending_admission(request, anchor, at + ADMISSION_TIMEOUT)
@@ -122,6 +128,16 @@ class AdmissionState:
             reference,
             self._reserve_header(request, anchor, credit_limit),
         )
+        if isinstance(request, BatchRequest) and self._store.isolate_bulk:
+            target = request.scope.target
+            capacity = (
+                adjust(target, rows=request.row_count, batches=1)
+                if restoring
+                else reservation(self._store, target, request.row_count)
+            )
+            operations += (capacity,)
+        if request.scope.enforce_profile:
+            operations += (custody_guard(self._store, request.scope, int(at.timestamp())),)
         if credit_limit is not None:
             operations += (guard_credit_reservation(credit_limit.reserve(request.scope.target)),)
         self._store.transact(operations)
@@ -206,8 +222,9 @@ class AdmissionState:
         reference = correction.reservation_key if correction else reference_key(target, external_id)
         writes = ActivationWrites(self._store, self._observer)
         controls = writes.controls(reference, reservation, at)
+        stored = self._active_header(identifier, batch)
         effects = (
-            writes.resource(document, key, at, batch=batch)
+            writes.resource(document, key, at, stored)
             if correction is None
             else grant_correction(
                 self._store,
@@ -219,6 +236,16 @@ class AdmissionState:
         )
         self._store.transact((*controls, *effects))
         return True
+
+    def _active_header(self, identifier: str, batch: bool) -> StateItem:
+        header = self.header(identifier, batch=batch)
+        if header is None:
+            raise AdmissionError(UNAVAILABLE)
+        try:
+            CustodyPolicy.read(header.attributes)
+            return header
+        except ValueError:
+            raise AdmissionError(UNAVAILABLE) from None
 
     def pending(
         self, admission_key: str, environment: FiscalEnvironment

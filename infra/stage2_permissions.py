@@ -4,13 +4,27 @@ from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_s3 as s3
 
 from infra.certificate_access_target import CertificateAccessTarget
+from infra.deployment_names import DEV_CELCER_FOUNDATION, DEV_FOUNDATION
 from infra.foundation_stack import FoundationStack
-from infra.signer_certificate_access import create_certificate_access
+from infra.foundation_table import DUE_INDEX
+from infra.signer_certificate_access import ISSUER_TAG, create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
-from infra.state_access import QUERY, TRANSACTION_WRITES, worker_access
+from infra.stage2_target import Stage2Target
+from infra.state_access import (
+    CHECK,
+    CUSTODY,
+    FEED,
+    GET,
+    PROJECTORS,
+    QUERY,
+    RECONCILE,
+    TRANSACTION_WRITES,
+    worker_access,
+)
 from infra.storage_kind import StorageKind
+from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.templates.template_scope import TemplateScope
-from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.certificate_scope import password_path
 
 GET_OBJECT = (
     "s3:GetObject",
@@ -25,12 +39,37 @@ PUT_OBJECT = (*CREATE_TAGGED_OBJECT, "s3:PutObjectVersionTagging")
 def permit_data(
     stack: Stack,
     functions: dict[str, lambda_.Function],
-    foundation: FoundationStack,
-    fiscal: FiscalEnvironment,
+    target: Stage2Target,
 ) -> None:
-    tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), functions.items()))
-    tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), functions.items()))
+    foundation, fiscal = target.foundation, target.fiscal
+    preparing = target.production_pilot
+    grants = {
+        ("read-api" if preparing and name == "api" else name): function
+        for name, function in functions.items()
+    }
+    tuple(map(lambda pair: _table(pair[1], target, pair[0]), grants.items()))
+    tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), grants.items()))
+    if preparing:
+        writers = (
+            function for name, function in grants.items() if name not in {"read-api", "signer"}
+        )
+        tuple(map(lambda worker: _permit_writer_check(worker, target), writers))
+        _partition_access(
+            functions["reconciler"],
+            target.table.table_arn,
+            QUERY,
+            (RECONCILE.format(fiscal=fiscal),),
+        )
+    _signing_access(stack, functions, target)
+
+
+def _signing_access(
+    stack: Stack, functions: dict[str, lambda_.Function], target: Stage2Target
+) -> None:
+    foundation, fiscal, preparing = target.foundation, target.fiscal, target.production_pilot
     signer = functions["signer"]
+    if "custody" in functions:
+        _custody(functions, target, preparing.issuer if preparing else "*")
     if signer.role is None:
         raise ValueError("The signer requires an execution role")
     certificates = foundation.buckets[StorageKind.CERTIFICATES]
@@ -42,8 +81,18 @@ def permit_data(
             foundation.certificate_key,
             foundation.certificate_key,
             fiscal,
+            isolated=foundation.stack_name == DEV_CELCER_FOUNDATION,
         ),
     )
+    if preparing:
+        signer.add_to_role_policy(
+            iam.PolicyStatement(
+                effect=iam.Effect.DENY,
+                actions=["sts:AssumeRole", "sts:TagSession"],
+                resources=[certificate_access.role_arn],
+                conditions={"StringNotEquals": {f"aws:RequestTag/{ISSUER_TAG}": preparing.issuer}},
+            )
+        )
     signer.add_environment("CERTIFICATE_ROLE", certificate_access.role_arn)
     signer.add_environment("CERTIFICATE_BUCKET", certificates.bucket_name)
     tuple(
@@ -63,9 +112,22 @@ def permit_ride_evidence(function: lambda_.Function, foundation: FoundationStack
     _evidence(function, foundation, "ride-generator")
 
 
-def permit_template_publisher(
-    function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
+def permit_template_reader(
+    function: lambda_.Function, target: Stage2Target, scope: TemplateScope
 ) -> None:
+    _partition_access(function, target.table.table_arn, GET, (scope.key("OWNER").partition_key,))
+
+
+def _permit_writer_check(function: lambda_.Function, target: Stage2Target) -> None:
+    _partition_access(function, target.table.table_arn, CHECK, (CONTROL.partition_key,))
+
+
+def permit_template_publisher(
+    function: lambda_.Function, target: Stage2Target, scope: TemplateScope
+) -> None:
+    foundation = target.foundation
+    if target.production_pilot:
+        _permit_writer_check(function, target)
     key = scope.key("OWNER").partition_key
     function.add_to_role_policy(
         iam.PolicyStatement(
@@ -75,7 +137,7 @@ def permit_template_publisher(
                 "dynamodb:ConditionCheckItem",
                 "dynamodb:Query",
             ],
-            resources=[foundation.table.table_arn],
+            resources=[target.table.table_arn],
             conditions={"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": [key]}},
         )
     )
@@ -83,14 +145,23 @@ def permit_template_publisher(
     _evidence(function, foundation, "template-publisher", template_prefix=prefix)
 
 
-def _table(
-    function: lambda_.Function, foundation: FoundationStack, name: str, fiscal: FiscalEnvironment
-) -> None:
-    table = foundation.table.table_arn
-    grants = worker_access(name, foundation.stack_name, fiscal)
+def _table(function: lambda_.Function, target: Stage2Target, name: str) -> None:
+    foundation, fiscal = target.foundation, target.fiscal
+    table = target.table.table_arn
+    selected = function.node.try_get_context("invoicing:deferredFeed")
+    if selected not in (None, "dev"):
+        raise ValueError("Deferred feed is restricted to dev")
+    enabled = selected == "dev" and foundation.stack_name == DEV_FOUNDATION
+    grants = worker_access(
+        "api" if name == "read-api" else name, foundation.stack_name, fiscal, enabled
+    )
+    if name == "read-api":
+        grants = {action: grants[action] for action in (GET, QUERY)}
+    if enabled and (name in PROJECTORS or FEED.format(fiscal=fiscal) in grants.get(GET, ())):
+        function.add_environment("DEFERRED_FEED", "enabled")
     tuple(map(lambda grant: _partition_access(function, table, *grant), grants.items()))
     if name == "reconciler":
-        _allow(function, (QUERY,), [f"{table}/index/GSI_DUE"])
+        _allow(function, (QUERY,), [f"{table}/index/{DUE_INDEX}"])
 
 
 def _partition_access(
@@ -121,6 +192,7 @@ def _evidence(
     journal = foundation.buckets[StorageKind.JOURNAL]
     _batch_storage(function, foundation, name)
     read_fiscal = {
+        "read-api": ("signed/*", "authorized/*", "delivered/*"),
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -285,3 +357,72 @@ def parameter(
 def _allow(function: lambda_.Function, actions: tuple[str, ...], resources: list[str]) -> None:
     if resources:
         function.add_to_role_policy(iam.PolicyStatement(actions=list(actions), resources=resources))
+
+
+def _custody(
+    functions: dict[str, lambda_.Function],
+    target: Stage2Target,
+    issuer: str,
+) -> None:
+    foundation, fiscal = target.foundation, target.fiscal
+    custody = functions["custody"]
+    signer = functions["signer"]
+    _invoke_signer(custody, signer)
+    partition = (CUSTODY.format(fiscal=fiscal),)
+    table = target.table.table_arn
+    _partition_access(signer, table, GET, partition)
+    bucket = foundation.buckets[StorageKind.CERTIFICATES]
+    custody.add_environment("CERTIFICATE_BUCKET", bucket.bucket_name)
+    key_id = foundation.certificate_key.key_arn
+    custody.add_environment("CERTIFICATE_KEY", key_id)
+    stack = Stack.of(custody)
+    path = bucket.arn_for_objects(f"{fiscal}/{issuer}/*.p12")
+    parameter_path = stack.format_arn(
+        service="ssm",
+        resource="parameter",
+        resource_name=password_path(
+            fiscal, issuer, "*", isolated=foundation.stack_name == DEV_CELCER_FOUNDATION
+        ).lstrip("/"),
+    )
+    custody.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["s3:PutObject"],
+            resources=[path],
+            conditions={
+                "StringEquals": {
+                    "s3:if-none-match": "*",
+                    "s3:x-amz-server-side-encryption-aws-kms-key-id": key_id,
+                }
+            },
+        )
+    )
+    custody.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=["ssm:PutParameter"],
+            resources=[parameter_path],
+            conditions={"StringEquals": {"ssm:Overwrite": "false"}},
+        )
+    )
+    _encryption(custody, foundation, "s3", path)
+    _encryption(custody, foundation, "ssm", parameter_path)
+
+
+def _encryption(
+    function: lambda_.Function, foundation: FoundationStack, service: str, path: str
+) -> None:
+    stack = Stack.of(function)
+    action, context = (
+        ("kms:Encrypt", "PARAMETER_ARN")
+        if service == "ssm"
+        else ("kms:GenerateDataKey", "aws:s3:arn")
+    )
+    function.add_to_role_policy(
+        iam.PolicyStatement(
+            actions=[action],
+            resources=[foundation.certificate_key.key_arn],
+            conditions={
+                "StringEquals": {"kms:ViaService": f"{service}.{stack.region}.{stack.url_suffix}"},
+                "StringLike": {f"kms:EncryptionContext:{context}": path},
+            },
+        )
+    )

@@ -10,6 +10,7 @@ import pytest
 from invoicing.adapters.lambda_invoke.lambda_invoice_mapper import LambdaInvoiceMapper
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_service import AdmissionService
+from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.composition.codelabs_invoice_mapper import handler as map_codelabs_invoice
@@ -30,6 +31,7 @@ from tests.fakes.memory_clock import MemoryClock
 from tests.fakes.memory_fault_injector import MemoryFaultInjector
 from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_state_store import MemoryStateStore
+from tests.fakes.memory_upload_url_signer import MemoryUploadUrlSigner
 from tests.fakes.recording_transition_observer import RecordingTransitionObserver
 from tests.integration.acceptance_stores import AcceptanceStores
 
@@ -82,6 +84,9 @@ class SecurityRig:
                         {
                             "ruc": SCOPE.issuer_ruc,
                             "activationGeneration": SCOPE.activation_generation,
+                            "certificateStatus": "ACTIVE",
+                            "activeCertificateVersion": "synthetic",
+                            "activeCertificateFingerprint": "a" * 64,
                         },
                     )
                 ),
@@ -607,3 +612,69 @@ def test_canonical_mapper_cannot_change_the_invoice_business_identity() -> None:
     assert reply.status_code == 503
     assert rig.store.get_strong(BUSINESS_KEY) is None
     assert rig.store.get_strong(StateKey(BUSINESS_KEY.partition_key, "EXT#altered-sale")) is None
+
+
+@pytest.mark.arch("§6 §9 P-10")
+@pytest.mark.parametrize("route", [DOWNLOAD, f"/v1/issuers/{SCOPE.issuer_id}/batch-uploads"])
+def test_signed_url_lifetime_includes_authorization_reads(
+    route: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = SecurityRig()
+    uploads = MemoryUploadUrlSigner()
+    handler = M2mHandler(
+        ClientAccess(rig.store, rig.clock),
+        SCOPE.environment,
+        invoice=rig.invoice,
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+        uploads=BatchUploads(uploads, rig.clock),
+    )
+    read = rig.store.get_strong
+
+    def delayed_profile(key: StateKey) -> StateItem | None:
+        profile = read(key)
+        if key == PROFILE:
+            rig.clock.advance(timedelta(seconds=7))
+        return profile
+
+    monkeypatch.setattr(rig.store, "get_strong", delayed_profile)
+    reply = handler.handle(rig.event("POST", route))
+    assert reply.status_code == 200
+    assert [seconds for _, seconds in (*rig.signer.calls, *uploads.calls)] == [293]
+
+
+@pytest.mark.arch("§9")
+@pytest.mark.parametrize(
+    "path", ["invoices", "batch-uploads", "batches", "series/one/gap-resolutions"]
+)
+def test_pilot_blocks_writes_even_with_an_overprivileged_token(path: str) -> None:
+    rig = SecurityRig()
+    handler = _pilot_handler(rig)
+    assert handler.handle(rig.event("GET", FEED)).status_code == 200
+    denied = handler.handle(rig.event("POST", f"/v1/issuers/{SCOPE.issuer_id}/{path}"))
+    assert denied.status_code == 403
+    rig.invoice.handle.assert_not_called()
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_pilot_read_preserves_pending_admission_without_trying_activation() -> None:
+    rig = SecurityRig()
+    rig.header(SCOPE.issuer_id, fiscalStatus=FiscalStatus.ADMISSION_PENDING)
+    pending = _pilot_handler(rig).handle(rig.event("GET", DOC))
+    assert (
+        pending.status_code == 404 and json.loads(pending.body)["code"] == "ADMISSION_NOT_CONFIRMED"
+    )
+    assert not rig.invoice.mock_calls
+
+
+def _pilot_handler(rig: SecurityRig) -> M2mHandler:
+    return M2mHandler(
+        ClientAccess(rig.store, rig.clock),
+        SCOPE.environment,
+        pilot_issuer=SCOPE.issuer_id,
+        invoice=rig.invoice,
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+    )

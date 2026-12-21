@@ -38,6 +38,7 @@ from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import ULID_ENTROPY_BITS, encode_ulid
 from invoicing.ports.objects.object_store import ObjectStore
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.authorization_decision import AuthorizationDecision
 from invoicing.ports.services.authorization_reply_classifier import AuthorizationReplyClassifier
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -126,7 +127,7 @@ class AuthorizationPoller:
         return self._query(state, signed, lane, leases)
 
     def _mark_pending(
-        self, state: AuthorizationState, intent: OutboxIntent
+        self, state: AuthorizationState, intent: OutboxIntent, *, recheck: bool = True
     ) -> AuthorizationState | None:
         status = FiscalStatus.apply(
             Transition(state.document.status, FiscalStatus.AUTH_PENDING), self._observer
@@ -143,6 +144,8 @@ class AuthorizationPoller:
                 )
             )
         except (PreconditionFailed, WriteConflict):
+            if recheck:
+                return self._mark_pending(state, intent, recheck=False)
             return None
         return replace(state, document=replace(state.document, status=status))
 
@@ -152,16 +155,44 @@ class AuthorizationPoller:
         now = self._clock.now()
         progress = state.document.progress
         permit = DispatchPermit(
-            progress, encode_ulid(now, randbits(ULID_ENTROPY_BITS)), lane, AUTHORIZE_OPERATION
+            progress,
+            encode_ulid(now, randbits(ULID_ENTROPY_BITS)),
+            lane,
+            AUTHORIZE_OPERATION,
+            poll_due=state.next_poll,
         )
         lease = self._limiter.acquire(permit)
         if lease is None:
-            return self._retry()
+            return self._wait_for_permit(state, permit)
         leases.callback(self._limiter.release, permit, lease)
         environment = progress.target.environment
         response = self._authorizer.authorize(environment, state.access_key)
         decision = self._classifier.classify(environment, state.access_key, signed, response)
         recorded = self._clock.now()
+        self._observe_decision(progress, decision)
+        effect = (
+            self._complete(state, self._archive.save(state, decision, signed, recorded))
+            if decision.status is not None
+            else self._schedule.defer(state, recorded)
+        )
+        healthy = None if decision.unclassified else response is not None
+        circuit = self._limiter.prepare_result(permit, lease, recorded, healthy=healthy)
+        return replace(effect, operations=(*effect.operations, *circuit))
+
+    def _wait_for_permit(self, state: AuthorizationState, permit: DispatchPermit) -> OutboxEffect:
+        retry = self._limiter.circuit_retry_at(permit)
+        if retry is not None:
+            return self._schedule.defer(state, self._clock.now(), blocked_until=retry)
+        local = self._limiter.quota_retry_at(permit)
+        if local is None:
+            return self._retry()
+        if state.document.status == FiscalStatus.RECONCILING:
+            return self._schedule.defer(state, self._clock.now(), blocked_until=local)
+        return OutboxEffect(retry_at=local)
+
+    def _observe_decision(
+        self, progress: DocumentProgress, decision: AuthorizationDecision
+    ) -> None:
         if decision.ignored:
             LOGGER.info(
                 "Ignored authorization entries from other revisions",
@@ -171,21 +202,8 @@ class AuthorizationPoller:
                     "ignoredEntries": decision.ignored,
                 },
             )
-        if decision.status is not None:
-            saved = self._archive.save(state, decision, signed, recorded)
-            return self._complete(state, saved)
         if decision.unclassified:
             self._observer.increment(UNCLASSIFIED_AUTHORIZATION)
-        effect = self._schedule.defer(state, recorded)
-        if response is None:
-            return replace(
-                effect,
-                operations=(
-                    *effect.operations,
-                    *self._limiter.prepare_suspension(permit, recorded),
-                ),
-            )
-        return effect
 
     def _complete(self, state: AuthorizationState, evidence: ArchivedAuthorization) -> OutboxEffect:
         release: tuple[StateOperation, ...] = ()

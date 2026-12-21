@@ -25,7 +25,14 @@ def _expiring(prefix: str, days: int) -> Matcher:
             "fiscal",
             [
                 (prefix, FISCAL_EXPIRY_DAYS)
-                for prefix in ("signed/", "attempts/", "authorized/", "delivered/", "deliveries/")
+                for prefix in (
+                    "signed/",
+                    "attempts/",
+                    "authorized/",
+                    "delivered/",
+                    "deliveries/",
+                    "signing/",
+                )
             ],
         ),
     ],

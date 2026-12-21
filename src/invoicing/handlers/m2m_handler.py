@@ -1,7 +1,9 @@
 import json
 import logging
 from collections.abc import Mapping
+from datetime import datetime
 
+from invoicing.application.admission.admission_error import NOT_CONFIRMED
 from invoicing.application.admission.admission_records import batch_header_key, document_header_key
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -13,7 +15,9 @@ from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.security.download_variant import DownloadVariant
 from invoicing.application.security.token_claims import TokenClaims
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.handlers.batch_handler import BatchHandler
 from invoicing.handlers.document_action_handler import DocumentActionHandler
 from invoicing.handlers.feed_handler import FeedHandler
@@ -36,6 +40,7 @@ from invoicing.handlers.m2m_route import (
     FEED,
     INVOICE,
     PURCHASE_SETTLEMENT,
+    READ,
     REDELIVERIES,
     SERIES,
     WAYBILL,
@@ -67,6 +72,7 @@ class M2mHandler:
         access: ClientAccess,
         environment: FiscalEnvironment,
         *,
+        pilot_issuer: str | None = None,
         invoice: InvoiceHandler,
         feed: FeedHandler,
         gaps: GapResolutionHandler,
@@ -78,6 +84,7 @@ class M2mHandler:
     ) -> None:
         self._access = access
         self._environment = environment
+        self._pilot_issuer = pilot_issuer
         self._invoice = invoice
         self._feed = feed
         self._gaps = gaps
@@ -95,6 +102,8 @@ class M2mHandler:
                 raise AccessError(AccessErrorCode.INVALID_REQUEST) from None
             token = TokenClaims.read(_claims(event))
             token.require_scope(route.scope)
+            if self._pilot_issuer is not None and route.scope not in (READ, FEED):
+                raise AccessError(AccessErrorCode.INSUFFICIENT_SCOPE)
             return self._authorized(token, route, request)
         except AccessError as error:
             return json_response(STATUS[error.code], {"code": error.code}, NO_STORE)
@@ -102,31 +111,38 @@ class M2mHandler:
     def _authorized(
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest
     ) -> HttpResponse:
-        fresh = route.action in {DOWNLOAD, BATCH_UPLOADS}
+        checked = self._access.checked_at() if route.action in {DOWNLOAD, BATCH_UPLOADS} else None
+        fresh = checked is not None
         self._access.authenticate(token, fresh=fresh)
         header = self._header(route, token.client_id)
         target = self._target(route, header)
-        if not self._access.permits(token.client_id, target, fresh=fresh):
+        if (
+            self._pilot_issuer is not None and target.issuer_id != self._pilot_issuer
+        ) or not self._access.permits(token.client_id, target, fresh=fresh):
             code = (
                 AccessErrorCode.ISSUER_NOT_PERMITTED
                 if route.is_issuer and route.action != DELIVERY_CAPACITY
                 else AccessErrorCode.NOT_FOUND
             )
             raise AccessError(code)
-        if route.action == BATCH_UPLOADS:
-            return self._upload(token.client_id, target)
-        if fresh and header is not None:
-            checked = self._access.checked_at()
+        if (
+            self._pilot_issuer is not None
+            and header is not None
+            and header.attributes.get("fiscalStatus") == FiscalStatus.ADMISSION_PENDING
+        ):
+            return json_response(404, {"code": NOT_CONFIRMED}, NO_STORE)
+        if checked is not None and route.action == BATCH_UPLOADS:
+            return self._upload(token.client_id, target, checked)
+        if checked is not None and header is not None:
             variant = _variant(request.body)
             url = self._downloads.issue(header, variant, checked)
             LOGGER.info("download_url_issued", extra={"variant": variant.value})
             return json_response(200, {"url": url}, NO_STORE)
         return self._dispatch(route, token.client_id, target, request)
 
-    def _upload(self, client_id: str, target: AdmissionTarget) -> HttpResponse:
+    def _upload(self, client_id: str, target: AdmissionTarget, checked: datetime) -> HttpResponse:
         if self._uploads is None:
             raise AccessError(AccessErrorCode.AUTHORIZATION_UNAVAILABLE)
-        checked = self._access.checked_at()
         upload_id, url = self._uploads.issue(self._scope(client_id, target), checked)
         return json_response(
             200,
@@ -198,7 +214,13 @@ class M2mHandler:
             case {"ruc": str(ruc), "activationGeneration": int(generation)}:
                 try:
                     return AdmissionScope(
-                        target.issuer_id, client_id, target.environment, generation, ruc
+                        target.issuer_id,
+                        client_id,
+                        target.environment,
+                        generation,
+                        ruc,
+                        CustodyPolicy.read(fields),
+                        enforce_profile=True,
                     )
                 except ValueError:
                     pass

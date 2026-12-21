@@ -8,8 +8,10 @@ from invoicing.application.admission.admission_decision import AdmissionDecision
 from invoicing.application.admission.admission_journal import AdmissionJournal, admission_prefix
 from invoicing.application.admission.admission_records import (
     admission_state_key,
+    batch_header_key,
     batch_reference_key,
     business_key,
+    document_header_key,
 )
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_state import AdmissionState
@@ -37,6 +39,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.restore.plan_line import PlanLine
 from invoicing.application.restore.restore_action import confirmed_action, restore_action
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue
@@ -76,6 +79,12 @@ class RestoreAdmissions:
         reference = batch_reference_key if anchor.operation == BATCH_OPERATION else business_key
         key = reference(target, external)
         reservation = self._state.reservation_for(key)
+        if anchor.custody.archived and (
+            reservation is None
+            or reservation.owner != line.admission_key
+            or reservation.state != ReservationState.ACTIVE
+        ):
+            raise ValueError("Historical custody requires an active reservation")
         if not verify_only and reservation is not None and reservation.owner != line.admission_key:
             self._release_previous(target, key, reservation)
             reservation = None
@@ -135,6 +144,10 @@ class RestoreAdmissions:
     def _pending(
         self, target: AdmissionTarget, anchor: AdmissionAnchor, reservation: BusinessReservation
     ) -> bool:
+        key = batch_header_key if anchor.operation == BATCH_OPERATION else document_header_key
+        header = self._store.get_strong(key(anchor.document_id))
+        if header is None or CustodyPolicy.read_evidence(header.attributes) != anchor.custody:
+            raise ValueError("Inconsistent restored custody")
         admission = self._store.get_strong(admission_state_key(reservation.owner))
         if not admission or (
             admission.attributes.get("resourceId") != anchor.document_id
@@ -175,7 +188,7 @@ class RestoreAdmissions:
             if isinstance(request, InvoiceRequest) and request.family in NOTE_FAMILIES
             else None
         )
-        self._state.reserve(request, anchor, line.at, credit_limit=limit)
+        self._state.reserve(request, anchor, line.at, credit_limit=limit, restoring=True)
 
     def _scope(self, target: AdmissionTarget, anchor: AdmissionAnchor) -> AdmissionScope:
         if not anchor.client_id:
@@ -187,6 +200,7 @@ class RestoreAdmissions:
             target.environment,
             anchor.activation_generation,
             issuer.ruc,
+            anchor.custody,
         )
 
     def restore_reference(

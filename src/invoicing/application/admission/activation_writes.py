@@ -4,7 +4,6 @@ from invoicing.application.admission.admission_error import UNAVAILABLE, Admissi
 from invoicing.application.admission.admission_records import (
     admission_state_key,
     batch_header_key,
-    document_header_key,
 )
 from invoicing.application.admission.admission_writes import change, create
 from invoicing.application.admission.business_reservation import BusinessReservation
@@ -25,6 +24,7 @@ from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.domain.states.transition import Transition
 from invoicing.domain.states.transition_cause import TransitionCause
 from invoicing.domain.states.transition_observer import TransitionObserver
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_store import StateOperation, StateStore
 
@@ -75,7 +75,7 @@ class ActivationWrites:
         )
 
     def resource(
-        self, document: DocumentProgress, key: str, at: datetime, *, batch: bool
+        self, document: DocumentProgress, key: str, at: datetime, stored: StateItem
     ) -> tuple[StateOperation, ...]:
         accepted = FiscalStatus.apply(
             Transition(
@@ -83,9 +83,9 @@ class ActivationWrites:
             ),
             self._observer,
         )
-        header_key = batch_header_key if batch else document_header_key
+        batch = stored.key == batch_header_key(document.identifier)
         header = change(
-            header_key(document.identifier),
+            stored.key,
             {
                 "fiscalStatus": accepted,
                 **(
@@ -94,21 +94,28 @@ class ActivationWrites:
                     else {}
                 ),
             },
-            {"admissionKey": key, "fiscalStatus": FiscalStatus.ADMISSION_PENDING},
+            {
+                "admissionKey": key,
+                "fiscalStatus": FiscalStatus.ADMISSION_PENDING,
+                **(
+                    {"issuerId": document.target.issuer_id}
+                    if batch and self._store.bulk_groups.slots
+                    else {}
+                ),
+            },
         )
         if batch:
             return header, enqueue_turn(document, at, operation=IMPORT_OPERATION)
         return (
             header,
-            *self._record_number(document),
+            *self._record_number(document, stored),
             enqueue_turn(document, at),
             *append_feed(self._store, document, accepted, at),
         )
 
-    def _record_number(self, document: DocumentProgress) -> tuple[StateOperation, ...]:
-        header = self._store.get_strong(document_header_key(document.identifier))
-        if header is None:
-            raise AdmissionError(UNAVAILABLE)
+    def _record_number(
+        self, document: DocumentProgress, header: StateItem
+    ) -> tuple[StateOperation, ...]:
         match header.attributes:
             case {"seriesKey": str(partition), "sequential": int(sequential)}:
                 series = SeriesIdentity.read(partition)

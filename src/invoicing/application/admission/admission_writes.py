@@ -93,6 +93,7 @@ def header_fields(
         "issuerId": request.scope.issuer_id,
         "admissionKey": request.admission_key,
         "activationGeneration": anchor.activation_generation,
+        **anchor.custody.fields(),
         **({"clientId": anchor.client_id} if anchor.client_id is not None else {}),
         "revision": INITIAL_REVISION,
     }
@@ -140,6 +141,7 @@ def batch_fields(
         scope.activation_generation,
         scope.client_id,
         request.external_id,
+        custody=scope.custody,
     )
     fields = pending_header(request, anchor, limit).state_item.attributes
     fields.update(

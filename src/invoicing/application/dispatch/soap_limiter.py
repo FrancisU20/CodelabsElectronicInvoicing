@@ -1,16 +1,18 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.application.dispatch.dispatch_permit import DispatchPermit
 from invoicing.application.dispatch.dispatch_settings import (
-    R1_DELAY,
     RATE_TTL_SECONDS,
     RECEIVE_OPERATION,
     SEND_LEASE,
     DispatchSettings,
 )
 from invoicing.application.dispatch.slot_lease import SlotLease
+from invoicing.application.dispatch.soap_circuit import INITIAL_MS, SoapCircuit
+from invoicing.application.dispatch.soap_fairness import SoapFairness, checkout_retry_at
 from invoicing.application.due_index import epoch_ms
 from invoicing.domain.dispatch.attempt_phase import AttemptPhase
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane
@@ -28,11 +30,12 @@ from invoicing.ports.state.state_store import StateOperation, StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
 MILLIS_PER_SECOND = 1000
+CHECKOUT_POLL_JITTER_BUCKETS = 64
 HOLDER = "holder"
 LEASE = "leaseUntil"
 CALLS = "calls"
 BULK_CALLS = "bulkCalls"
-OPEN_UNTIL = "openUntil"
+INTERACTIVE_CALLS = "interactiveCalls"
 INTERACTIVE_SATURATION = "SoapLimiterSaturated"
 BULK_SATURATION = "BulkSoapLimiterSaturated"
 
@@ -56,38 +59,80 @@ class SoapLimiter:
     def acquire(
         self, permit: DispatchPermit, *, held: StateCheck | None = None
     ) -> SlotLease | None:
+        return self._acquire(permit, held, recheck=True)
+
+    def _acquire(
+        self, permit: DispatchPermit, held: StateCheck | None, *, recheck: bool
+    ) -> SlotLease | None:
         now = epoch_ms(self._clock.now())
-        lease = self._select_slots(permit, now)
-        rate = self._rate(permit, now // MILLIS_PER_SECOND)
-        if lease is None or rate is None:
-            self._observer.increment(
-                INTERACTIVE_SATURATION
-                if permit.lane == DispatchLane.INTERACTIVE
-                else BULK_SATURATION
-            )
+        circuit = SoapCircuit.read(self._store, permit)
+        if circuit.until > now:
             return None
+        fairness = SoapFairness.read(self._store, permit, now) if self._store.isolate_bulk else None
+        if fairness and not fairness.eligible:
+            self._defer(permit, fairness, held)
+            return None
+        lease, issuer_busy = self._select_slots(permit, now, fairness)
+        rate = self._rate(permit, now // MILLIS_PER_SECOND, fairness)
+        if lease is None or rate is None:
+            self._defer(permit, fairness, held, issuer_busy=issuer_busy)
+            return None
+        lease = replace(
+            lease,
+            circuit_version=circuit.version + int(bool(circuit.until)),
+            probe=bool(circuit.until),
+        )
+        grant = fairness.grant() if fairness else None
         operations = (
             _take_slot(
                 _slot(permit.environment_partition, lease.environment_slot), permit, lease, now
             ),
             _take_slot(_slot(permit.issuer_partition, lease.issuer_slot), permit, lease, now),
             *rate,
-            StateCheck(self._breaker(permit), _free(OPEN_UNTIL, now + 1)),
+            circuit.reserve(permit, lease),
+            *((grant,) if grant else ()),
             *self._receipt_guards(permit, lease, held),
         )
         if self._transact(operations):
             return lease
+        if fairness:
+            current = SoapFairness.read(self._store, permit, now)
+            if recheck and current.version != fairness.version:
+                return self._acquire(permit, held, recheck=False)
+            self._defer(permit, current, held)
         return None
 
+    def _defer(
+        self,
+        permit: DispatchPermit,
+        fairness: SoapFairness | None,
+        held: StateCheck | None,
+        *,
+        issuer_busy: bool = False,
+    ) -> None:
+        self._observer.increment(
+            INTERACTIVE_SATURATION if permit.lane == DispatchLane.INTERACTIVE else BULK_SATURATION
+        )
+        if fairness is None:
+            return
+        waiting = not (issuer_busy and fairness.order and fairness.eligible)
+        change = fairness.change(waiting=waiting)
+        if not change:
+            return
+        guards = self._receipt_guards(permit, None, held)
+        if self._transact((*guards, change)) or not waiting or fairness.candidate is None:
+            return
+        current = SoapFairness.read(self._store, permit, epoch_ms(self._clock.now()))
+        priority = current.change(waiting=True)
+        if priority:
+            self._transact((priority,))
+
     def _receipt_guards(
-        self, permit: DispatchPermit, lease: SlotLease, held: StateCheck | None
+        self, permit: DispatchPermit, lease: SlotLease | None, held: StateCheck | None
     ) -> tuple[StateOperation, ...]:
         if permit.operation == AUTHORIZE_OPERATION:
             return ()
-        sending = AttemptPhase.apply(
-            Transition(AttemptPhase.WAITING_SLOT, AttemptPhase.SENDING), self._observer
-        )
-        return (
+        guards = (
             StateCheck(
                 permit.header,
                 (
@@ -100,6 +145,15 @@ class SoapLimiter:
                 ),
             ),
             *((held,) if held is not None else ()),
+        )
+        waiting = (StateCondition(equal={"phase": AttemptPhase.WAITING_SLOT}),)
+        if lease is None:
+            return *guards, StateCheck(permit.attempt, waiting)
+        sending = AttemptPhase.apply(
+            Transition(AttemptPhase.WAITING_SLOT, AttemptPhase.SENDING), self._observer
+        )
+        return (
+            *guards,
             StatePatch(
                 permit.attempt,
                 StateChanges(
@@ -108,9 +162,11 @@ class SoapLimiter:
                         "sendLeaseUntil": lease.until,
                         "environmentSlot": lease.environment_slot,
                         "issuerSlot": lease.issuer_slot,
+                        "circuitVersion": lease.circuit_version,
+                        "circuitProbe": lease.probe,
                     },
                 ),
-                (StateCondition(equal={"phase": AttemptPhase.WAITING_SLOT}),),
+                waiting,
             ),
         )
 
@@ -139,43 +195,60 @@ class SoapLimiter:
             (StatePatch(_slot(permit.issuer_partition, lease.issuer_slot), remove, (condition,)),)
         )
 
-    def prepare_suspension(
-        self, permit: DispatchPermit, recorded: datetime
+    def retry_at(self, permit: DispatchPermit) -> int | None:
+        return self.circuit_retry_at(permit) or self.quota_retry_at(permit)
+
+    def circuit_retry_at(self, permit: DispatchPermit) -> int | None:
+        return SoapCircuit.read(self._store, permit).retry_at(epoch_ms(self._clock.now()))
+
+    def quota_retry_at(self, permit: DispatchPermit) -> int | None:
+        if not self._store.isolate_bulk:
+            return None
+        now = epoch_ms(self._clock.now())
+        if permit.lane == DispatchLane.INTERACTIVE and permit.operation == AUTHORIZE_OPERATION:
+            if permit.poll_due is None:
+                return None
+            return checkout_retry_at(now, jitter_buckets=CHECKOUT_POLL_JITTER_BUCKETS)
+        return SoapFairness.read(self._store, permit, now).retry_at(self._limits(permit))
+
+    def prepare_result(
+        self, permit: DispatchPermit, lease: SlotLease, recorded: datetime, *, healthy: bool | None
     ) -> tuple[StateOperation, ...]:
-        until = epoch_ms(recorded + R1_DELAY)
-        if until <= epoch_ms(self._clock.now()):
+        if not lease.probe and healthy is not False:
             return ()
-        key = self._breaker(permit)
-        current = self._store.get_strong(key)
-        existing = current.attributes.get(OPEN_UNTIL) if current is not None else None
-        if type(existing) is int and existing >= until:
+        now = epoch_ms(self._clock.now())
+        if now >= lease.until or (not lease.probe and now >= epoch_ms(recorded) + INITIAL_MS):
             return ()
-        return (
-            StatePatch(key, StateChanges(assign={OPEN_UNTIL: until}), _free(OPEN_UNTIL, until)),
-        )
+        circuit = SoapCircuit.read(self._store, permit)
+        return circuit.complete(permit, lease, epoch_ms(recorded), healthy)
 
-    @staticmethod
-    def _breaker(permit: DispatchPermit) -> StateKey:
-        return StateKey(permit.environment_partition, "BREAKER")
-
-    def _select_slots(self, permit: DispatchPermit, now: int) -> SlotLease | None:
+    def _select_slots(
+        self, permit: DispatchPermit, now: int, fairness: SoapFairness | None
+    ) -> tuple[SlotLease | None, bool]:
         settings = self._limits(permit)
         available = settings.environment_slots
         issuer_capacity = settings.issuer_slots
         if permit.lane == DispatchLane.BULK:
             available -= settings.reserved_slots
             issuer_capacity = max(1, issuer_capacity - settings.reserved_slots)
-        environment_slot = self._available(permit.environment_partition, available, now)
-        issuer_slot = self._available(permit.issuer_partition, issuer_capacity, now)
-        if environment_slot is None or issuer_slot is None:
-            return None
+        environment_slots = range(available)
+        issuer_slots = range(issuer_capacity)
+        if fairness and permit.lane == DispatchLane.INTERACTIVE:
+            environment_slots = range(available - 1, int(fairness.reserve_bulk) - 1, -1)
+            issuer_slots = range(issuer_capacity - 1, int(fairness.reserve_issuer) - 1, -1)
+        environment_slot = self._available(permit.environment_partition, environment_slots, now)
+        if environment_slot is None:
+            return None, False
+        issuer_slot = self._available(permit.issuer_partition, issuer_slots, now)
+        if issuer_slot is None:
+            return None, True
         return SlotLease(
             environment_slot, issuer_slot, now + SEND_LEASE // timedelta(milliseconds=1)
-        )
+        ), False
 
-    def _available(self, partition: str, limit: int, now: int) -> int | None:
+    def _available(self, partition: str, indices: range, now: int) -> int | None:
         return next(
-            (index for index in range(limit) if self._slot_is_free(_slot(partition, index), now)),
+            (index for index in indices if self._slot_is_free(_slot(partition, index), now)),
             None,
         )
 
@@ -186,7 +259,9 @@ class SoapLimiter:
         until = item.attributes.get(LEASE)
         return type(until) is int and until < now
 
-    def _rate(self, permit: DispatchPermit, second: int) -> tuple[StatePatch, StatePatch] | None:
+    def _rate(
+        self, permit: DispatchPermit, second: int, fairness: SoapFairness | None
+    ) -> tuple[StatePatch, StatePatch] | None:
         settings = self._limits(permit)
         shard = int.from_bytes(sha256(permit.attempt_id.encode()).digest(), "big") % settings.shards
         environment_cap = _shard_cap(settings.environment_rate, shard, settings.shards)
@@ -198,6 +273,10 @@ class SoapLimiter:
             if bulk_cap == 0:
                 return None
             caps[BULK_CALLS] = bulk_cap
+        elif fairness:
+            caps[INTERACTIVE_CALLS] = (
+                settings.reserved_rate if fairness.reserve_bulk else environment_cap
+            )
         return (
             _count(StateKey(permit.environment_partition, f"SHARD#{shard}#{second}"), second, caps),
             _count(
@@ -240,12 +319,13 @@ def _take_slot(key: StateKey, permit: DispatchPermit, lease: SlotLease, now: int
 
 
 def _count(key: StateKey, second: int, caps: dict[str, int]) -> StatePatch:
+    additional = next((name for name in caps if name != CALLS), BULK_CALLS)
     conditions = tuple(
         StateCondition(
             absent=frozenset(name for name in caps if name not in existing),
             less_than={name: caps[name] for name in existing},
         )
-        for existing in ((), (CALLS,), (BULK_CALLS,), (CALLS, BULK_CALLS))
+        for existing in ((), (CALLS,), (additional,), (CALLS, additional))
         if all(name in caps for name in existing)
     )
     return StatePatch(

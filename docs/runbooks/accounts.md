@@ -5,8 +5,8 @@ La cuenta de administración existente gestiona AWS Organizations, IAM Identity 
 | Cuenta lógica | Nombre en Organizations | Finalidad | Recursos de esta solución |
 |---|---|---|---|
 | Administración | — | Identidad, organización, políticas y facturación | Gestión de cuentas y acceso del personal |
-| `dev` | `codelabs-invoicing-dev` | Desarrollo y pruebas automatizadas | Aplicación y simuladores con certificados sintéticos |
-| `prod` | `codelabs-invoicing-prod` | Certificación y producción fiscal | Recursos propios por ambiente fiscal |
+| `dev` | `codelabs-invoicing-dev` | Certificación y pruebas | Solo Celcer con custodia de Codelabs |
+| `prod` | `codelabs-invoicing-prod` | Producción fiscal | Ambiente 2 |
 | `evidence` | `codelabs-invoicing-evidence` | Custodia de réplicas | Buckets de destino y claves KMS de réplica |
 
 ## Aprovisionar cuentas y acceso
@@ -14,7 +14,7 @@ La cuenta de administración existente gestiona AWS Organizations, IAM Identity 
 1. Entrar a AWS Organizations desde la cuenta de administración de Codelabs mediante IAM Identity Center con MFA. Confirmar primero si las cuentas de facturación ya existen para evitar duplicarlas.
 2. Aprovisionar las cuentas miembro que falten en el orden `dev`, `evidence`, `prod`. Usar un correo exclusivo con el patrón `aws-codelabs-invoicing-<cuenta>@<dominio corporativo>` y colocar las cuentas en la OU `Workloads`. [Creación de cuentas miembro en AWS Organizations](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_accounts_create.html)
 3. Asignar acceso por cuenta mediante grupos y conjuntos de permisos de IAM Identity Center. Separar el acceso humano de los roles de CI. Las cargas y los certificados reales se mantienen en las cuentas y ambientes fiscales de la tabla. [Administración de cuentas AWS](https://docs.aws.amazon.com/accounts/latest/reference/getting-started.html)
-4. Registrar los IDs de las cuentas, las regiones autorizadas y la correspondencia con cada perfil SSO en el inventario privado de operación. `CERTIFICATION` y `PRODUCTION` comparten la cuenta `prod` con despliegues distintos. La SCP `region-guard` de `Workloads` limita los servicios regionales a `us-east-1`. Configurar tanto la región escritora como la región de `evidence` en `us-east-1`.
+4. Registrar los IDs de las cuentas, las regiones autorizadas y la correspondencia con cada perfil SSO en el inventario privado de operación. `CERTIFICATION` se opera en dev-celcer y `PRODUCTION` en prod. La SCP `region-guard` de `Workloads` limita los servicios regionales a `us-east-1`. Configurar tanto la región escritora como la región de `evidence` en `us-east-1`.
 5. Para cada cuenta, iniciar sesión con el perfil SSO asignado y comprobar el ID de la cuenta antes de aprovisionar recursos.
 
    ```sh
@@ -51,7 +51,7 @@ Si `InvoicingCdkExecution` ya existe, revisar el JSON con su versión vigente y 
 
 ## Crear el control de correo
 
-Antes de habilitar workers o ingreso de eventos, ejecutar una vez para `dev`, `certification` y `production`. Usar el perfil de la cuenta correspondiente y su región escritora. El comando de creación falla si el parámetro ya existe. En ese caso, verificar el existente sin volver a inicializar su modo ni su generación.
+Antes de habilitar workers o ingreso de eventos, ejecutar una vez para `dev`, `dev-celcer` y `production`. Usar el perfil de la cuenta correspondiente y su región escritora. El comando de creación falla si el parámetro ya existe. En ese caso, verificar el existente sin volver a inicializar su modo ni su generación.
 
 ```bash
 set -euo pipefail
@@ -59,7 +59,7 @@ set -euo pipefail
 test "$(aws sts get-caller-identity --profile "$invoicing_profile" \
   --query Account --output text)" = "$invoicing_account"
 case "$invoicing_environment" in
-  dev|certification|production) ;;
+  dev|dev-celcer|production) ;;
   *) exit 1 ;;
 esac
 
@@ -88,7 +88,7 @@ El repositorio sigue en GitHub Free. Francisco usa su perfil SSO para el desplie
 4. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en `INVOICING_CDK_TARGETS`. Generar el build de `master` con los valores definitivos.
 5. Para habilitar OIDC, verificar los cuatro claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol).
 6. Solo con autorización de producción y claims verificados, aprovisionar `ProdStage/invoicing-prod-oidc`.
-7. [Crear y verificar el control de correo](#crear-el-control-de-correo) para `dev`, `certification` y `production`.
+7. [Crear y verificar el control de correo](#crear-el-control-de-correo) para `dev`, `dev-celcer` y `production`.
 8. Con autorización de producción y los pasos de OIDC verificados, definir `INVOICING_PROD_DEPLOY_ENABLED=true`. Hasta entonces el interruptor queda sin definir.
 
-Las stacks de `dev` pueden desplegarse después de su propio bootstrap, con el acceso humano de esa cuenta. `DevStage` opera sin destino de réplica. Desplegar el [simulador de `dev`](../reports/T0.6.md) con su rol de ejecución dedicado.
+Las stacks de `dev` pueden desplegarse después de su propio bootstrap, con el acceso humano de esa cuenta. `DevStage` opera sin destino de réplica. Usar exclusivamente el [procedimiento de Celcer](dev_celcer.md). Los simuladores se limitan a pruebas locales y CI.

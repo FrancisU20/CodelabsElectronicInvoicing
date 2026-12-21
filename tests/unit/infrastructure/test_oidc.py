@@ -42,6 +42,16 @@ def test_dev_role_isolate_deploy_permissions_from_prod_and_evidence(
 ) -> None:
     roles = json.dumps(dev_oidc.find_resources("AWS::IAM::Role"))
     assert "111111111111" in roles
+    assert "parameter/cdk-bootstrap/" in roles
+    assert all(
+        value not in roles
+        for value in (
+            "invoicing-dev-foundation",
+            "iam:PassRole",
+            "s3:PutObject",
+            "cloudformation:CreateChangeSet",
+        )
+    )
     assert all(account not in roles for account in ("222222222222", "333333333333"))
     assert all(action not in roles for action in ('sts:AssumeRole"', "cloudformation:*", "iam:*"))
     evidence.resource_count_is("AWS::IAM::OIDCProvider", 0)

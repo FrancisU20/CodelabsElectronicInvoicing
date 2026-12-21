@@ -4,8 +4,9 @@ from unittest.mock import Mock, create_autospec
 import pytest
 
 from invoicing.application.delivery.email_provider import EmailProvider
-from invoicing.application.templates.publisher_settings import PUBLISHER_ROLE
+from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.composition import template_publisher
+from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
 from invoicing.composition.mail import _mail_senders
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
@@ -77,3 +78,25 @@ def test_template_publisher_requires_the_operator_role_from_iam_context(
     assert denied["statusCode"] == 403
     assert accepted["statusCode"] == 200
     publish.assert_called_once_with(principal, "{}")
+
+
+@pytest.mark.arch("§1.1 §10.1")
+def test_celcer_delivery_only_builds_ses_for_matching_catalog() -> None:
+    runtime = create_autospec(Runtime, instance=True)
+    runtime.dev = False
+    runtime.environment = FiscalEnvironment.CERTIFICATION
+    recipient = "allowed@example.invalid"
+    runtime.settings = {
+        "DEPLOYMENT_ENVIRONMENT": DEV_CELCER,
+        PUBLISHER_ISSUER: "tenant",
+        "DEV_SES_PROFILE": dumps(
+            {"sender": "sender@example.invalid", "allowlist": {"tenant": [recipient]}}
+        ),
+        "DEV_SES_CONFIGURATION_SET": PREFIX + "delivery",
+    }
+    factories, allowed = _mail_senders(runtime, MemoryObjectStore())
+    assert set(factories) == {EmailProvider.SES}
+    assert allowed == {"tenant": frozenset({recipient})}
+    runtime.settings[PUBLISHER_ISSUER] = "other"
+    with pytest.raises(ValueError, match="binding"):
+        _mail_senders(runtime, MemoryObjectStore())

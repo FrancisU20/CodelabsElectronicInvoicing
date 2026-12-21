@@ -8,7 +8,9 @@ from aws_cdk import aws_logs as logs
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
+from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
+from invoicing.composition.production_pilot import PILOT_ISSUER, PRODUCTION
 
 ADMISSION_SWEEPER = "admission-sweeper"
 BATCH_IMPORTER = "batch-importer"
@@ -34,6 +36,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
+CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
     WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
     WorkerSpec(BATCH_IMPORTER, "batch_import.handler", IMPORT_TIMEOUT, IMPORT_RESERVED),
@@ -60,12 +63,40 @@ WORKERS = (
 
 
 def create_functions(
-    scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
+    scope: Construct,
+    deployment: str,
+    code: lambda_.Code,
+    variables: Mapping[str, str],
+    *,
+    celcer_ses: bool = False,
 ) -> dict[str, lambda_.Function]:
+    if deployment == DEV_CELCER:
+        excluded = {"brevo-reconciler", "reactivate-issuer-mail"}
+        if not celcer_ses:
+            excluded.add("email-events-ingress")
+        return {
+            spec.component: _function(scope, deployment, code, variables, spec=spec)
+            for spec in (*WORKERS, CUSTODY)
+            if spec.component not in excluded
+        }
+    if deployment == "rehearsal":
+        return {
+            spec.component: _function(scope, deployment, code, binding, spec=spec)
+            for specs, binding in (
+                ((*WORKERS, CUSTODY, TEMPLATE_PUBLISHER), variables),
+                ((CODELABS_MAPPER, RIDE_WORKER), {}),
+            )
+            for spec in specs
+        }
     functions = {
         spec.component: _function(scope, deployment, code, variables, spec=spec) for spec in WORKERS
     }
 
+    custody = scope.node.try_get_context("invoicing:signingCustody")
+    if custody not in (None, "dev"):
+        raise ValueError("Signing custody requires an independently provisioned environment")
+    if custody == deployment or (deployment == PRODUCTION and PILOT_ISSUER in variables):
+        functions["custody"] = _function(scope, deployment, code, variables, spec=CUSTODY)
     run = scope.node.try_get_context("invoicing:loadRestartRun")
     if deployment == "dev" and run is not None:
         if not isinstance(run, str) or not fullmatch("[a-f0-9]{16}", run):
@@ -90,7 +121,9 @@ def create_ride_generator(
 def create_template_publisher(
     scope: Construct, code: lambda_.Code, variables: Mapping[str, str]
 ) -> lambda_.Function:
-    return _function(scope, "dev", code, variables, spec=TEMPLATE_PUBLISHER)
+    return _function(
+        scope, variables["DEPLOYMENT_ENVIRONMENT"], code, variables, spec=TEMPLATE_PUBLISHER
+    )
 
 
 def _function(
@@ -128,7 +161,7 @@ def _function(
         timeout=Duration.seconds(spec.timeout),
         memory_size=512,
         log_group=log,
-        reserved_concurrent_executions=spec.reserved,
+        reserved_concurrent_executions=0 if deployment == "rehearsal" else spec.reserved,
         environment=dict(variables),
         recursive_loop=lambda_.RecursiveLoop.ALLOW if spec.component in SELF_REDRIVING else None,
     )

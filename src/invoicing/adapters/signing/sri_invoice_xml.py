@@ -1,11 +1,15 @@
 import re
+from datetime import datetime
 from pathlib import Path
 
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from lxml import etree
 from lxml.builder import E
+from signxml.exceptions import SignXMLException
 
 from invoicing.adapters.signing.document_xml_profile import XML_PROFILES, DocumentXmlProfile
-from invoicing.adapters.signing.sri_profile_signer import DS
+from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
 from invoicing.adapters.signing.sri_signature_verifier import verify_signature
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.signing.signing_error import SigningError
@@ -58,6 +62,25 @@ class SriInvoiceXml:
         except (ValueError, ArithmeticError):
             raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
         self.validate(content)
+        return content
+
+    def sign(
+        self, original: bytes, key: RSAPrivateKey, cert: x509.Certificate, instant: datetime
+    ) -> bytes:
+        root = parse_invoice(original)
+        try:
+            signed = SriProfileSigner(instant).sign(
+                root,
+                key=key,
+                cert=[cert],
+                reference_uri=f"#{INVOICE_ID}",
+                id_attribute="id",
+            )
+        except (SignXMLException, ValueError):
+            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
+        content = etree.tostring(signed, encoding="UTF-8", xml_declaration=True)
+        self.validate(content)
+        verify_signature(content, cert, original=original)
         return content
 
     def validate(self, content: bytes) -> None:

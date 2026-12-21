@@ -6,9 +6,9 @@ import pytest
 from aws_cdk import App, Stack, Stage
 from aws_cdk.assertions import Match, Template
 
-from infra.app import create_app
 from infra.settings import Targets
 from invoicing.composition import reconcile
+from tests.unit.infrastructure.simulation_app import create_simulation_app
 from tests.unit.infrastructure.test_stage2 import _actions, _role_policies, _template
 
 IMPORTER = "batch-importer"
@@ -240,7 +240,9 @@ def test_load_restart_switch_exists_only_in_dev_with_context(
     run = "abcdef01" * 2
     setting = "INVOICING_IMPORT_HALT_AT_ROW"
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    enabled = create_app(Targets.from_environment(), context={"invoicing:loadRestartRun": run})
+    enabled = create_simulation_app(
+        Targets.from_environment(), context={"invoicing:loadRestartRun": run}
+    )
 
     def switches(app: App) -> dict[str, str]:
         stacks = [
@@ -261,7 +263,7 @@ def test_load_restart_switch_exists_only_in_dev_with_context(
         }
 
     assert switches(infrastructure) == {}
-    assert switches(enabled) == {WORKER: f"{run}:5000"}
+    assert switches(enabled) == {WORKER: f"{run}:250"}
 
 
 @pytest.mark.arch("§8 §11")

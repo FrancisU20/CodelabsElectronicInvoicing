@@ -1,4 +1,5 @@
 from dataclasses import replace
+from itertools import groupby
 
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
@@ -8,6 +9,7 @@ from invoicing.application.delivery.delivery_journal import DeliveryJournal, del
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
 from invoicing.application.delivery.delivery_operation import DeliveryOperation
 from invoicing.application.delivery.delivery_retry import successor
+from invoicing.application.delivery.unknown_delivery_attempt import UnknownDeliveryAttempt
 from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_intent import OutboxIntent
@@ -23,6 +25,9 @@ from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_put import StatePut
 from invoicing.ports.state.state_store import StateStore
 
+REQUIRES_ATTEMPT = frozenset(
+    {DeliveryStatus.SENT, DeliveryStatus.UNCERTAIN, DeliveryStatus.REJECTED}
+)
 TERMINAL = frozenset(
     {
         DeliveryStatus.DELIVERED,
@@ -58,14 +63,22 @@ class RestoreDeliveries:
         )
 
     def recover(self, environment: FiscalEnvironment) -> int:
-        requests = (
-            self._request(reference, environment)
-            for reference in self._evidence.references(f"deliveries/{environment}/")
-            if reference.key.endswith("/request.json")
-        )
-        recovered = sum(map(self._recover, requests))
+        references = self._evidence.references(f"deliveries/{environment}/")
+        groups = groupby(references, key=lambda reference: reference.key.rsplit("/", 1)[0])
+        recovered = sum(self._recover_group(tuple(group), environment) for _, group in groups)
         self.reconcile(environment)
         return recovered
+
+    def _recover_group(self, group: tuple[ObjectRef, ...], environment: FiscalEnvironment) -> bool:
+        requests = tuple(entry for entry in group if entry.key.endswith("/request.json"))
+        if len(requests) != 1:
+            raise ValueError("Missing original delivery request")
+        attempts = {
+            entry.key.rsplit("/", 1)[1].split(".", 1)[0]
+            for entry in group
+            if entry.key.endswith((".attempt.json", ".result.json", ".blocked.json"))
+        }
+        return self._recover(self._request(requests[0], environment), attempts)
 
     def reconcile(self, environment: FiscalEnvironment) -> int:
         return self._evidence.reconcile(environment)
@@ -92,7 +105,7 @@ class RestoreDeliveries:
             raise ValueError("Missing original delivery request")
         return notice
 
-    def _recover(self, notice: DeliveryNotice) -> bool:
+    def _recover(self, notice: DeliveryNotice, attempts: set[str]) -> bool:
         operation = _operation(notice)
         pending = enqueue_turn(
             notice.progress, self._clock.now(), operation=operation, intent_id=notice.intent_id
@@ -100,17 +113,21 @@ class RestoreDeliveries:
         if operation in (DeliveryOperation.REDELIVERY, DeliveryOperation.CANCELLATION):
             fields = {**pending.state_item.attributes, "deliveryRequestId": notice.request_id}
             pending = replace(pending, state_item=replace(pending.state_item, attributes=fields))
-        write = self._pending(pending, notice.progress.target.environment)
-        terminal = self._restore_attempt(notice)
+        write, completed = self._pending(pending, notice.progress.target.environment)
+        terminal = self._restore_attempt(notice, attempts, completed=completed)
+        if attempts:
+            raise ValueError("Missing delivery evidence for orphaned attempt")
         if not terminal and write is not None:
             self._store.transact((write,))
         return not terminal
 
-    def _pending(self, pending: StatePut, environment: FiscalEnvironment) -> StatePut | None:
+    def _pending(
+        self, pending: StatePut, environment: FiscalEnvironment
+    ) -> tuple[StatePut | None, bool]:
         original = pending.state_item
         previous = self._store.get_strong(pending.key)
         if previous is None:
-            return pending
+            return pending, False
         existing = OutboxIntent.read(previous, environment)
         expected = OutboxIntent.read(original, environment)
         if (
@@ -122,35 +139,72 @@ class RestoreDeliveries:
             or existing.delivery_request_id != expected.delivery_request_id
         ):
             raise ValueError("Conflicting restored delivery intent")
-        if existing.state in (IntentStatus.DONE, IntentStatus.PENDING):
-            return None
+        if existing.state == IntentStatus.PENDING:
+            return None, False
         updated = {**original.attributes, "version": existing.next_version}
-        return StatePut(replace(original, attributes=updated), (existing.condition(),))
+        write = StatePut(replace(original, attributes=updated), (existing.condition(),))
+        return write, existing.state == IntentStatus.DONE
 
-    def _restore_attempt(self, notice: DeliveryNotice) -> bool:
+    def _restore_attempt(
+        self, notice: DeliveryNotice, attempts: set[str], *, completed: bool
+    ) -> bool:
+        attempts.discard(notice.attempt_id)
         started = self._journal.started_at(notice)
         status = self._journal.recorded(notice)
+        if self._journal.blocked(notice):
+            if started is None or status is not None:
+                raise ValueError("Missing delivery evidence for blocked attempt")
+            resumed = self._journal.resume_blocked(notice, started)
+            return self._restore_attempt(resumed, attempts, completed=completed)
         if started is not None:
-            if self._journal.blocked(notice):
-                return self._restore_attempt(self._journal.resume_blocked(notice, started))
             provider = self._journal.attempt_provider(notice)
             self._attempts.register(notice, provider, started=started)
             status = status or DeliveryStatus.UNCERTAIN
         if status is None:
+            self._require_unattempted(notice, completed=completed)
             return False
+        if started is None and status in REQUIRES_ATTEMPT:
+            raise ValueError("Missing delivery evidence for result")
+        row_status = self._project_result(notice, status)
+        if status == DeliveryStatus.REJECTED and self._journal.retry_at(notice) is None:
+            return True
+        if started and self._allows_successor(notice, status):
+            followup = successor(notice, started, confirmed=status == DeliveryStatus.REJECTED)
+            if followup.attempt_id in attempts:
+                return self._restore_attempt(followup, attempts, completed=completed)
+            self._require_unattempted(followup, completed=False)
+        return row_status in TERMINAL
+
+    def _project_result(self, notice: DeliveryNotice, status: DeliveryStatus) -> DeliveryStatus:
         projection = self._delivery.ledger_effect(notice, status)
         if projection.operations:
             self._store.transact(projection.operations)
-        if (
-            started
-            and notice.retry_attempt_id is None
-            and status in (DeliveryStatus.UNCERTAIN, DeliveryStatus.REJECTED)
-        ):
-            followup = successor(notice, started, confirmed=status == DeliveryStatus.REJECTED)
-            if self._journal.started_at(followup) or self._journal.recorded(followup):
-                return self._restore_attempt(followup)
         row = self._store.get_strong(delivery_key(notice))
-        return bool(row and row.attributes.get("status") in TERMINAL)
+        if row is None or row.attributes.get("possibleDuplicate") is not notice.possible_duplicate:
+            raise ValueError("Inconsistent delivery ledger")
+        current = row.attributes.get("status")
+        if not isinstance(current, str):
+            raise ValueError("Missing delivery status")
+        return DeliveryStatus(current)
+
+    @staticmethod
+    def _allows_successor(notice: DeliveryNotice, status: DeliveryStatus) -> bool:
+        return notice.retry_attempt_id is None and status in (
+            DeliveryStatus.UNCERTAIN,
+            DeliveryStatus.REJECTED,
+        )
+
+    def _require_unattempted(self, notice: DeliveryNotice, *, completed: bool) -> None:
+        row = self._store.get_strong(delivery_key(notice))
+        if completed or (
+            row is not None and row.attributes.get("status") != DeliveryStatus.DEFERRED_QUOTA
+        ):
+            raise ValueError("Missing delivery evidence")
+        try:
+            self._attempts.started_at(notice.progress.target.environment, notice.attempt_id)
+        except UnknownDeliveryAttempt:
+            return
+        raise ValueError("Missing delivery evidence for indexed attempt")
 
 
 def _operation(notice: DeliveryNotice) -> DeliveryOperation:

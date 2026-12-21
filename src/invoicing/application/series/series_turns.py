@@ -70,8 +70,10 @@ class SeriesTurns:
         self._hold = hold
         self._clients = ClientAccess(store, clock)
 
-    def load(self, progress: DocumentProgress) -> SeriesDocument | None:
-        return SeriesDocument.load(self._store, progress)
+    def load(
+        self, progress: DocumentProgress, *, include_newer: bool = False
+    ) -> SeriesDocument | None:
+        return SeriesDocument.load(self._store, progress, include_newer=include_newer)
 
     def prepare(self, document: SeriesDocument | None) -> OutboxEffect:
         now = self._clock.now()

@@ -13,6 +13,7 @@ class DispatchPermit:
     attempt_id: str
     lane: DispatchLane
     operation: str = RECEIVE_OPERATION
+    poll_due: int | None = None
 
     @property
     def header(self) -> StateKey:

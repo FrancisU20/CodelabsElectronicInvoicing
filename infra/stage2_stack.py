@@ -1,3 +1,6 @@
+from collections.abc import Mapping
+from json import dumps
+
 from aws_cdk import (
     ArnFormat,
     CfnOutput,
@@ -29,25 +32,32 @@ from infra.stage2_functions import (
     create_template_publisher,
 )
 from infra.stage2_mail import wire_brevo_reconciliation, wire_mail
-from infra.stage2_permissions import permit_data, permit_ride_evidence, permit_template_publisher
+from infra.stage2_permissions import (
+    permit_data,
+    permit_ride_evidence,
+    permit_template_publisher,
+    permit_template_reader,
+)
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
+from invoicing.adapters.recovery.stage2_package import pending_intent_pattern
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
+from invoicing.application.feed.pending_feed import GROUP, PARTITION
+from invoicing.application.restore.pilot_binding import PILOT_GENERATION, PILOT_IDENTITY, PILOT_RUN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
+from invoicing.composition.outbox import STREAM_METRIC_STATES
+from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM, PUBLISHER_TENANT
 from invoicing.composition.reconcile_group import FANOUT_SETTING
+from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
     INVOICE_MAPPER_ISSUER,
 )
-
-QUEUE_VARIABLES = {
-    "issue-interactive": "INTERACTIVE_QUEUE",
-    "authorization-poller": "AUTHORIZATION_QUEUE",
-    "delivery-worker": "DELIVERY_QUEUE",
-}
+from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 
 
 class Stage2Stack(Stack):
@@ -61,15 +71,34 @@ class Stage2Stack(Stack):
             synthesizer=CliCredentialsStackSynthesizer(),
             termination_protection=True,
         )
-        functions = create_functions(self, target.name, code, _variables(target))
-        permit_data(self, functions, target.foundation, target.fiscal)
+        functions = create_functions(
+            self,
+            target.name,
+            code,
+            _variables(target),
+            celcer_ses=target.celcer and target.settings.dev_celcer_delivery is not None,
+        )
+        permit_data(self, functions, target)
+        if "custody" in functions:
+            events.Rule(
+                self,
+                "CustodyWatch",
+                schedule=events.Schedule.rate(Duration.minutes(5)),
+                targets=[
+                    targets.LambdaFunction(
+                        functions["custody"],
+                        event=events.RuleTargetInput.from_object({"operation": "custody-watch"}),
+                    )
+                ],
+            )
         self._wire_ride_generator(target, functions["delivery-worker"], code)
-        self._wire_template_publisher(target, code)
+        self._wire_template_publisher(target, code, functions["delivery-worker"])
         alarm_topic = create_operations_topic(
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
         staging = target.foundation.buckets[StorageKind.STAGING]
-        functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
+        if not target.production_pilot:
+            functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
         monitor_staging(self, staging.bucket_name, alarm_topic)
         queues = wire_queues(self, target, functions, alarm_topic=alarm_topic)
         self._wire_publishers(functions, queues, target, alarm_topic)
@@ -77,11 +106,13 @@ class Stage2Stack(Stack):
         self._wire_sweep(functions[ADMISSION_SWEEPER], target)
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
-        wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
+        if not target.celcer:
+            wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
         managed_client = create_pilot_api(
             self,
             functions["api"],
-            functions["email-events-ingress"],
+            functions.get("email-events-ingress"),
+            custody=functions.get("custody"),
             target=target,
             alarm_topic=alarm_topic,
         )
@@ -91,7 +122,7 @@ class Stage2Stack(Stack):
             target.name,
             functions,
             alarm_topic,
-            brevo_capacity=target.settings.brevo_credit_capacity,
+            brevo_capacity=target.credit_capacity,
         )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
@@ -122,11 +153,14 @@ class Stage2Stack(Stack):
             )
         )
 
-    def _wire_template_publisher(self, target: Stage2Target, code: lambda_.Code) -> None:
-        role = target.settings.dev_template_publisher_role_arn
-        if target.name != "dev" or role is None:
+    def _wire_template_publisher(
+        self, target: Stage2Target, code: lambda_.Code, delivery: lambda_.Function
+    ) -> None:
+        pilot = target.production_pilot
+        role = pilot.publisher_role if pilot else target.settings.dev_template_publisher_role_arn
+        if not role or (not pilot and target.name != "dev" and not target.celcer):
             return
-        issuer = target.settings.dev_codelabs_invoice_issuer
+        issuer = pilot.issuer if pilot else target.settings.dev_codelabs_invoice_issuer
         if issuer is None or role.split(":")[4] != self.account:
             raise ValueError("The template publisher requires the dev issuer and a dev operator")
         function = create_template_publisher(
@@ -134,8 +168,16 @@ class Stage2Stack(Stack):
             code,
             {**_variables(target), PUBLISHER_ROLE: role, PUBLISHER_ISSUER: issuer},
         )
-        permit_template_publisher(function, target.foundation, TemplateScope(target.fiscal, issuer))
+        if pilot:
+            function.add_environment(PUBLISHER_TENANT, pilot.tenant)
+        scope = TemplateScope(target.fiscal, issuer)
+        permit_template_publisher(function, target, scope)
+        if target.celcer or pilot:
+            permit_template_reader(delivery, target, scope)
+            delivery.add_environment(PUBLISHER_ISSUER, issuer)
         endpoint = function.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
+        if target.celcer or pilot:
+            _allow_publisher_url(function, role, endpoint)
         CfnOutput(self, "TemplatePublisherUrl", value=endpoint.url)
 
     def _wire_client_mapper(
@@ -166,15 +208,21 @@ class Stage2Stack(Stack):
         alarm_topic: sns.ITopic,
     ) -> None:
         publisher = functions["outbox-publisher"]
+        if target.celcer or target.production_pilot:
+            stream = target.table.table_stream_arn
+            if not stream:
+                raise ValueError("Missing table stream")
+            publisher.add_environment(CELCER_STREAM if target.celcer else PILOT_STREAM, stream)
         failed = dead_letter_queue(
             self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq", alarm_topic
         )
         publisher.add_event_source(
             sources.DynamoEventSource(
-                target.foundation.table,
+                target.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
                 enabled=target.interactive,
                 batch_size=10,
+                filters=_publisher_filters() if target.celcer or target.production_pilot else None,
                 retry_attempts=5,
                 bisect_batch_on_error=True,
                 report_batch_item_failures=True,
@@ -284,6 +332,20 @@ class Stage2Stack(Stack):
         )
 
 
+def _publisher_filters() -> list[Mapping[str, str]]:
+    group = {
+        "PK": {"S": lambda_.FilterRule.begins_with(PARTITION)},
+        "SK": {"S": lambda_.FilterRule.begins_with(GROUP)},
+    }
+    observed = {"S": sorted(STREAM_METRIC_STATES)}
+    return [
+        lambda_.FilterCriteria.filter(pending_intent_pattern()),
+        lambda_.FilterCriteria.filter({"dynamodb": {"Keys": group}}),
+        lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"fiscalStatus": observed}}}),
+        lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"status": observed}}}),
+    ]
+
+
 def _soap_binding(function: lambda_.Function, component: str, target: Stage2Target) -> None:
     if component.startswith("issue-"):
         function.add_environment("DISPATCH_LANE", component)
@@ -342,16 +404,53 @@ def _queue_target(
         queue.grant_send_messages(function)
 
 
+def _allow_publisher_url(
+    function: lambda_.Function, role: str, endpoint: lambda_.FunctionUrl
+) -> None:
+    invoke_url = lambda_.CfnPermission(
+        function,
+        "PublishUrl",
+        action="lambda:InvokeFunctionUrl",
+        function_name=function.function_name,
+        function_url_auth_type="AWS_IAM",
+        principal=role,
+    )
+    invoke = lambda_.CfnPermission(
+        function,
+        "PublishViaUrl",
+        action="lambda:InvokeFunction",
+        function_name=function.function_name,
+        invoked_via_function_url=True,
+        principal=role,
+    )
+    invoke_url.node.add_dependency(endpoint)
+    invoke.node.add_dependency(endpoint)
+
+
 def _variables(target: Stage2Target) -> dict[str, str]:
     foundation = target.foundation
+    groups = target.settings.dev_bulk_recovery_groups
+    if target.celcer and groups.slots and RECONCILER_FANOUT != GROUP_COUNT:
+        raise ValueError("Invalid bulk reconciliation fan-out")
+    routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
+    if target.production_pilot:
+        writer = target.production_pilot.writer
+        routing[PILOT_GENERATION] = str(writer.generation)
+        routing[PILOT_RUN] = writer.run_id
+        routing[PILOT_IDENTITY] = writer.identity
+        routing[BULK_RECOVERY_GROUPS] = dumps(
+            BulkRecoveryGroups.for_pilot(target.production_pilot.issuer).slots
+        )
     return {
+        **routing,
+        **({PILOT_ISSUER: target.production_pilot.issuer} if target.production_pilot else {}),
         "FISCAL_ENVIRONMENT": target.fiscal,
         "DEPLOYMENT_ENVIRONMENT": target.name,
         "DEPLOYMENT_ACCOUNT": foundation.account,
-        "STATE_TABLE": foundation.table.table_name,
+        "STATE_TABLE": target.table.table_name,
         "JOURNAL_BUCKET": foundation.buckets[StorageKind.JOURNAL].bucket_name,
         "FISCAL_BUCKET": foundation.buckets[StorageKind.FISCAL].bucket_name,
-        "BREVO_CREDIT_CAPACITY": str(target.settings.brevo_credit_capacity),
+        "BREVO_CREDIT_CAPACITY": str(target.credit_capacity),
         "DELIVERY_RECIPIENTS_PER_DOCUMENT": str(target.settings.delivery_recipients_per_document),
         "DELIVERY_NOTICES_PER_DOCUMENT": str(target.settings.delivery_notices_per_document),
     }

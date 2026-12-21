@@ -14,3 +14,4 @@ class CertificateAccessTarget:
     object_key: kms.IKey
     parameter_key: kms.IKey
     environment: FiscalEnvironment
+    isolated: bool = False

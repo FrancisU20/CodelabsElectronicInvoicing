@@ -1,33 +1,35 @@
 from decimal import Decimal
 from io import BytesIO
-from itertools import zip_longest
 
 from lxml import etree
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.platypus import Flowable, HRFlowable, Image, Paragraph, Spacer, Table, TableStyle
 
+from invoicing.adapters.ride.family_sections import family_sections, recipient_grid
 from invoicing.adapters.ride.ride_fiscal_data import RideFiscalData
 from invoicing.adapters.ride.ride_grid import (
-    ALTERNATE,
     AMOUNT,
     CELL,
     LABEL,
     RULE,
-    SURFACE,
-    TOTAL_AMOUNT,
     GridCell,
+    detail_grid,
     field_row,
     field_rows,
     paragraph,
     section_grid,
     side_by_side,
+    totals_grid,
 )
 from invoicing.adapters.ride.ride_line import RideLine
 from invoicing.adapters.ride.ride_payment import RidePayment
 from invoicing.adapters.ride.ride_tax import RideTax
+from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.application.templates.ride_template import RideTemplate
+from invoicing.domain.document_family import DocumentFamily
 
 PAYMENT_LABELS = {
     "01": "Sin utilización del sistema financiero",
@@ -46,6 +48,7 @@ HEADER_COLUMNS = [226, 12, 273]
 DETAIL_WIDTHS = [28, 61, 172, 42, 68, 65, 75]
 SUMMARY_COLUMNS = [298, 12, 201]
 MASTHEAD_COLUMNS = [263, 248]
+LONG_TITLE_COLUMNS = [193, 318]
 WORDMARK_BOUNDS = (155, 38)
 
 
@@ -65,49 +68,86 @@ class BrandedInvoiceLayout:
     def story(
         self, root: etree._Element, barcode: Flowable, number: str | None, timestamp: str | None
     ) -> list[Flowable]:
-        issuer, invoice = root.find("infoTributaria"), root.find("infoFactura")
+        profile = DocumentXmlProfile.identify(root)
+        issuer, invoice = root.find("infoTributaria"), root.find(profile.information)
         if issuer is None or invoice is None:
             raise ValueError("Incomplete invoice for RIDE")
-        fiscal = RideFiscalData.read(root, invoice)
+        family = DocumentFamily(issuer.findtext("codDoc", ""))
         header = side_by_side(
             self._issuer(issuer, invoice),
             self._fiscal(issuer, barcode, number, timestamp),
             HEADER_COLUMNS,
         )
         return [
-            self._masthead(issuer),
+            self._masthead(issuer, profile.title),
             Spacer(1, 8),
             HRFlowable(width="100%", thickness=1.2, color=self._accent),
             Spacer(1, 14),
             header,
             Spacer(1, 12),
-            self._receiver(invoice),
-            Spacer(1, 12),
-            self._heading("DETALLE DE LA FACTURA"),
-            Spacer(1, 4),
-            _detail(fiscal.lines),
-            Spacer(1, 12),
-            self._summary(root, fiscal),
+            *self._body(root, invoice, family),
             Spacer(1, 13),
             HRFlowable(width="100%", thickness=0.45, color=RULE),
             Spacer(1, 5),
             paragraph(self._template.footer, LABEL),
         ]
 
-    def _masthead(self, issuer: etree._Element) -> Table:
+    def _body(
+        self, root: etree._Element, info: etree._Element, family: DocumentFamily
+    ) -> list[Flowable]:
+        receiver = recipient_grid(root, info, self._heading)
+        if family in (
+            DocumentFamily.REMISSION_GUIDE,
+            DocumentFamily.WITHHOLDING,
+            DocumentFamily.DEBIT_NOTE,
+        ):
+            sections, totals = family_sections(root, info, self._heading)
+            payments = tuple(map(RidePayment.read, info.findall("pagos/pago")))
+            return [
+                receiver,
+                Spacer(1, 12),
+                *sections,
+                Spacer(1, 12),
+                self._summary(root, payments, totals),
+            ]
+        fiscal = RideFiscalData.read(root, info)
+        title = {
+            DocumentFamily.INVOICE: "DETALLE DE LA FACTURA",
+            DocumentFamily.CREDIT_NOTE: "DETALLE DE LA NOTA DE CRÉDITO",
+            DocumentFamily.PURCHASE_SETTLEMENT: "DETALLE DE LA COMPRA",
+        }[family]
+        return [
+            receiver,
+            Spacer(1, 12),
+            self._heading(title),
+            Spacer(1, 4),
+            _detail(fiscal.lines),
+            Spacer(1, 12),
+            self._summary(root, fiscal.payments, _totals(fiscal)),
+        ]
+
+    def _masthead(self, issuer: etree._Element, document_title: str) -> Table:
         name = issuer.findtext("nombreComercial") or issuer.findtext("razonSocial") or ""
         title = ParagraphStyle(
             "RideMasthead", parent=CELL, fontName="Helvetica-Bold", fontSize=23, leading=28
         )
+        long_title = stringWidth(document_title, title.fontName, 18) > MASTHEAD_COLUMNS[-1]
         invoice_title = ParagraphStyle(
-            "RideDocumentTitle", parent=title, alignment=TA_RIGHT, fontSize=18, leading=22
+            "RideDocumentTitle",
+            parent=title,
+            alignment=TA_RIGHT,
+            fontSize=16 if long_title else 18,
+            leading=22,
         )
         number = ParagraphStyle("RideDocumentNumber", parent=AMOUNT, textColor=self._accent)
         document: list[Flowable] = [
-            paragraph("Factura electrónica", invoice_title),
+            paragraph(document_title, invoice_title),
             paragraph(f"N.º {_serial(issuer)}", number),
         ]
-        table = Table([[self._masthead_brand(name, title), document]], colWidths=MASTHEAD_COLUMNS)
+        table = Table(
+            [[self._masthead_brand(name, title), document]],
+            colWidths=LONG_TITLE_COLUMNS if long_title else MASTHEAD_COLUMNS,
+        )
         table.setStyle(
             TableStyle(
                 [
@@ -126,7 +166,9 @@ class BrandedInvoiceLayout:
         return Image(BytesIO(self._logo), width, height, kind="proportional", hAlign="LEFT")
 
     def _heading(self, text: str) -> Paragraph:
-        return paragraph(text, self._heading_style)
+        heading = paragraph(text, self._heading_style)
+        heading.keepWithNext = True
+        return heading
 
     def _issuer(self, issuer: etree._Element, invoice: etree._Element) -> Table:
         fields = field_rows(
@@ -148,28 +190,15 @@ class BrandedInvoiceLayout:
                 ),
             )
         )
-        return section_grid(self._heading("EMISOR"), fields, [81, 145])
-
-    def _receiver(self, invoice: etree._Element) -> Table:
-        identity = field_rows(
-            invoice,
-            (
-                ("Razón social / nombres", "razonSocialComprador"),
-                ("RUC / cédula", "identificacionComprador"),
-                ("Dirección", "direccionComprador"),
+        return section_grid(
+            self._heading(
+                "AGENTE DE RETENCIÓN"
+                if issuer.findtext("codDoc") == DocumentFamily.WITHHOLDING
+                else "EMISOR"
             ),
+            fields,
+            [81, 145],
         )
-        document = field_rows(
-            invoice,
-            (
-                ("Fecha de emisión", "fechaEmision"),
-                ("Guía de remisión", "guiaRemision"),
-            ),
-        )
-        rows: list[list[GridCell]] = [
-            [*left, *right] for left, right in zip_longest(identity, document, fillvalue=["", ""])
-        ]
-        return section_grid(self._heading("RECEPTOR"), rows, [104, 159, 96, 152])
 
     def _fiscal(
         self, issuer: etree._Element, barcode: Flowable, number: str | None, timestamp: str | None
@@ -180,7 +209,12 @@ class BrandedInvoiceLayout:
         emission_type = issuer.findtext("tipoEmision", "")
         rows: list[list[GridCell]] = [
             field_row("RUC", issuer.findtext("ruc", "")),
-            field_row("N.º de factura", _serial(issuer)),
+            field_row(
+                "N.º de factura"
+                if issuer.findtext("codDoc") == DocumentFamily.INVOICE
+                else "N.º de documento",
+                _serial(issuer),
+            ),
             [[paragraph("N.º de autorización", LABEL), paragraph(number or "Pendiente")], ""],
             *([field_row("Fecha y hora de autorización", timestamp)] if timestamp else []),
             field_row("Ambiente", environment),
@@ -194,13 +228,22 @@ class BrandedInvoiceLayout:
             wide_rows=(3, len(rows)),
         )
 
-    def _summary(self, root: etree._Element, fiscal: RideFiscalData) -> Table:
+    def _summary(
+        self,
+        root: etree._Element,
+        payment_rows: tuple[RidePayment, ...],
+        totals: list[tuple[str, str]],
+    ) -> Flowable:
         extras = [
             field_row(field.get("nombre", ""), field.text or "")
             for field in root.findall("infoAdicional/campoAdicional")
         ]
-        payments = self._payments(fiscal.payments)
-        totals = _totals(fiscal)
+        if not totals:
+            return section_grid(self._heading("INFORMACIÓN ADICIONAL"), extras, [130, 381])
+        payments = self._payments(payment_rows)
+        reason = root.findtext("infoNotaCredito/motivo")
+        if reason:
+            extras.insert(0, field_row("Motivo", reason))
         summary = [
             *(
                 [
@@ -212,7 +255,7 @@ class BrandedInvoiceLayout:
             ),
             *payments,
         ]
-        table = _totals_grid(self._heading("TOTALES"), totals, self._accent)
+        table = totals_grid(self._heading("TOTALES"), totals, self._accent)
         return side_by_side(summary, table, SUMMARY_COLUMNS)
 
     def _payments(self, payments: tuple[RidePayment, ...]) -> list[Flowable]:
@@ -255,30 +298,6 @@ def _totals(fiscal: RideFiscalData) -> list[tuple[str, str]]:
     ]
 
 
-def _totals_grid(heading: Paragraph, totals: list[tuple[str, str]], accent: colors.Color) -> Table:
-    rows: list[list[GridCell]] = [
-        [paragraph(label, LABEL), paragraph(value, AMOUNT)] for label, value in totals[:-1] if value
-    ]
-    label, value = totals[-1]
-    final_label = ParagraphStyle("RideTotalLabel", parent=LABEL, fontSize=8.5, textColor=accent)
-    final_amount = ParagraphStyle(
-        "RideTotalAmount", parent=TOTAL_AMOUNT, fontSize=13, leading=16, textColor=accent
-    )
-    rows.append([paragraph(label, final_label), paragraph(value, final_amount)])
-    table = section_grid(heading, rows, [135, 66])
-    table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, -1), (-1, -1), SURFACE),
-                ("LINEABOVE", (0, -1), (-1, -1), 0.8, accent),
-                ("TOPPADDING", (0, -1), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
-            ]
-        )
-    )
-    return table
-
-
 def _tax_label(tax: RideTax, lines: tuple[RideTax, ...]) -> str:
     code = tax.code or ""
     category = tax.category or ""
@@ -303,18 +322,7 @@ def _detail(lines: tuple[RideLine, ...]) -> Table:
         [paragraph(heading, LABEL) for heading in headings],
         *(_detail_row(index, line) for index, line in enumerate(lines, start=1)),
     ]
-    table = Table(rows, colWidths=DETAIL_WIDTHS, repeatRows=1, hAlign="LEFT", splitInRow=1)
-    table.setStyle(
-        TableStyle(
-            [
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, ALTERNATE]),
-                ("BACKGROUND", (0, 0), (-1, 0), SURFACE),
-                ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("GRID", (0, 0), (-1, -1), 0.45, RULE),
-            ]
-        )
-    )
-    return table
+    return detail_grid(rows, DETAIL_WIDTHS)
 
 
 def _detail_row(index: int, line: RideLine) -> list[Paragraph]:

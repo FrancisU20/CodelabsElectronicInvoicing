@@ -14,8 +14,10 @@ from invoicing.adapters.sri_soap.soap_protocol import (
     SRI_HOSTS,
     TIMEOUT,
     one_child,
+    request_failure,
     scalar,
 )
+from invoicing.domain.dispatch.return_code import ReturnCode
 from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.reception_status import ReceptionStatus
@@ -77,6 +79,10 @@ class SoapReceiver:
                     content=etree.tostring(envelope),
                     headers={"Content-Type": "text/xml; charset=utf-8", "SOAPAction": '""'},
                 )
+        except httpx.DecodingError:
+            return SriReception(
+                ReceptionStatus.UNCERTAIN, transport_failure=TransportFailure.INVALID_SOAP
+            )
         except httpx.TransportError as error:
             return _transport_result(error)
         if not response.is_success:
@@ -84,8 +90,9 @@ class SoapReceiver:
                 ReceptionStatus.UNCERTAIN,
                 response=response.content,
                 transport_failure=TransportFailure.HTTP_STATUS,
+                client_error=request_failure(response),
             )
-        return _soap_result(response.content)
+        return _soap_result(response.content, signed_xml)
 
 
 def _check_destination(
@@ -121,7 +128,7 @@ def _transport_result(error: httpx.TransportError) -> SriReception:
     return SriReception(ReceptionStatus.UNCERTAIN, transport_failure=cause)
 
 
-def _soap_result(content: bytes) -> SriReception:
+def _soap_result(content: bytes, signed_xml: bytes) -> SriReception:
     try:
         root = parse_invoice(content)
         if root.tag != f"{SOAP}Envelope":
@@ -130,6 +137,8 @@ def _soap_result(content: bytes) -> SriReception:
         if len(body) != 1:
             raise ValueError("Ambiguous SOAP operation response")
         operation = one_child(body, f"{RECEPTION}Response")
+        if len(operation) != 1:
+            raise ValueError("Ambiguous SOAP operation result")
         receipt = one_child(operation, "RespuestaRecepcionComprobante")
         status = ReceptionStatus(scalar(receipt, "estado"))
         if status == ReceptionStatus.RECEIVED:
@@ -138,8 +147,12 @@ def _soap_result(content: bytes) -> SriReception:
             return SriReception(status, response=content)
         if status == ReceptionStatus.RETURNED:
             messages = _receipt_messages(receipt)
+            codes = tuple(message.identifier for message in messages)
+            processing = all(code == ReturnCode.ACCESS_KEY_PROCESSING for code in codes)
+            if processing:
+                _verify_processing_key(receipt, signed_xml)
             return SriReception(
-                status, tuple(message.identifier for message in messages), content, messages
+                status, codes, content, messages, processing_key_verified=processing
             )
     except (ValueError, etree.LxmlError):
         pass
@@ -165,3 +178,26 @@ def _receipt_messages(receipt: etree._Element) -> tuple[SriMessage, ...]:
     if not all(message.identifier for message in messages):
         raise ValueError("Missing receipt code")
     return messages
+
+
+def _verify_processing_key(receipt: etree._Element, signed_xml: bytes) -> None:
+    invoices = one_child(receipt, "comprobantes")
+    invoice = one_child(invoices, "comprobante")
+    messages = one_child(invoice, "mensajes")
+    if len(invoices) != 1 or len(invoice) != 2 or len(receipt) != 2:
+        raise ValueError("Ambiguous processing receipt")
+    if not all(map(_processing_message, messages)):
+        raise ValueError("Unexpected processing message")
+    expected = scalar(one_child(parse_invoice(signed_xml), "infoTributaria"), "claveAcceso")
+    if not expected or scalar(invoice, "claveAcceso") != expected:
+        raise ValueError("Processing receipt belongs to another access key")
+
+
+def _processing_message(message: etree._Element) -> bool:
+    fields = {field.tag for field in message}
+    return (
+        message.tag == "mensaje"
+        and len(fields) == len(message)
+        and fields <= {"identificador", "mensaje", "tipo", "informacionAdicional"}
+        and all(len(field) == 0 for field in message)
+    )

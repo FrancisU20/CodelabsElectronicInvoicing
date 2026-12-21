@@ -6,18 +6,17 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import pkcs12
 from lxml import etree
-from signxml.exceptions import SignXMLException
 
 from invoicing.adapters.signing.active_certificate import ActiveCertificate
 from invoicing.adapters.signing.document_xml_profile import DocumentXmlProfile
 from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
-from invoicing.adapters.signing.sri_profile_signer import DS, SriProfileSigner
-from invoicing.adapters.signing.sri_signature_verifier import verify_signature
+from invoicing.adapters.signing.sri_profile_signer import DS
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.family_gate import environment_allows_family
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
+from invoicing.application.signing.custody_policy import CustodyPolicy
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.application.signing.signing_error_code import SigningErrorCode
@@ -28,6 +27,7 @@ from invoicing.ports.services.certificate_material_store import CertificateMater
 from invoicing.ports.services.certificate_scope import CertificateScope
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.signing_request import SigningRequest
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_store import StateStore
 
 MIN_RSA_BITS = 2048
@@ -55,30 +55,17 @@ class ScopedXmlSigner:
         ] = {}
 
     def sign(self, request: SigningRequest) -> bytes:
-        root = self._check_document(request)
+        root, custody = self._check_document(request)
         self._invoice_xml.validate(request.unsigned_xml)
         target = AdmissionTarget(request.issuer_id, request.environment)
-        selected = self._active(target, root)
+        selected = self._active(target, root, custody)
         key, cert = self._load_identity(selected)
-        if self._active(target, root) != selected:
+        if self._active(target, root, custody) != selected:
             raise SigningError(SigningErrorCode.CERTIFICATE_NOT_ACTIVE)
         self._remember_identity(selected, key, cert)
-        try:
-            signed = SriProfileSigner(self._clock.now()).sign(
-                root,
-                key=key,
-                cert=[cert],
-                reference_uri=f"#{INVOICE_ID}",
-                id_attribute="id",
-            )
-        except (SignXMLException, ValueError):
-            raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
-        content = etree.tostring(signed, encoding="UTF-8", xml_declaration=True)
-        self._invoice_xml.validate(content)
-        verify_signature(content, cert)
-        return content
+        return self._invoice_xml.sign(request.unsigned_xml, key, cert, self._clock.now())
 
-    def _check_document(self, request: SigningRequest) -> etree._Element:
+    def _check_document(self, request: SigningRequest) -> tuple[etree._Element, CustodyPolicy]:
         target = AdmissionTarget(request.issuer_id, request.environment)
         progress = DocumentProgress(target, request.document_id, request.revision)
         header = progress.current_header(self._state)
@@ -98,11 +85,15 @@ class ScopedXmlSigner:
         access_key = fields.get("accessKey")
         if not isinstance(access_key, str):
             raise SigningError(SigningErrorCode.ACCESS_KEY_MISSING)
-        return _check_xml_identity(request, access_key)
+        return _check_xml_identity(request, access_key), _managed_policy(header)
 
-    def _active(self, target: AdmissionTarget, root: etree._Element) -> ActiveCertificate:
+    def _active(
+        self, target: AdmissionTarget, root: etree._Element, custody: CustodyPolicy
+    ) -> ActiveCertificate:
         profile = load_issuer_profile(self._state, target)
         if profile is None or profile.attributes.get("ruc") != root.findtext("infoTributaria/ruc"):
+            raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
+        if _managed_policy(profile) != custody:
             raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH)
         return ActiveCertificate.read(profile, target)
 
@@ -151,6 +142,13 @@ class ScopedXmlSigner:
             key,
             certificate,
         )
+
+
+def _managed_policy(record: StateItem) -> CustodyPolicy:
+    try:
+        return CustodyPolicy.read(record.attributes)
+    except ValueError:
+        raise SigningError(SigningErrorCode.SIGNING_SCOPE_MISMATCH) from None
 
 
 def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Element:

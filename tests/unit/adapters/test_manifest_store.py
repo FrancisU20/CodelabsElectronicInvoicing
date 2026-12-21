@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 from io import BytesIO
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -10,6 +10,7 @@ from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.ports.objects.object_ref import ObjectRef
 from invoicing.ports.objects.object_unavailable import ObjectUnavailable
+from invoicing.ports.objects.object_version import ObjectVersion
 
 pytestmark = pytest.mark.arch("§4.1 §7.5")
 SOURCE = ObjectRef("staging/upload", "original")
@@ -178,3 +179,31 @@ def test_manifest_range_rejects_a_short_response() -> None:
     store = S3ObjectStore(client, BUCKETS)
     with pytest.raises(ValueError, match="Unexpected manifest range"):
         tuple(store.lines(TARGET, span=range(10, 14)))
+
+
+def test_versions_resumes_admissions_and_follows_both_pagination_markers() -> None:
+    client = Mock()
+    prefix = "admissions/CERTIFICATION/"
+    cursor = prefix + "previous"
+    key = prefix + "fixture/anchor.json"
+    entry = {"Key": key, "LastModified": UNTIL}
+    client.list_object_versions.side_effect = (
+        {
+            "IsTruncated": True,
+            "NextKeyMarker": key,
+            "NextVersionIdMarker": "newer",
+            "Versions": [{**entry, "VersionId": "newer"}],
+        },
+        {"IsTruncated": False, "Versions": [{**entry, "VersionId": "older"}]},
+    )
+
+    versions = tuple(S3ObjectStore(client, BUCKETS).versions(prefix, after=cursor))
+
+    assert versions == (
+        ObjectVersion(ObjectRef(key, "newer"), UNTIL),
+        ObjectVersion(ObjectRef(key, "older"), UNTIL),
+    )
+    assert client.list_object_versions.call_args_list == [
+        call(Bucket="journal", Prefix=prefix, KeyMarker=cursor),
+        call(Bucket="journal", Prefix=prefix, KeyMarker=key, VersionIdMarker="newer"),
+    ]

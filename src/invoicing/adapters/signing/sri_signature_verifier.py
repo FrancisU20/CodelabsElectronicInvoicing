@@ -25,13 +25,32 @@ VERIFIER_CONFIG = SignatureConfiguration(
 )
 
 
-def verify_signature(content: bytes, certificate: x509.Certificate | None = None) -> None:
+def verify_signature(
+    content: bytes, certificate: x509.Certificate | None = None, *, original: bytes | None = None
+) -> None:
     try:
         root = parse_invoice(content)
         pinned = certificate or _embedded_certificate(root)
         signed_at = _verify_profile(root, pinned)
         config = replace(VERIFIER_CONFIG, verification_time=signed_at)
-        XMLVerifier().verify(content, x509_cert=pinned, expect_config=config)
+        verified = XMLVerifier().verify(content, x509_cert=pinned, expect_config=config)
+        if original is not None:
+            if certificate is None or _embedded_certificate(root) != certificate:
+                raise ValueError("Unregistered signing identity")
+            if not isinstance(verified, list) or len(root.findall(f".//{DS}Signature")) != 1:
+                raise ValueError("Ambiguous signed document")
+            expected = etree.tostring(parse_invoice(original), method="c14n", with_comments=False)
+            signature = _element(root, f"{DS}Signature")
+            if (
+                signature.tail
+                or len(signature.findall(f"{DS}KeyInfo/{DS}X509Data/{DS}X509Certificate")) != 1
+            ):
+                raise ValueError("Ambiguous signature content")
+            root.remove(signature)
+            if etree.tostring(root, method="c14n", with_comments=False) != expected:
+                raise ValueError("Unexpected fiscal content")
+            if sum(entry.signed_data == expected for entry in verified) != 1:
+                raise ValueError("Signed document differs from request")
     except (ValueError, SignXMLException, etree.LxmlError, Base64Error):
         raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
 

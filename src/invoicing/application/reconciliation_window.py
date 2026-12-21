@@ -1,6 +1,7 @@
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import cache
 
 from invoicing.application.due_index import DUE_SHARDS, epoch_ms
 from invoicing.application.reconcile_failure import report_failure
@@ -8,6 +9,7 @@ from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.services.injected_fault import InjectedFault
 from invoicing.ports.state.due_cursor import DueCursor
 from invoicing.ports.state.due_page import DuePage
 from invoicing.ports.state.state_changes import StateChanges
@@ -15,12 +17,50 @@ from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
+from invoicing.ports.state.state_range import StateRange
 from invoicing.ports.state.state_store import StateStore
 from invoicing.ports.write_conflict import WriteConflict
 
 PAGE_BUDGET = 4
 MINUTE_MS = 60_000
 CURSOR_FIELDS = frozenset({"position", "partition", "sort", "horizon"})
+LANE_COUNT = 2
+MODE_COUNT = 2
+CHECKPOINT_COUNT = DUE_SHARDS * LANE_COUNT * MODE_COUNT
+type CheckpointReader = Callable[[StateKey, int], StateItem | None]
+
+
+def group_checkpoints(
+    store: StateStore, clock: Clock, environment: FiscalEnvironment, observer: TransitionObserver
+) -> CheckpointReader:
+    minute = epoch_ms(clock.now()) // MINUTE_MS
+    partition = f"RECONCILE#{environment}"
+    bounds = StateRange(partition, "WATCH#00", f"WORK#B{DUE_SHARDS - 1:02d}")
+
+    @cache
+    def load() -> dict[StateKey, StateItem] | None:
+        try:
+            page = store.query_strong(bounds, limit=CHECKPOINT_COUNT + 1)
+            if page.next_sort_key is not None or len(page.items) > CHECKPOINT_COUNT:
+                raise ValueError("Incomplete reconciliation checkpoints")
+            return {record.key: record for record in page.items}
+        except InjectedFault:
+            raise
+        except Exception as error:
+            identity = StateKey(partition, "GROUP")
+            report_failure("reconcile_checkpoint_query_failure", identity, error, observer)
+            return None
+
+    def read(key: StateKey, window: int) -> StateItem | None:
+        records = load() if window == minute and key.partition_key == partition else None
+        if records is None:
+            return store.get_strong(key)
+        record = records.get(key)
+        if record and record.attributes.get("leaseUntil") != 0:
+            return store.get_strong(key)
+        return record
+
+    return read
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +70,18 @@ class ReconciliationWindow:
     environment: FiscalEnvironment
     shard: int
     observer: TransitionObserver | None = None
+
+    bulk: bool = False
+    checkpoints: CheckpointReader | None = None
+    _refreshed: bool = False
+
+    @property
+    def _page_budget(self) -> int:
+        return PAGE_BUDGET - int(self._refreshed)
+
+    @property
+    def segment(self) -> str:
+        return f"{'B' if self.bulk else ''}{self.shard:02d}"
 
     def run(
         self,
@@ -41,11 +93,11 @@ class ReconciliationWindow:
         if not 0 <= self.shard < DUE_SHARDS:
             raise ValueError("Invalid shard")
         mode = "WATCH" if lookahead else "WORK"
-        key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{self.shard:02d}")
+        key = StateKey(f"RECONCILE#{self.environment}", f"{mode}#{self.segment}")
         now = self.clock.now()
         instant = epoch_ms(now)
         window = instant // MINUTE_MS
-        stored = self.store.get_strong(key)
+        stored = self.checkpoints(key, window) if self.checkpoints else self.store.get_strong(key)
         try:
             start = _start(stored, window, instant)
         except ValueError as error:
@@ -55,7 +107,7 @@ class ReconciliationWindow:
             return 0
         version, cursor = start
         horizon = _horizon(stored, epoch_ms(now + lookahead))
-        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        shard = f"DUE#{self.environment}#{self.segment}"
         page = self.store.query_due(shard, horizon, cursor)
         if (
             not page.keys
@@ -67,8 +119,23 @@ class ReconciliationWindow:
         lease = _lease(window, instant, version, horizon)
         expected = _owner(stored, version)
         if not self._save(StatePatch(key, lease, (expected,))):
+            return self._refresh(visit, lookahead, deadline, window)
+        return self._consume(visit, key, (version + 1, horizon, self._page_budget, deadline), page)
+
+    def _refresh(
+        self,
+        visit: Callable[[tuple[StateKey, ...]], None],
+        lookahead: timedelta,
+        deadline: datetime | None,
+        window: int,
+    ) -> int:
+        if self.checkpoints is None:
             return 0
-        return self._consume(visit, key, (version + 1, horizon, PAGE_BUDGET, deadline), page)
+        now = self.clock.now()
+        if epoch_ms(now) // MINUTE_MS != window or (deadline is not None and now >= deadline):
+            return 0
+        fresh = replace(self, checkpoints=None, _refreshed=True)
+        return fresh.run(visit, lookahead=lookahead, deadline=deadline)
 
     def _restart(
         self,
@@ -92,8 +159,13 @@ class ReconciliationWindow:
         reset = StateChanges(assign=lease.assign, remove=CURSOR_FIELDS - {"horizon"})
         if not self._save(StatePatch(stored.key, reset, (expected,))):
             return 0
-        page = self.store.query_due(f"DUE#{self.environment}#{self.shard:02d}", horizon, None)
-        return self._consume(visit, stored.key, (version + 1, horizon, PAGE_BUDGET, deadline), page)
+        page = self.store.query_due(f"DUE#{self.environment}#{self.segment}", horizon, None)
+        return self._consume(
+            visit, stored.key, (version + 1, horizon, self._page_budget, deadline), page
+        )
+
+    def _recent(self, shard: str, instant: int) -> tuple[StateKey, ...]:
+        return self.store.query_due(shard, instant, None, newest_since=instant - 2 * MINUTE_MS).keys
 
     def _consume(
         self,
@@ -112,10 +184,23 @@ class ReconciliationWindow:
             return 0
         if not cursor or stop:
             return 1
-        shard = f"DUE#{self.environment}#{self.shard:02d}"
+        shard = f"DUE#{self.environment}#{self.segment}"
+        consumed = 1
+        if remaining == self._page_budget and key.sort_key.startswith("WORK#B"):
+            instant = epoch_ms(self.clock.now())
+            if cursor.due_at <= instant - MINUTE_MS:
+                recent = self._recent(shard, instant)
+                visit(tuple(record for record in recent if record not in page.keys))
+                visit = _excluding(visit, frozenset(recent))
+                consumed += 1
+        if deadline is not None and self.clock.now() >= deadline:
+            release = _checkpoint(cursor, version + 2, True)
+            owner = StateCondition(equal={"version": version + 1})
+            self._save(StatePatch(key, release, (owner,)))
+            return consumed
         following = self.store.query_due(shard, horizon, cursor)
-        return 1 + self._consume(
-            visit, key, (version + 1, horizon, remaining - 1, deadline), following
+        return consumed + self._consume(
+            visit, key, (version + 1, horizon, remaining - consumed, deadline), following
         )
 
     def _save(self, patch: StatePatch) -> bool:
@@ -124,6 +209,12 @@ class ReconciliationWindow:
         except (PreconditionFailed, WriteConflict):
             return False
         return True
+
+
+def _excluding(
+    visit: Callable[[tuple[StateKey, ...]], None], seen: frozenset[StateKey]
+) -> Callable[[tuple[StateKey, ...]], None]:
+    return lambda keys: visit(tuple(key for key in keys if key not in seen))
 
 
 def _start(
