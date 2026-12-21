@@ -21,6 +21,7 @@ def pilot_targets(monkeypatch: pytest.MonkeyPatch) -> Targets:
         brevoCreditCapacity=300,
         productionPilot={
             "issuer": "issuer-one",
+            "workerGeneration": 8,
             "tenant": "tenant-one",
             "sender": "sender@example.invalid",
             "publisherRoleArn": f"arn:aws:iam::{account}:role/aws-reserved/sso.amazonaws.com/"
@@ -138,6 +139,7 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
         ("email-events-ingress", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),
+        ("api", "PRODUCTION_PILOT_WORKER_GENERATION", "pilot-issuer"),
     ],
 )
 def test_preflight_rejects_missing_operating_controls(

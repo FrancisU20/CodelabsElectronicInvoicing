@@ -1,3 +1,4 @@
+from dataclasses import replace
 from hashlib import sha256
 from json import dumps
 from unittest.mock import Mock
@@ -6,10 +7,11 @@ import pytest
 
 from invoicing.adapters.recovery.stage2_package import FUNCTION, MAPPING, TABLE, read_package
 from invoicing.adapters.recovery.stage2_topology import Stage2Topology
-from invoicing.application.restore.rehearsal_binding import WORKER_GENERATION
 from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
 from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM
+from invoicing.composition.runtime import REHEARSAL_SETTINGS
 from invoicing.ports.services.ingress_mode import IngressMode
 
 pytestmark = pytest.mark.arch("§7.4 §17 P-12")
@@ -39,7 +41,9 @@ INVENTORY = SwitchInventory(
 
 
 def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
-    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS} if pilot else {}
+    settings = (
+        {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS, PILOT_GENERATION: "8"} if pilot else {}
+    )
     stream = {"Fn::ImportValue": "SourceStreamArn"}
     functions = {
         name: {
@@ -230,13 +234,14 @@ def test_stateless_published_version_requires_qualified_read() -> None:
         {PILOT_STREAM: None},
         {PILOT_ISSUER: None},
         {BULK_RECOVERY_GROUPS: None},
-        {WORKER_GENERATION: "8"},
+        *({setting: "8"} for setting in sorted(REHEARSAL_SETTINGS)),
+        {PILOT_GENERATION: "7"},
     ],
 )
 def test_pilot_topology_verifies_the_approved_route(drift: dict[str, str | None]) -> None:
     client = _functions(FUNCTIONS, STREAM)
     workers = list(client.get_function_configuration.side_effect)
-    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS}
+    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS, PILOT_GENERATION: "8"}
     workers = [
         {**worker, "Environment": {"Variables": worker["Environment"]["Variables"] | settings}}
         if worker["FunctionName"] in FUNCTIONS[:-1]
@@ -252,7 +257,17 @@ def test_pilot_topology_verifies_the_approved_route(drift: dict[str, str | None]
     topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
     package = read_package(_template(pilot=True), PREFIX)
     if not drift:
-        topology.verify(package, SOURCE, INVENTORY, GENERATION)
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)
         return
     with pytest.raises(ValueError, match="pilot"):
-        topology.verify(package, SOURCE, INVENTORY, GENERATION)
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)
+
+
+def test_pilot_package_rejects_a_substitute_generation_key_and_rebound_inventory() -> None:
+    package = read_package(_template(pilot=True), PREFIX)
+    with pytest.raises(ValueError, match="pilot generation key"):
+        package.require_source(SOURCE, GENERATION)
+    routes = tuple((name, table, 9) for name, table, _ in ROUTES)
+    changed = replace(INVENTORY, routes=routes, streams=((STREAM, routes[-1]),))
+    with pytest.raises(ValueError, match="pilot worker generation"):
+        package.require_routes(changed)

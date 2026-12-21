@@ -3,12 +3,17 @@ from datetime import datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.dynamodb.dynamo_state_store import DUE_INDEX, DynamoStateStore
+from invoicing.adapters.dynamodb.dynamo_state_store import (
+    DUE_INDEX,
+    DynamoStateStore,
+    is_production_table,
+)
 from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
 from invoicing.adapters.dynamodb.state_codec import read_key
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.bulk_recovery_groups import UNASSIGNED_GROUPS, BulkRecoveryGroups
 from invoicing.ports.state.state_key import StateKey
 
@@ -114,7 +119,21 @@ class DynamoTableRecovery:
         run = self._evidence.run
         if point.microsecond or point != run.point or destination != run.table_name(source):
             raise ValueError("Invalid PITR destination or point")
+        self._require_pilot_context(source)
         return self._client.describe_table(TableName=source)["Table"]
+
+    def _require_pilot_context(self, source: str) -> None:
+        slots = self._bulk_groups.slots
+        if not is_production_table(source):
+            if slots and self._generation is not None:
+                raise ValueError("Unexpected pilot recovery source")
+            return
+        if self._evidence.run.environment != FiscalEnvironment.PRODUCTION:
+            raise ValueError("Invalid pilot recovery environment")
+        if not slots and self._generation is None:
+            return
+        if self._generation is None or not slots or not slots[0] or any(slots[1:]):
+            raise ValueError("Invalid pilot recovery generation or group")
 
     def _proof(
         self, origin: "TableDescriptionTypeDef", target: "TableDescriptionTypeDef", *, capture: bool

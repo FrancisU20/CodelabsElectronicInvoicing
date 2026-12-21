@@ -7,10 +7,11 @@ import pytest
 from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.switch_inventory import SwitchInventory
-from invoicing.application.restore.switch_package import SwitchPackage
+from invoicing.application.restore.switch_package import PILOT_GENERATION, SwitchPackage
 from invoicing.application.restore.switch_plan import SwitchPlan
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
+from invoicing.ports.state.bulk_recovery_groups import BulkRecoveryGroups
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_restore_ingress import IngressRig
 from tests.acceptance.test_restore_orchestrator import APPROVAL, RUN
@@ -440,3 +441,25 @@ def test_return_requires_preserved_validation_before_observing_routes(
     observe.assert_not_called()
     with pytest.raises(PermissionError):
         rig.tables.state(DESTINATION)
+
+
+@pytest.mark.parametrize("returning", [False, True])
+def test_pilot_rechecks_recovery_group_on_resume_and_return(
+    restore: tuple[IngressRig, MailReopening], returning: bool
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    issuer = "pilot"
+    package = replace(PACKAGE, pilot_issuer=issuer, pilot_generation=8)
+    plan = SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
+    rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot(issuer)
+    worker.switch(rig.cut.recovery, plan, lambda: TARGET, approval_digest=APPROVAL)
+    rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot("other")
+    observe = Mock()
+    with pytest.raises(ValueError, match="pilot recovery group"):
+        if returning:
+            worker.verify_return(rig.cut.recovery, plan, observe, approval_digest=APPROVAL)
+        else:
+            worker.switch(rig.cut.recovery, plan, observe, approval_digest=APPROVAL)
+    observe.assert_not_called()

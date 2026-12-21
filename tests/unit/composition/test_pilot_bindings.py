@@ -8,6 +8,7 @@ import pytest
 from invoicing.adapters.email.brevo_email_sender import BrevoEmailSender
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER
 from invoicing.composition import reactivate_issuer_mail
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
@@ -43,6 +44,7 @@ REGION = "us-east-1"
 def _bindings(component: str) -> dict[str, str]:
     return {
         PILOT_ISSUER: ISSUER,
+        PILOT_GENERATION: "8",
         BULK_RECOVERY_GROUPS: dumps([sha256(ISSUER.encode()).hexdigest(), None, None, None]),
         "DEPLOYMENT_ENVIRONMENT": PRODUCTION,
         "FISCAL_ENVIRONMENT": FiscalEnvironment.PRODUCTION,
@@ -87,6 +89,7 @@ def test_pilot_checks_each_event_against_the_current_source_after_restore(stream
         ("SRI_SIMULATOR_URL", "unexpected"),
         ("JOURNAL_BUCKET", "foreign"),
         ("DELIVERY_QUEUE", "foreign"),
+        (PILOT_GENERATION, "08"),
     ],
 )
 def test_pilot_rejects_crossed_resources_before_io(key: str, value: str) -> None:

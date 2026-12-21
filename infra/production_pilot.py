@@ -16,8 +16,11 @@ class ProductionPilot:
     tenant: str
     sender: str
     publisher_role: str
+    worker_generation: int
 
     def __post_init__(self) -> None:
+        if type(self.worker_generation) is not int or self.worker_generation < 1:
+            raise ValueError("Expected a positive pilot worker generation")
         if not all(
             fullmatch(r"[A-Za-z0-9_-]{1,80}", identifier)
             for identifier in (self.issuer, self.tenant)
@@ -38,8 +41,9 @@ class ProductionPilot:
                 "tenant": str(tenant),
                 "sender": str(sender),
                 "publisherRoleArn": str(role),
+                "workerGeneration": int(generation),
                 **additional,
             } if not additional:
-                return cls(issuer, tenant, sender, role)
+                return cls(issuer, tenant, sender, role, generation)
             case _:
                 raise ValueError("Invalid production pilot settings")

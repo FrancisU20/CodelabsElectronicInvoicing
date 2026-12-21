@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from dataclasses import dataclass
 from re import fullmatch
 
@@ -11,6 +12,21 @@ from invoicing.application.restore.switch_inventory import SWEEPER, SwitchInvent
 PUBLISHER = "outbox-publisher"
 PILOT_ISSUER = "PRODUCTION_PILOT_ISSUER"
 PILOT_STREAM = "PRODUCTION_PILOT_STREAM"
+PILOT_GENERATION = "PRODUCTION_PILOT_WORKER_GENERATION"
+REHEARSAL_KEYS = frozenset(
+    {WORKER_GENERATION, "REHEARSAL_RUN", "REHEARSAL_IDENTITY", "REHEARSAL_STREAM"}
+)
+
+
+def pilot_worker_generation(settings: Mapping[str, object]) -> int | None:
+    value = settings.get(PILOT_GENERATION)
+    if (
+        REHEARSAL_KEYS.intersection(settings)
+        or not isinstance(value, str)
+        or not fullmatch("[1-9][0-9]*", value)
+    ):
+        return None
+    return int(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,14 +36,15 @@ class SwitchPackage:
     stateless: frozenset[str]
     binding: RehearsalBinding | None = None
     pilot_issuer: str | None = None
+    pilot_generation: int | None = None
 
     @property
     def identity(self) -> str | None:
         return self.binding.identity if self.binding else None
 
     def require_source(self, source: str, generation_key: str) -> None:
-        if self.pilot_issuer and generation_key == WORKER_GENERATION:
-            raise ValueError("Unexpected rehearsal generation for pilot")
+        if self.pilot_issuer and generation_key != PILOT_GENERATION:
+            raise ValueError("Unexpected pilot generation key")
         if self.binding is None:
             if source.startswith(REHEARSAL_PREFIX):
                 raise ValueError("Missing rehearsal binding")
@@ -36,8 +53,13 @@ class SwitchPackage:
             raise ValueError("Unexpected rehearsal source or generation key")
 
     def __post_init__(self) -> None:
+        if self.pilot_issuer is None and self.pilot_generation is not None:
+            raise ValueError("Missing pilot issuer")
         if self.pilot_issuer is not None and (
-            self.binding or not fullmatch("[A-Za-z0-9_-]{1,80}", self.pilot_issuer)
+            self.binding
+            or not fullmatch("[A-Za-z0-9_-]{1,80}", self.pilot_issuer)
+            or type(self.pilot_generation) is not int
+            or self.pilot_generation < 1
         ):
             raise ValueError("Invalid pilot package")
         if (
@@ -55,6 +77,10 @@ class SwitchPackage:
         ((stream, consumer),) = inventory.streams
         if consumer[0] != PUBLISHER:
             raise ValueError("Invalid recovery stream consumer")
+        if self.pilot_generation is not None and any(
+            epoch != self.pilot_generation for _, _, epoch in inventory.routes
+        ):
+            raise ValueError("Unexpected pilot worker generation")
         if self.binding and (
             stream != self.binding.stream
             or self.binding.workers != self.workers

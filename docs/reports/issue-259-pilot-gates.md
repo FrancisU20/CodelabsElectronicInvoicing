@@ -4,20 +4,20 @@
 
 **Dictamen de T5.16 desfavorable para abrir la emisión.** El candidato derivado de `bb1d412` corrige cuatro fallos reproducibles y mantiene cerrada la escritura del ERP. Codelabs asume la custodia completa del piloto según [ADR 015](../architecture/decisions/production_pilot.md). La apertura fiscal sigue siendo una decisión separada del titular.
 
-Se usaron datos ficticios en local y se consultó por SSO únicamente la configuración de los destinos en la cuenta de evidencia. Sin lecturas de objetos, cambios en AWS, accesos a la cuenta productiva, emisiones ni correos. El código de esta revisión aún requiere integración y verificación del paquete correspondiente.
+La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la restauración del piloto en local con datos ficticios. En AWS se intervino exclusivamente la configuración de la cuenta de evidencia por SSO. Se contaron versiones y marcadores sin leer objetos. Sin cambios en dev, accesos a la cuenta productiva, emisiones ni correos. El código requiere integración y comprobación del paquete correspondiente.
 
 ## Controles y responsables
 
 | Control | Estado | Resultado y condición de cierre |
 |---|---|---|
 | C082 | Parcial | Desarrollo verificó la carga funcional y los accesos con caché fría en memoria. Operaciones debe medir recursos, cuotas y costo atribuible en aislamiento. La conciliación de la factura de AWS continúa después del lanzamiento. |
-| C087 | Pendiente | Operaciones requiere dos restauraciones físicas independientes de un mismo corte. El [ADR 013](../architecture/decisions/dev_celcer.md) excluye AWS dev. No se identificó un destino de ensayo autorizado. |
-| C088 | Parcial | La verificación local bloquea rutas y grupos incorrectos. Falta acreditar el cambio y retorno con generación operativa, escritores drenados, conciliación y el mapa de grupos ligado al expediente. |
+| C087 | Pendiente | Se propone abajo una excepción limitada al [ADR 013](../architecture/decisions/dev_celcer.md) para restaurar dos veces el mismo corte sintético. Sin autorización de ejecución ni tablas creadas. |
+| C088 | Parcial | Se verificaron en local la generación operativa, el grupo del emisor y la protección transaccional. Falta probar drenaje, conciliación, cambio y retorno físicos. |
 | C089 | Pendiente | No hay medición física de pérdida de datos ni de tiempo de recuperación. Las duraciones de las pruebas locales no miden RPO ni RTO. |
-| C090 | Parcial | Se leyeron cifrado, versiones, políticas y conservación en los dos destinos. Resolver las diferencias descritas abajo y acreditar réplica efectiva y recuperación. |
+| C090 | Parcial | Destinos corregidos y verificados. Faltan las reglas efectivas en origen, una versión replicada y su recuperación. |
 | C103 | Parcial | Los tres consumidores requieren la ruta de pausa en la plantilla. Falta verificar en el canal del piloto remitente, cuotas, permisos, credenciales de contingencia, eventos y entrega. |
 | C104 | Parcial | Se revisaron los quince escenarios y el cambio local. El dictamen requiere las mediciones físicas y la revisión de la versión integrada. |
-| C105 | Parcial | La escritura continúa cerrada. Operaciones debe probar alarmas, inventario, vaciado, conmutación y reversión con la versión autorizada. |
+| C105 | Parcial | El perfil preparado mantiene cerrada la escritura del ERP. Falta verificar alarmas, inventario, vaciado, conmutación y reversión con la versión autorizada. |
 | C106 | Pendiente | Tras la aceptación, el titular autoriza por separado el ambiente 2, emisor, certificado, serie, corte y primer envío legítimo. |
 
 ## Archivos e invariantes
@@ -25,20 +25,39 @@ Se usaron datos ficticios en local y se consultó por SSO únicamente la configu
 - [Paquete](../../src/invoicing/adapters/recovery/stage2_package.py) y [topología](../../src/invoicing/adapters/recovery/stage2_topology.py). El emisor aprobado y el único grupo permitido se contrastan con los trabajadores. Una asignación válida con el ARN anterior en el publicador podía superar el control y bloquear los eventos. Se exige la misma ruta al evaluar el cambio y el retorno. Se conserva el vínculo específico de los ensayos locales.
 - [Grupos de recuperación](../../src/invoicing/ports/state/bulk_recovery_groups.py). Síntesis, arranque, comprobación de plantilla y recuperación comparten el mapa del piloto. Un desplazamiento enviaba el trabajo a otro grupo. El [procedimiento](../runbooks/restore.md#primer-piloto-de-codelabs) exige también cotejar la huella del mapa que recibe el adaptador físico.
 - [Reactivación de correo](../../src/invoicing/composition/reactivate_issuer_mail.py). Se valida el emisor antes de acceder a su reputación. El [verificador](../../tools/check_pilot_template.py) exige el parámetro de pausa correcto en entrega, ingreso de eventos y conciliación. La admisión fiscal permanece separada de la cuota de correo.
-- [Trazabilidad](../architecture/TRACEABILITY.md) de §7.4, §8, §10, §11 y §17. No se ampliaron permisos, rutas, variables desplegadas ni dependencias. La clave `WORKER_GENERATION` pertenece al ensayo retirado. El perfil todavía carece de una generación operativa revisada para efectuar la conmutación.
+- [Trazabilidad](../architecture/TRACEABILITY.md) de §7.4, §8, §10, §11 y §17. El perfil exige una generación operativa independiente de la admisión y del feed. Se contrasta antes del cambio y del retorno. El escritor protegido conserva el grupo, el feed inmediato y una condición transaccional por escritura. No se desplegaron funciones ni se ampliaron permisos.
 
 ## Configuración de evidencia
 
 Operaciones verificó la cuenta antes de la lectura. Los depósitos de diario y evidencia fiscal tenían versionado, Object Lock, bloqueo de acceso público y cifrado KMS. La clave habilitada coincide con la referencia del ambiente en el inventario y tiene rotación. La política de cada destino contempla la versión del depósito, la réplica de objetos y etiquetas para el rol esperado. La del diario requiere evaluar la conservación por prefijo. El depósito fiscal tiene retención predeterminada de siete años en modo GOVERNANCE.
 
-| Destino | Diferencia con [storage.py](../../infra/storage.py) |
-|---|---|
-| Diario | Solo se observó la expiración de eventos de correo a 90 días. Faltan las reglas previstas para `manifests/`, `restores/` y `admissions/`. Tampoco se observaron las denegaciones específicas de omisión de retención para manifiestos y admisiones. |
-| Fiscal | Se observaron cinco reglas coincidentes. Falta la expiración por prefijo `signing/`. La protección específica de `claim/` está presente. |
+El 20 de diciembre de 2026, hora de Ecuador, se corrigieron las diferencias con [storage.py](../../infra/storage.py). CloudFormation terminó en `UPDATE_COMPLETE`. Se conservó la plantilla desplegada salvo por los ciclos de vida de dos depósitos y dos denegaciones en la política del diario. La referencia indirecta de la política fiscal se reevaluó y su contenido permaneció idéntico. Sin reemplazos, cambios de claves, cambios de certificación ni borrados manuales.
 
-La expiración puede afectar versiones anteriores. Antes de aplicarla se necesita inventario de versiones y revisión de retención y exclusiones. No se ha determinado la antigüedad de los objetos ni se ha inferido pérdida de información. Las políticas observadas no prueban permisos efectivos de extremo a extremo.
+| Destino | Vencimientos verificados en días para versión vigente / anterior |
+|---|---|
+| Diario | `manifests/` 1/1, `restores/` 400/1 y `admissions/` 120/120. La política deniega `s3:BypassGovernanceRetention` para manifiestos y admisiones. |
+| Fiscal | `signing/` 2557/1. Se conservaron las cinco reglas previas y la protección de `claim/`. |
+
+Se comprobaron cero versiones y cero marcadores en los cuatro prefijos inmediatamente antes y después de ejecutar. Se cotejaron las configuraciones efectivas y las políticas con el cambio aprobado. Las [reglas de ciclo de vida de S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html) cubren también los objetos futuros. Una configuración de destino correcta no demuestra entrega ni recuperación.
 
 El verificador de Stage 2 no recibe la fundación de origen. Una permutación de los dos ARN ficticios de KMS permite sintetizar reglas con la clave del ambiente equivocado. Antes de promover, contrastar las dos reglas del ensamblado exacto con la salida de la cuenta de evidencia para ese ambiente. El [procedimiento de recuperación](../runbooks/restore.md) mantiene el bloqueo si difieren. Falta comprobar el origen autorizado, una versión replicada y su restauración.
+
+## Correcciones en la recuperación del piloto
+
+El [adaptador de tabla](../../src/invoicing/adapters/dynamodb/dynamo_table_recovery.py) rechazaba el grupo al usar un escritor protegido. Tras corregir ese rechazo se reprodujeron cuatro entradas incorrectas antes del PITR. Se exige en el piloto un expediente del ambiente 2, la generación y el grupo en su posición original. Se comprueba el contexto al restaurar y al validar de nuevo. La [prueba de transacción](../../tests/acceptance/test_restore_table.py) comprueba la condición del escritor, el límite de 99 operaciones de negocio y el grupo del emisor. El perfil general sin mapa ni generación no acredita una restauración del piloto. Operaciones debe cotejar el emisor y el mapa aprobados antes de solicitarla.
+
+La revisión reprodujo además tres configuraciones con indicadores de ensayo que superaban la verificación aunque el proceso no podía iniciar. La preparación, la lectura del paquete, el arranque y la verificación en vivo comparten la comprobación de generación del piloto. El cambio de tabla continúa condicionado al drenaje físico.
+
+## Propuesta de verificación física de C087 y C089
+
+**Solo para aprobación.** Excepción puntual al ADR 013 en dev, región `us-east-1`, durante dos horas. Solicitar autorización conjunta para crear, medir y retirar tres tablas DynamoDB Standard bajo demanda, cifradas con clave propiedad de AWS. Reservar los nombres `pitr259-<uuid>-source`, `pitr259-<uuid>-a` y `pitr259-<uuid>-b`. Validar cuenta por SSO, ausencia de tablas homónimas y aislamiento frente a roles y procesos activos. Si no puede acreditarse, detenerse. Sin cambiar IAM ni conectar Lambda, S3, colas, certificados, Celcer, correo o simuladores.
+
+1. Registrar nombres, etiquetas de ejecución e identidades físicas. Activar PITR en el origen sintético y comprobar su ventana. Cargar 500 filas de lote, 20 de caja y un registro de control determinista. Congelar las escrituras, obtener un resumen canónico por clave y fijar el corte al segundo UTC después de la última escritura confirmada.
+2. Esperar que el corte esté dentro de la ventana restaurable. Ejecutar dos [restauraciones independientes](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery.Tutorial.html) directamente desde el origen al mismo instante. Registrar por destino el tiempo hasta `ACTIVE` y hasta validar índices, conteos, control y huellas con lecturas fuertes paginadas. Comparar la última escritura recuperada con la esperada y cuantificar cualquier pérdida. Informar por separado el desfase del último punto disponible. El ensayo solo mide las tablas. No cubre el RTO ni el RPO integral del servicio, la réplica de evidencia o el cambio de tráfico.
+3. Usar los [permisos existentes de recuperación](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/backuprestore_IAM.html) únicamente para esos nombres. Verificar `sts:GetCallerIdentity`, `dynamodb:CreateTable`, `DescribeTable`, `TagResource`, `ListTagsOfResource`, `DescribeContinuousBackups`, `UpdateContinuousBackups`, `RestoreTableToPointInTime`, `GetItem`, `Scan` y `DeleteTable`. Limitar `PutItem` al origen. No otorgar permisos nuevos.
+4. Incluso ante fallo, contrastar cuenta, nombre, identidad y etiquetas antes de retirar cada tabla autorizada. Desactivar y verificar PITR antes de la baja para evitar una [copia automática al eliminar](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery_Howitworks.html). Retirar destinos y luego origen, comprobar ausencia de los tres y registrar cualquier residual. Ante una identidad dudosa, suspender su borrado y escalar.
+
+Con las [tarifas regionales de DynamoDB](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json) y el [modelo de recuperación](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/DynamodbDisasterRecoveryStrategy.html) se estiman **USD 0,012**. Se presupuestan 0,01 GB por tabla incluidos índices, dos restauraciones a USD 0,15/GB, 10.000 unidades de escritura y 20.000 de lectura a USD 0,625 y 0,125 por millón, respectivamente. Dos horas de almacenamiento y PITR para tres tablas a USD 0,25 y 0,20 por GB-mes añaden unos USD 0,000037. Se propone suspender nuevas operaciones de prueba si la proyección supera USD 0,10 o dos horas, manteniendo la retirada. Es una estimación sin impuestos ni gastos compartidos. No representa un límite automático ni un cargo observado.
 
 ## Pruebas y aceptación
 
@@ -47,9 +66,9 @@ El verificador de Stage 2 no recibe la fundación de origen. Una permutación de
 | Guard, Ruff y formato | Sin hallazgos. 1.000 archivos con formato correcto en la revisión final |
 | Mypy | Sin errores en 492 archivos de src y 773 del conjunto de CI |
 | Paquete y síntesis | Distribución y rueda generadas. CDK con cuentas ficticias, 223 recursos en la aplicación piloto, 18 trabajadores con tabla y uno sin ella. Ocho plantillas predeterminadas sin diferencias de recursos al excluir el paquete de funciones |
-| Pruebas sin integración | 1.805 aprobadas y 37 excluidas. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
-| Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. Sin tablas físicas |
-| Revisión técnica | Se corrigieron los cuatro hallazgos de código. La revisión posterior comprobó también los seis casos de ruta de pausa ausente o de otro ambiente |
+| Pruebas sin integración | 1.819 aprobadas y 37 excluidas. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
+| Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. La ampliación superó 165 casos específicos, sin tablas físicas |
+| Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. Se precisó el alcance del escritor en el procedimiento |
 
 ### P-15 en memoria
 
@@ -78,4 +97,4 @@ El despacho registró una recepción por clave y 499 esperas de turno. Se verifi
 
 ## Preguntas para el arquitecto
 
-El [ADR 015](../architecture/decisions/production_pilot.md) recoge la decisión de custodia del titular. Antes del cambio físico se requiere decidir y verificar la generación operativa y el aislamiento de escritores. La revisión del código no autoriza la emisión.
+El [ADR 015](../architecture/decisions/production_pilot.md) recoge la custodia exclusiva de Codelabs y el contrato de generación. Queda pendiente autorizar el ensayo físico y acreditar la exclusión de escritores. La revisión del código no autoriza la emisión.

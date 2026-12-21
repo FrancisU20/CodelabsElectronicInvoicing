@@ -44,6 +44,7 @@ from infra.storage_kind import StorageKind
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.feed.pending_feed import GROUP, PARTITION
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
+from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
@@ -436,6 +437,7 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         raise ValueError("Invalid bulk reconciliation fan-out")
     routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
     if target.production_pilot:
+        routing[PILOT_GENERATION] = str(target.production_pilot.worker_generation)
         routing[BULK_RECOVERY_GROUPS] = dumps(
             BulkRecoveryGroups.for_pilot(target.production_pilot.issuer).slots
         )

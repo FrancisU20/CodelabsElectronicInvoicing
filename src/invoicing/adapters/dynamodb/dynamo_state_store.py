@@ -27,6 +27,11 @@ if TYPE_CHECKING:
 DUE_INDEX = "GSI_DUE"
 
 FEED_PREFIX = "FEED#"
+RESTORE_SUFFIX = r"(?:-restore-[a-f0-9]{32})*"
+
+
+def is_production_table(name: str) -> bool:
+    return fullmatch("invoicing-production" + RESTORE_SUFFIX, name) is not None
 
 
 class DynamoStateStore:
@@ -60,16 +65,17 @@ class DynamoStateStore:
         *,
         bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> "DynamoStateStore":
-        deployment = rf"(?:{DEV_CELCER}|production)" if bulk_groups.slots else DEV_CELCER
-        isolated = (
+        name = table if isinstance(table, str) else table.table
+        pilot = bool(bulk_groups.slots) and is_production_table(name)
+        celcer = (
             isinstance(table, str)
-            and fullmatch(rf"invoicing-{deployment}(?:-restore-[a-f0-9]{{32}})*", table) is not None
+            and fullmatch(f"invoicing-{DEV_CELCER}" + RESTORE_SUFFIX, name) is not None
         )
         store = cls(
             client,
             table,
-            deferred_feed=isinstance(table, RehearsalWriter),
-            isolate_bulk=isolated,
+            deferred_feed=isinstance(table, RehearsalWriter) and not pilot,
+            isolate_bulk=pilot or celcer,
             bulk_groups=bulk_groups,
         )
         store._writable = writable

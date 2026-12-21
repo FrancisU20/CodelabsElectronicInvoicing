@@ -25,6 +25,7 @@ from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.services.restore_control import RestoreControl
+from invoicing.ports.state.bulk_recovery_groups import BulkRecoveryGroups
 from invoicing.ports.state.state_store import StateStore
 
 ReturnReading = tuple[SwitchInventory, int | None, int | None, int | None]
@@ -279,6 +280,11 @@ class RestoreOrchestrator:
         if self._count(RestoreStep.TABLE) is None:
             raise ValueError("Missing table restore")
         self._bind_table(recovery)
+        issuer = plan.package.pilot_issuer
+        if issuer and recovery.tables.state(
+            recovery.destination
+        ).bulk_groups != BulkRecoveryGroups.for_pilot(issuer):
+            raise ValueError("Unexpected pilot recovery group")
         stream = plan.package.require_routes(plan.expected)
         recovery.tables.require_stream(recovery.destination, stream, identity=plan.package.identity)
         plan.verify_topology(plan.package, recovery.source, plan.expected, plan.generation_key)

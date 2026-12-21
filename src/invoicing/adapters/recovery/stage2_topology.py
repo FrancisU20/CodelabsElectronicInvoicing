@@ -6,15 +6,16 @@ from typing import TYPE_CHECKING
 from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
 from invoicing.application.restore.rehearsal_binding import (
     REHEARSAL_PREFIX,
-    WORKER_GENERATION,
     RehearsalBinding,
 )
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import (
+    PILOT_GENERATION,
     PILOT_ISSUER,
     PILOT_STREAM,
     PUBLISHER,
     SwitchPackage,
+    pilot_worker_generation,
 )
 from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
@@ -119,7 +120,8 @@ class Stage2Topology:
             if package.binding:
                 self._require_rehearsal_function(package.binding, function, name in names)
             if name in workers and (
-                package.pilot_issuer or PILOT_ISSUER in variables or PILOT_STREAM in variables
+                package.pilot_issuer
+                or {PILOT_ISSUER, PILOT_STREAM, PILOT_GENERATION}.intersection(variables)
             ):
                 _require_pilot_route(
                     variables, package.pilot_issuer, name == self.prefix + PUBLISHER, inventory
@@ -128,7 +130,8 @@ class Stage2Topology:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
                 if variables.get(generation_key) != workers[name]:
-                    raise ValueError("Unexpected worker generation")
+                    scope = "pilot " if package.pilot_issuer else ""
+                    raise ValueError(f"Unexpected {scope}worker generation")
             elif target.rpartition("/")[-1] in (source, destination) or (name in names and target):
                 raise ValueError("Unexpected table consumer")
             return name, function["FunctionArn"]
@@ -192,7 +195,7 @@ def _require_pilot_route(
     if (
         not issuer
         or variables.get(PILOT_ISSUER) != issuer
-        or WORKER_GENERATION in variables
+        or pilot_worker_generation(variables) is None
         or not BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
         or (publisher and variables.get(PILOT_STREAM) != inventory.streams[0][0])
     ):
