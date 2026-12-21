@@ -21,8 +21,8 @@ from invoicing.application.delivery.dev_ses_settings import (
 )
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
+    BREVO_PARAMETER,
     BREVO_SEND_KEY,
-    SEND_PARAMETER,
     SES_CONFIGURATION,
     SES_SENDER,
 )
@@ -44,7 +44,7 @@ def wire_mail(
         return
     if target.production_pilot:
         parameter(
-            functions["delivery-worker"], foundation, BREVO_SEND_KEY, SEND_PARAMETER, secret=True
+            functions["delivery-worker"], foundation, BREVO_SEND_KEY, BREVO_PARAMETER, secret=True
         )
     events = functions["email-events-ingress"]
     topic = _ses_topic(
@@ -166,7 +166,9 @@ def wire_brevo_reconciliation(
         function,
         target.foundation,
         API_KEY_SETTING,
-        f"/invoicing/{target.name}/email/brevo-api-key",
+        BREVO_PARAMETER
+        if target.production_pilot
+        else f"/invoicing/{target.name}/email/brevo-api-key",
         secret=True,
     )
     function.configure_async_invoke(retry_attempts=0, max_event_age=Duration.minutes(15))

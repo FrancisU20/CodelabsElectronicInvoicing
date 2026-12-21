@@ -46,9 +46,9 @@ from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.outbox import outbox
 from invoicing.composition.production_pilot import (
+    BREVO_PARAMETER,
     BREVO_SEND_KEY,
     PILOT_ISSUER,
-    SEND_PARAMETER,
     SES_CONFIGURATION,
     SES_SENDER,
 )
@@ -185,7 +185,7 @@ def _mail_senders(
         settings_map = runtime.settings
         if (
             settings_map[SES_CONFIGURATION] != PRODUCTION_PREFIX + "delivery"
-            or settings_map[BREVO_SEND_KEY] != SEND_PARAMETER
+            or settings_map[BREVO_SEND_KEY] != BREVO_PARAMETER
             or settings_map[PUBLISHER_ISSUER] != settings_map[PILOT_ISSUER]
         ):
             raise ValueError("Invalid pilot delivery binding")

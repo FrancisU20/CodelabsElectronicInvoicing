@@ -1,4 +1,5 @@
 from argparse import ArgumentParser
+from fnmatch import fnmatchcase
 from json import dumps, loads
 from pathlib import Path
 from re import fullmatch
@@ -14,13 +15,14 @@ from invoicing.adapters.recovery.stage2_package import pilot_stream_matches, rea
 from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_binding
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
+    BREVO_PARAMETER,
     BREVO_SEND_KEY,
     PILOT_ISSUER,
     PILOT_STREAM,
-    SEND_PARAMETER,
     SES_CONFIGURATION,
     SES_SENDER,
 )
+from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.handlers.custody_handler import ADMIN, ROUTES
 from invoicing.handlers.m2m_route import FEED, READ
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -299,6 +301,84 @@ def _has_mail_control(template: Template) -> bool:
     )
 
 
+def _brevo_policy_role(properties: JsonValue, key: JsonValue, account: str) -> str | None:
+    match properties:
+        case {"Roles": [{"Ref": str(role)}], "PolicyDocument": {"Statement": list(rules)}}:
+            grants = [rule for rule in rules if BREVO_PARAMETER in dumps(rule)]
+        case _:
+            return None
+    match grants:
+        case [
+            {"Action": "ssm:GetParameter", "Effect": "Allow", "Resource": parameter},
+            {
+                "Action": "kms:Decrypt",
+                "Effect": "Allow",
+                "Resource": resource,
+                "Condition": {
+                    "StringEquals": {
+                        "kms:EncryptionContext:PARAMETER_ARN": context,
+                        "kms:ViaService": {
+                            "Fn::Join": ["", [str(service), {"Ref": "AWS::URLSuffix"}]]
+                        },
+                    }
+                },
+            },
+        ] if parameter == context and resource == key and key:
+            region = service.removeprefix("ssm.").removesuffix(".")
+            suffix = f":ssm:{region}:{account}:parameter{BREVO_PARAMETER}"
+            expected = {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, suffix]]}
+            if service == f"ssm.{region}." and parameter == expected:
+                return role
+    return None
+
+
+def _broad_secret_read(rule: JsonValue) -> bool:
+    if not isinstance(rule, dict) or rule.get("Effect") != "Allow":
+        return False
+    if "NotAction" in rule:
+        return True
+    action = rule.get("Action")
+    actions = action if isinstance(action, list) else [action]
+    reads = ("getparameter", "getparameters", "getparameterhistory", "getparametersbypath")
+    if not any(
+        isinstance(name, str) and fnmatchcase("ssm:" + read, name.lower())
+        for name in actions
+        for read in reads
+    ):
+        return False
+    match rule.get("Resource"):
+        case {"Fn::Join": ["", ["arn:", {"Ref": "AWS::Partition"}, str(suffix)]]}:
+            return action != "ssm:GetParameter" or "*" in suffix or "?" in suffix
+    return True
+
+
+def _brevo_readers_match(template: Template, delivery: str, balance: str) -> bool:
+    functions = template.find_resources(FUNCTION)
+    sender = functions[delivery]["Properties"]["Environment"]["Variables"]
+    policies = template.find_resources("AWS::IAM::Policy").values()
+    if any(
+        _broad_secret_read(rule)
+        for policy in policies
+        for rule in policy["Properties"]["PolicyDocument"]["Statement"]
+    ):
+        return False
+    readers = [
+        _brevo_policy_role(
+            policy["Properties"], sender.get("MAIL_DATA_KEY"), sender.get("DEPLOYMENT_ACCOUNT", "")
+        )
+        for policy in policies
+        if BREVO_PARAMETER in dumps(policy)
+    ]
+    expected = [functions[worker]["Properties"].get("Role") for worker in (delivery, balance)]
+    return (
+        len(readers) == 2
+        and None not in readers
+        and expected[0] != expected[1]
+        and all({"Fn::GetAtt": [role, "Arn"]} in expected for role in readers)
+        and readers[0] != readers[1]
+    )
+
+
 def _has_contingency(template: Template) -> bool:
     delivery = _worker(template, "delivery-worker")
     balance = _worker(template, "brevo-reconciler")
@@ -313,9 +393,10 @@ def _has_contingency(template: Template) -> bool:
         and credits.isdecimal()
         and int(credits) > 0
         and _has_mail_control(template)
-        and settings.get(BREVO_SEND_KEY) == SEND_PARAMETER
+        and settings.get(BREVO_SEND_KEY) == BREVO_PARAMETER
         and API_KEY_SETTING not in settings
-        and reader.get(API_KEY_SETTING) == "/invoicing/production/email/brevo-api-key"
+        and reader.get(API_KEY_SETTING) == BREVO_PARAMETER
+        and _brevo_readers_match(template, delivery, balance)
         and BREVO_SEND_KEY not in reader
         and bool(settings.get(SES_SENDER))
         and _ses_events(template, settings.get(SES_CONFIGURATION))
