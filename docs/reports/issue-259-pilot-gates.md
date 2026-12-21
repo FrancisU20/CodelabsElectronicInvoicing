@@ -245,6 +245,16 @@ El despacho registró una recepción por clave y 499 esperas de turno. Se verifi
 | P-02, P-03, P-05, P-09, P-12 | Dos restauraciones con revisión pendiente, propietarios, referencias, turno, entrega incierta, C1 y C2. En T5.16 cotejar las variantes restantes de colisión, DLQ, expiración y replay de las cuatro vías con el candidato integrado. |
 | P-15 | Volumen funcional local verificado. La prueba técnica aislada sigue abierta. Celcer queda excluido de las pruebas masivas. |
 
+### P-09 en el árbol integrado de dev y corrección de recuperación
+
+En `91fa979` dos solicitudes de anulación y resultado aceptadas con HTTP 202 podían detener la reconstrucción de referencias. El diario se recorre por instante y clave de admisión. Si el resultado aparecía primero, faltaba el estado `REQUESTED` y se producía `CANCELLATION_RESULT_CONFLICT`. Se reprodujo con el mismo instante y con un segundo de desfase. El control afecta a la recuperación de una tabla, sin intervención del SRI.
+
+Durante `REFERENCES`, [AdmissionDiscovery](../../src/invoicing/application/restore/admission_discovery.py) aplaza por emisor y documento como máximo un resultado en conflicto y una solicitud de anulación bloqueada por saldo de notas de crédito o débito. Tras leer las referencias del emisor se reintentan primero los resultados sin solicitud bloqueada, luego las solicitudes de factura y al final sus resultados. Cada entrada aplazada pasa una sola vez más por la misma operación con el mismo destino y evidencia. Así se puede liberar el saldo de una nota incluso cuando las tres marcas de tiempo coinciden. No modifica el plan persistido ni avanza el cursor de admisión. Cualquier otro error se propaga inmediatamente. Si la solicitud falta o el conflicto persiste, la fase queda sin completar. El consumo adicional de memoria depende del número de entradas aplazadas por emisor.
+
+En [las pruebas de referencias](../../tests/acceptance/test_restore_references.py) se retrocede a una captura anterior a ambas operaciones. A los 30 días se recupera la confirmación, la repetición con una clave distinta devuelve HTTP 202 con `Idempotent-Replay` y un cambio de evidencia devuelve HTTP 409. Al retirar la decisión de solicitud del diario de prueba, la recuperación sigue bloqueada. Antes de la corrección fallaban los dos casos válidos. Aplazar hasta el fin del emisor también impedía recuperar la anulación de una factura tras confirmar la anulación de su nota. Se cubre esta dependencia con ambos documentos.
+
+En el árbol integrado también se contrastaron en memoria la colisión y el abandono en tres canales (P-02), la entrega incierta, la cola de fallos y la caducidad (P-03), la competencia por el turno (P-05), las cuatro vías de repetición (P-09) y las barreras de reapertura (P-12). El alcance físico de los dos PITR sigue siendo el descrito en C087–C089. La corrección requiere revisión sobre la versión que se integre. C104 sigue parcial y C106 continúa pendiente.
+
 ## Preguntas para el arquitecto
 
 El [ADR 015](../architecture/decisions/production_pilot.md) recoge la custodia exclusiva de Codelabs y el contrato de generación. Las pruebas aisladas no autorizan la emisión. Quedan abiertos C082, C090, C103, C104, C105 y C106.
