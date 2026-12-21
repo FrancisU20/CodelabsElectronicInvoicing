@@ -6,7 +6,7 @@ from aws_cdk.assertions import Template
 
 from infra.account_kind import AccountKind
 from infra.bootstrap_policy import execution_policy
-from infra.deployment_names import DEV_FOUNDATION, PRODUCTION_FOUNDATION
+from infra.deployment_names import DEV_CELCER_FOUNDATION, PRODUCTION_FOUNDATION
 
 pytestmark = pytest.mark.arch("§1.2")
 
@@ -82,6 +82,52 @@ def test_execution_policy_has_no_wildcard_action_and_scopes_iam(
     )
 
 
+FORBIDDEN_DEV_STORAGE_ACTIONS = {
+    "s3:*",
+    "s3:PutReplicationConfiguration",
+    "s3:ListBucket",
+    "dynamodb:*",
+    "dynamodb:GetItem",
+    "dynamodb:Scan",
+    "dynamodb:PutItem",
+    "dynamodb:DeleteItem",
+    "dynamodb:Query",
+}
+
+
+def test_dev_policy_limits_storage_to_celcer_foundation(celcer_foundation: Template) -> None:
+    statements = cast(
+        list[dict[str, list[str]]], execution_policy(ACCOUNT, REGION, AccountKind.DEV)["Statement"]
+    )
+    assert statements == execution_policy(ACCOUNT, REGION, cast(AccountKind, "dev"))["Statement"]
+    tables = celcer_foundation.find_resources("AWS::DynamoDB::Table")
+    buckets = celcer_foundation.find_resources("AWS::S3::Bucket")
+    assets = f"arn:aws:s3:::cdk-hnb659fds-assets-{ACCOUNT}-{REGION}/*"
+    expected = {
+        f"arn:aws:s3:::{bucket['Properties']['BucketName']}" for bucket in buckets.values()
+    } | {
+        f"arn:aws:dynamodb:{REGION}:{ACCOUNT}:table/{table['Properties']['TableName']}"
+        for table in tables.values()
+    }
+    storage = [
+        statement
+        for statement in statements
+        if any(action.startswith(("s3:", "dynamodb:")) for action in statement["Action"])
+    ]
+    expected.add(assets)
+
+    assert len(tables) == 1 and len(buckets) == 4
+    assert {resource for statement in storage for resource in statement["Resource"]} == expected
+    actions = {action for statement in storage for action in statement["Action"]}
+    assert {"s3:CreateBucket", "dynamodb:CreateTable"} <= actions
+    assert actions.isdisjoint(FORBIDDEN_DEV_STORAGE_ACTIONS)
+    assert all(
+        statement["Resource"] == [assets]
+        for statement in storage
+        if {"s3:GetObject", "s3:GetObjectVersion"}.intersection(statement["Action"])
+    )
+
+
 POLICY_LIFECYCLE = {
     "iam:CreatePolicy",
     "iam:DeletePolicy",
@@ -99,11 +145,11 @@ POLICY_LIFECYCLE = {
 @pytest.mark.parametrize("kind", tuple(AccountKind))
 def test_execution_policy_covers_foundation_managed_policies(
     kind: AccountKind,
-    dev_foundation: Template,
+    celcer_foundation: Template,
     prod_foundation: Template,
 ) -> None:
     foundations = {
-        AccountKind.DEV: {DEV_FOUNDATION: dev_foundation},
+        AccountKind.DEV: {DEV_CELCER_FOUNDATION: celcer_foundation},
         AccountKind.PROD: {
             PRODUCTION_FOUNDATION: prod_foundation,
         },
