@@ -14,7 +14,7 @@ Este informe registra la preparación anterior a la integración. Consultar el [
 | C088 · Cambio y retorno | Parcial | Se corrigió el mapa del piloto y se demostró el bloqueo del escritor anterior en memoria. Falta cambiar y retornar físicamente |
 | C089 · RPO y RTO | Pendiente | Medir pérdida máxima y tiempo real desde la congelación hasta el servicio recuperado |
 | C090 · Réplica | Pendiente | Probar en la cuenta de evidencia acceso separado, integridad, versiones y restauración |
-| C103 · Correo | Parcial | SES y Brevo conectados en la plantilla. Faltan remitente, cuotas, permisos efectivos, credenciales distintas y recepción de eventos reales |
+| C103 · Correo | Parcial | SES y Brevo conectados en la plantilla. Faltan remitente, cuotas, permisos efectivos, comprobación de la credencial compartida y recepción de eventos reales |
 | C104 · T5.16 | Pendiente | Dictamen de salida desfavorable hasta repetir los 15 casos sobre la revisión integrada con la evidencia faltante |
 | C105 · Corte y reversión | Parcial | Perfil preparado con admisión cerrada. Faltan inventario, prueba operativa de alarma, vaciado, corte y retorno |
 | C106 · T5.17 | Pendiente | El titular autoriza por separado la apertura y el alta de emisor, credencial y serie |
@@ -25,7 +25,7 @@ El [ADR 015](../architecture/decisions/production_pilot.md) precisa §10.2. El [
 
 El [acceso](../../infra/pilot_api.py) separa los clientes de ERP y custodia. La aplicación rechaza escrituras incluso con un token de mayor alcance. El [rol de consulta](../../infra/stage2_permissions.py) carece de escritura sobre datos fiscales, el alta de credenciales queda acotada al emisor y el firmante tiene una denegación explícita para etiquetas de otro emisor. Un mensaje ajeno en una cola válida no ejecuta efectos ni bloquea al vecino. La prueba comprueba la respuesta parcial del lote.
 
-El [trabajador de correo](../../src/invoicing/composition/mail.py) conserva la plantilla renderizada si se usa Brevo. Carga la referencia de envío bajo demanda. El [conciliador](../../src/invoicing/composition/brevo_reconcile.py) usa su propia referencia de saldo. Las pruebas comprueban separación de políticas y referencias. El aprovisionamiento debe comprobar que los valores y los permisos efectivos del proveedor también sean distintos.
+El [trabajador de correo](../../src/invoicing/composition/mail.py) conserva la plantilla renderizada si se usa Brevo. Carga la referencia de envío bajo demanda. El [conciliador](../../src/invoicing/composition/brevo_reconcile.py) usa su propia variable de configuración. La revisión de [C103](issue-259-pilot-mail.md) sustituye la separación original de secretos. Ambos roles leen el mismo parámetro y el receptor del webhook queda separado.
 
 ## Pruebas
 
@@ -36,7 +36,7 @@ uv run --locked python -m tools.check_pilot_template --prepared "$stage2_templat
 uv run --locked python -m tools.check_pilot_template "$stage2_template"
 ```
 
-La primera validación devolvió 0. La segunda devolvió 1 con `erp-write-closed`. Se verificó que alterar permisos, reutilizar la ruta del saldo, retirar el emisor de una función o desconectar SNS o el webhook hace fallar la preparación. Se comprueban conexiones declaradas, no permisos efectivos de AWS.
+La primera validación devolvió 0. La segunda devolvió 1 con `erp-write-closed`. En la revisión original se rechazaba reutilizar la ruta del saldo. C103 ahora exige esa misma ruta para ambos consumidores y rechaza separarlas, ampliar permisos, retirar el emisor o desconectar SNS o el webhook. Se comprueban conexiones declaradas, no permisos efectivos de AWS.
 
 | Verificación local | Resultado |
 |---|---|

@@ -13,16 +13,17 @@ from invoicing.application.restore.pilot_binding import PILOT_IDENTITY, PILOT_RU
 from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER
 from invoicing.composition import reactivate_issuer_mail
+from invoicing.composition.brevo_reconcile import API_KEY_SETTING, _api_key
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.mail import _mail_senders
 from invoicing.composition.production_pilot import (
+    BREVO_PARAMETER,
     BREVO_SEND_KEY,
     PILOT_ISSUER,
     PILOT_STREAM,
     PREFIX,
     PRODUCTION,
-    SEND_PARAMETER,
     SES_CONFIGURATION,
     SES_SENDER,
     TABLE,
@@ -109,7 +110,7 @@ def test_pilot_rejects_crossed_resources_before_io(key: str, value: str) -> None
 
 def test_pilot_loads_send_secret_only_when_fallback_is_selected() -> None:
     settings = _bindings("delivery-worker") | {
-        BREVO_SEND_KEY: SEND_PARAMETER,
+        BREVO_SEND_KEY: BREVO_PARAMETER,
         SES_CONFIGURATION: PREFIX + "delivery",
         SES_SENDER: "sender@example.invalid",
         PUBLISHER_ISSUER: ISSUER,
@@ -123,6 +124,19 @@ def test_pilot_loads_send_secret_only_when_fallback_is_selected() -> None:
         assert not allowlist and set(factories) == {EmailProvider.SES, EmailProvider.BREVO}
         assert isinstance(factories[EmailProvider.BREVO](), BrevoEmailSender)
         secret.assert_called_once_with(BREVO_SEND_KEY)
+
+
+def test_pilot_balance_reads_the_same_parameter_and_rejects_a_foreign_path() -> None:
+    settings = _bindings("brevo-reconciler") | {API_KEY_SETTING: BREVO_PARAMETER}
+    with (
+        patch("invoicing.composition.runtime.Session"),
+        patch.object(Runtime, "secret", return_value=b"fixture") as secret,
+    ):
+        assert _api_key(Runtime(settings)) == "fixture"
+        settings[API_KEY_SETTING] = "/invoicing/dev/email/brevo-api-key"
+        with pytest.raises(ValueError, match="Brevo"):
+            _api_key(Runtime(settings))
+        secret.assert_called_once_with(API_KEY_SETTING)
 
 
 def test_brevo_preserves_the_rendered_notice() -> None:

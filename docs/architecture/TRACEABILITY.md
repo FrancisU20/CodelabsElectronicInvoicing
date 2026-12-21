@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §9 §10.2 §11 · ADR 015 | `wire_mail`, `wire_brevo_reconciliation`, `_api_key`, `_has_contingency` | `test_pilot_balance_reads_the_same_parameter_and_rejects_a_foreign_path`, `test_pilot_loads_send_secret_only_when_fallback_is_selected`, `test_preflight_rejects_split_credentials_and_mixed_scopes`, `test_preflight_rejects_unsafe_brevo_access` | [#259 · C103](../reports/issue-259-pilot-mail.md) |
 | §1.1 §1.2 §9 · C090 | `replica_version_actions`, `replica_storage` | `test_version_acl_read_matches_only_production_replication_sources` | T5.17 · #259 |
 | §1.1 §1.2 §9 · [Base de producción](decisions/production_foundation.md) | `production_policy.policies`, `restrict_production`, `verified_keys` | `tests/unit/infrastructure/test_production_permissions.py` | T5.17 · #259 |
 | §5.1 §7.3 §8 ADR 004 | `SoapCircuit`, `SoapLimiter`, `DispatchCompletion`, `AuthorizationPoller` | `test_three_issuers_share_recovery_probes_without_blocking_authorization`, `test_repeated_outage_backs_off_to_five_minutes`, `test_late_probe_result_cannot_change_the_replacement_lease`, `test_open_circuit_preserves_escalation_without_counting_a_query`, `test_receipt_timeout_and_authorization_outage_recover_without_resending`, `test_conflicting_failure_replay_keeps_exactly_one_successor_request`, `test_unreadable_compressed_response_is_uncertain` | #77 |
