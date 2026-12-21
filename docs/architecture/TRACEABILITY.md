@@ -409,6 +409,7 @@
 | §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
 | §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
 | §7.4, §17 P-05 | El avance del cursor restaurado reactiva una fila en espera una sola vez | `test_restored_cursor_rearms_a_waiting_bulk_row_once` |
+| §7.1, §7.2, §7.4, §17 P-05 | Cerrar una intención fiscal sustituida solo si la cabecera confirma la revisión superior del mismo emisor y ambiente dentro de la transacción | `test_restored_turn_finishes_only_the_superseded_revision`, `test_restored_turn_rechecks_the_superseding_header_at_commit`, `test_turn_without_proof_of_a_newer_revision_stays_retryable` |
 | §7.1, §7.2 | Conflicto del titular con el primer vigilante activo durante dos ciclos | `test_conflict_does_not_duplicate_the_active_gap_watcher` |
 
 ### T4.20

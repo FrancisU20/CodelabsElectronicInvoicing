@@ -5,7 +5,9 @@ import pytest
 
 from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
 from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.document_effects import enqueue_turn
 from invoicing.application.document_progress import DocumentProgress
+from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.restore.erp_entry import ErpEntry
 from invoicing.application.restore.erp_series import ErpSeries
 from invoicing.application.restore.restore_orchestrator import RestoreOrchestrator
@@ -16,6 +18,7 @@ from invoicing.application.restore.table_restore import TableRestore
 from invoicing.application.series.grant_state import GrantState
 from invoicing.domain.dispatch.return_code import ReturnCode
 from invoicing.domain.states.fiscal_status import FiscalStatus
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
@@ -24,6 +27,7 @@ from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_store import StateOperation
 from tests.acceptance.test_authorization_poller import _authorize_queue
 from tests.acceptance.test_granted_series_turn import (
     NEXT,
@@ -280,3 +284,45 @@ def _validated_replay(restored: SeriesTestRig, table: TableRestore) -> RestoreOr
     )
     tuple(worker.execute(step, lambda: 1) for step in steps)
     return worker
+
+
+def _published_previous_turn(rig: SigningTestRig) -> tuple[SeriesTestRig, StateKey, StateKey]:
+    restored, ledger, recovery = _restored(rig)
+    assert recovery.apply(_references(restored), (ledger,)) == 1
+    entry = ledger.entries[0]
+    earlier = replace(entry.progress, revision=entry.sent_revision)
+    pending = enqueue_turn(earlier, restored.clock.now())
+    restored.state.transact((pending,))
+    assert restored.outbox.publish_pending(pending.key, SCOPE.environment)
+    return restored, pending.key, document_header_key(earlier.identifier)
+
+
+@pytest.mark.arch("§7.1 §7.4 P-05")
+def test_restored_turn_finishes_only_the_superseded_revision(rig: SigningTestRig) -> None:
+    restored, intent, header = _published_previous_turn(rig)
+    snapshot = restored.attributes(header), restored.attributes(SERIES.counter)
+
+    assert restored.process(intent) == OutboxEffectOutcome.APPLIED
+    assert restored.process(intent) == OutboxEffectOutcome.ALREADY_DONE
+    assert restored.attributes(intent)["state"] == IntentStatus.DONE
+    assert len(restored.queue.messages()) == 1
+    assert (restored.attributes(header), restored.attributes(SERIES.counter)) == snapshot
+    assert restored.attributes(SERIES.grant(PREVIOUS, REVISION))["state"] == GrantState.PENDING
+
+
+@pytest.mark.arch("§7.1 §7.4 P-05")
+@pytest.mark.parametrize("field", ["issuerId", "fiscalEnvironment", "revision"])
+def test_restored_turn_rechecks_the_superseding_header_at_commit(
+    rig: SigningTestRig, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    restored, intent, header = _published_previous_turn(rig)
+    before = restored.attributes(intent)
+    transact = restored.state.transact
+
+    def change_header(operations: tuple[StateOperation, ...]) -> None:
+        transact((StatePatch(header, StateChanges(remove=frozenset({field})), ()),))
+        transact(operations)
+
+    monkeypatch.setattr(restored.state, "transact", change_header)
+    assert restored.process(intent) == OutboxEffectOutcome.RETRY
+    assert restored.attributes(intent) == before

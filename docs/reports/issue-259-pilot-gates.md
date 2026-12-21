@@ -11,7 +11,7 @@ La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la res
 | Control | Estado | Resultado y condición de cierre |
 |---|---|---|
 | C082 | Parcial | Desarrollo verificó la carga funcional y los accesos con caché fría en memoria. Operaciones debe medir recursos, cuotas y costo atribuible en aislamiento. La conciliación de la factura de AWS continúa después del lanzamiento. |
-| C087 | Parcial | Dos copias desde el mismo instante con contenido e índice íntegros. Falta ejecutar T5.15 con conciliación y reversión del servicio. Se mantiene el [ADR 013](../architecture/decisions/dev_celcer.md). |
+| C087 | Parcial | Dos copias físicas íntegras y dos reconstrucciones locales del mismo corte con resultados equivalentes. Falta completar T5.15 con conciliación y reversión del servicio desplegado. Se mantiene el [ADR 013](../architecture/decisions/dev_celcer.md). |
 | C088 | Parcial | DynamoDB rechazó siete escrituras del ensayo de recuperación en dev. El piloto protegió 64 solicitudes en local y rechazó 81 permisos desviados. El cambio y la evaluación del retorno pasaron con las 18 funciones en local. Faltan drenaje, conciliación, cambio y retorno de la API desplegada. |
 | C089 | Parcial | Medidos los tiempos de restauración y la pérdida al corte en DynamoDB. Faltan RPO y RTO del servicio con efectos conciliados. |
 | C090 | Parcial | Destinos corregidos y verificados. Faltan las reglas efectivas en origen, una versión replicada y su recuperación. |
@@ -146,6 +146,24 @@ En `d97d002`, modificar solo `STATE_TABLE` en las 18 funciones dejaba las polít
 
 **Pendiente para C088.** Operaciones debe aplicar el [procedimiento](../runbooks/restore.md) bajo pausa autorizada, acreditar el inventario y los permisos efectivos, medir el drenaje de las funciones, verificar las rutas desplegadas y conciliar colas, publicaciones y efectos antes de reabrir. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y no corresponde al piloto. Quedan sin medir el tiempo de recuperación y la pérdida del servicio completo.
 
+### C087–C089 · Recuperación con una corrección pendiente en local
+
+Se reprodujo el mismo corte sintético dos veces con destinos distintos. El coordinador completó doce etapas en cada pasada. En la segunda se interrumpió después de aplicar la primera admisión y antes de guardar el cursor. Otro coordinador retomó el trabajo. Se reconstruyeron dos admisiones confirmadas, incluida la corrección de la factura devuelta, y se concilió una serie del ERP. Un evento de entrega resolvió la respuesta perdida del proveedor sin repetir el correo. Se recuperaron las dos supresiones, incluida la interrupción tras guardar la evidencia.
+
+Ambas pasadas coincidieron en 27 registros lógicos y dos eventos consecutivos del feed. Para comparar se normalizaron los identificadores generados y las particiones derivadas. El inventario local de tres trabajadores bloqueó el cambio con tres intenciones pendientes. Tras retirar el permiso de escritura anterior se publicaron tres mensajes distintos y cero al repetir. Se verificó el cambio de destino y se rechazó el retorno mientras los tres efectos seguían abiertos.
+
+| Trabajo de la revisión anterior por pasada | Antes | Después |
+|---|---|---|
+| 60 entregas de prueba separadas por un minuto virtual | 60 reintentos | Un cierre y 59 entregas reconocidas como ya resueltas |
+| Republicaciones en una hora virtual | 60 | 0 |
+| Turno de la revisión corregida | Avanzó | Avanzó |
+
+El consumidor fiscal cierra el turno anterior solo cuando la lectura fuerte acredita una revisión superior válida del mismo documento, emisor y ambiente. La transacción vuelve a comprobar emisor, ambiente y revisión junto con el cierre. Una modificación concurrente impide confirmarlo. Las cabeceras ausentes, ajenas o inválidas y los mensajes adelantados conservan el reintento. La revisión independiente detectó dos casos de serie y fecha inválidas que lanzaban una excepción. Se corrigieron y pasaron las 373 pruebas dirigidas, con una de integración excluida.
+
+En cada pasada la revisión vigente conservó la clave de acceso y el secuencial. Se firmó en local y alcanzó `AUTHORIZED` con una sola recepción SOAP simulada. Repetir la corrección con otra clave de idempotencia devolvió `202` e `Idempotent-Replay: true` sin otra recepción.
+
+**Límite de la prueba.** Este ejercicio usa procesos y colas locales. Es independiente del ensayo físico de tablas y de la síntesis de las 18 funciones. Siguen pendientes la medición de pérdida y tiempo de recuperación de la API desplegada, el drenaje, la conciliación de efectos y el cambio y retorno del servicio en un entorno aislado autorizado.
+
 ## Pruebas y aceptación
 
 | Verificación | Resultado |
@@ -153,7 +171,7 @@ En `d97d002`, modificar solo `STATE_TABLE` en las 18 funciones dejaba las polít
 | Guard, Ruff y formato | Sin hallazgos. 1.005 archivos con formato correcto en la revisión final |
 | Mypy | Sin errores en 497 archivos de src y 778 del conjunto de CI |
 | Paquete y síntesis | Distribución y rueda generadas. CDK con cuentas ficticias, 223 recursos en la aplicación piloto, 18 trabajadores con tabla y uno sin ella. Ocho plantillas predeterminadas sin diferencias de recursos al excluir el paquete de funciones |
-| Pruebas sin integración | QA y la ejecución local del comando de CI aprobaron 1.862 pruebas cada uno. Se excluyeron 37 de integración. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
+| Pruebas sin integración | QA y la ejecución local del comando de CI aprobaron 1.873 pruebas cada uno. Se excluyeron 37 de integración. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
 | Compatibilidad del verificador | La primera ejecución de QA detectó dos cambios en el mensaje de rechazo de un paquete de ensayo sin vinculación. Se conservó el error original. Ambas pruebas pasaron sin modificarlas. |
 | Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. La ampliación de generación superó 165 casos específicos. El cambio inicial de C088 superó 199 casos de recuperación, entorno y preparación. Las pruebas detectaron las tres omisiones introducidas por separado en memoria, correspondientes a la generación, la tabla de aplicación y el control de origen |
 | Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. La ampliación de C088 se revisó nuevamente tras comprobar la lectura de controles y el límite numérico de generación. El dictamen local de la ruta fue favorable después de rechazar políticas adicionales, pérdida de la condición transaccional, cambio de rol y escrituras sobre el propio control |

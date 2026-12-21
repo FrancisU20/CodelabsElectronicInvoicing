@@ -41,6 +41,7 @@ from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.handlers.gap_resolution_handler import GapResolutionHandler
 from invoicing.handlers.http_request import HttpRequest
 from invoicing.handlers.http_response import HttpResponse
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_receiver import SriReceiver
 from invoicing.ports.state.state_delete import StateDelete
@@ -744,3 +745,36 @@ def test_client_check_failure_retries_with_its_own_metric(
     assert "DispatchBlockedByClient" not in rig.observer.metrics
     (intent,) = rig.intents(document)
     rig.assert_delayed_intent(intent, CLIENT_BLOCK_RETRY)
+
+
+@pytest.mark.arch("§7.1 §7.2")
+@pytest.mark.parametrize(
+    "fault", ["missing", "issuer", "environment", "future", "malformed", "seriesKey", "issueDate"]
+)
+def test_turn_without_proof_of_a_newer_revision_stays_retryable(
+    rig: SeriesTestRig, fault: str
+) -> None:
+    document = rig.admit(CUT.sequential + 1)
+    header = document_header_key(document)
+    fields = rig.attributes(header)
+    fields["revision"] = INITIAL_REVISION + 1
+    if fault == "issuer":
+        fields["issuerId"] = "other"
+    if fault == "environment":
+        fields["fiscalEnvironment"] = FiscalEnvironment.PRODUCTION
+    if fault == "future":
+        fields["revision"] = INITIAL_REVISION
+    if fault == "malformed":
+        fields.pop("seriesKey")
+    if fault in {"seriesKey", "issueDate"}:
+        fields[fault] = "invalid"
+    write = StateDelete(header) if fault == "missing" else StatePut(StateItem(header, fields))
+    rig.state.transact((write,))
+    (intent,) = rig.intents(document)
+    revision = INITIAL_REVISION + 1 if fault == "future" else INITIAL_REVISION
+    if fault == "future":
+        changed = {**rig.attributes(intent), "revision": revision}
+        rig.state.transact((StatePut(StateItem(intent, changed)),))
+    assert rig.outbox.publish_pending(intent, SCOPE.environment)
+    assert rig.worker.process(intent, SCOPE.environment, revision) == OutboxEffectOutcome.RETRY
+    rig.assert_delayed_intent(intent, ORDER_HOLD_MAX)

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
-from invoicing.application.admission.admission_records import document_header_key
+from invoicing.application.admission.admission_records import INITIAL_REVISION, document_header_key
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.series.series_identity import MAX_SEQUENTIAL, SeriesIdentity
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -26,11 +26,23 @@ class SeriesDocument:
     granted_signing: bool = False
 
     @classmethod
-    def load(cls, store: StateStore, document: DocumentProgress) -> SeriesDocument | None:
+    def load(
+        cls, store: StateStore, document: DocumentProgress, *, include_newer: bool = False
+    ) -> SeriesDocument | None:
         stored = store.get_strong(document_header_key(document.identifier))
         if stored is None:
             return None
-        return cls.read(stored, document)
+        revision = stored.attributes.get("revision")
+        if not (
+            include_newer
+            and type(revision) is int
+            and INITIAL_REVISION <= document.revision < revision
+        ):
+            return cls.read(stored, document)
+        try:
+            return cls.read(stored, replace(document, revision=revision))
+        except ValueError:
+            return None
 
     @classmethod
     def read(cls, stored: StateItem, document: DocumentProgress) -> SeriesDocument | None:
