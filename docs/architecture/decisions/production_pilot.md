@@ -1,6 +1,6 @@
 # ADR 015 · Preparación del primer emisor
 
-Codelabs aprueba para #259 la preparación local de un único emisor. Esta decisión precisa §10.2 y §15. Mantiene la [separación de ambientes](dev_celcer.md), la [custodia de Codelabs](signing_custody.md) y los límites SOAP. La apertura fiscal requiere una decisión independiente de T5.17.
+Codelabs aprueba para #259 la preparación de un único emisor en ambiente 2. Esta decisión precisa §10.2 y §15. Mantiene la [separación de ambientes](dev_celcer.md), la [custodia de Codelabs](signing_custody.md) y los límites SOAP. La apertura fiscal requiere una decisión independiente de T5.17.
 
 ## Custodia y aprobaciones de Codelabs
 
@@ -50,4 +50,4 @@ Por decisión del titular, el primer piloto usa una única credencial de factura
 
 La clave web permanece separada. La cuenta y su saldo se comparten con la web. La clave de facturación tiene acceso completo en el proveedor. El compromiso de cualquiera de los dos lectores puede afectar recursos de toda la cuenta. La rotación afecta simultáneamente a los dos usos. Comprobar la actividad de la clave, la conciliación y el saldo disponible para el pico combinado antes de habilitar la contingencia. Brevo desactiva las claves tras 90 días sin llamadas satisfactorias, incluso sin vencimiento fijo. Ver [gestión de claves de Brevo](https://help.brevo.com/hc/en-us/articles/209467485-Create-and-manage-your-API-keys).
 
-Se mantienen pausa, supresión, reserva de créditos y circuito. Los eventos de la web no deben alterar intentos ni supresiones del piloto. Verificar su aislamiento antes de activar el webhook. Una indisponibilidad de correo difiere la entrega sin limitar la admisión fiscal. Al volver a una versión que esperaba dos claves, mantener Brevo deshabilitado hasta reconciliar la configuración.
+Se mantienen pausa, supresión, reserva de créditos y circuito. Los eventos de la web no deben alterar intentos ni supresiones del piloto. Mantener el webhook desactivado mientras no se acredite el aislamiento. Una entrega de prueba no acredita ese control. Una indisponibilidad de correo difiere la entrega sin limitar la admisión fiscal. Al volver a una versión que esperaba dos claves, mantener Brevo deshabilitado hasta reconciliar la configuración.

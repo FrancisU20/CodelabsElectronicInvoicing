@@ -1,5 +1,7 @@
 # Revisión conjunta del bloque 3a · T3.2, T3.3 y T3.4
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 **Dictamen:** Cambios requeridos.
 
 | PR | Entrega | Commit revisado | Dictamen |

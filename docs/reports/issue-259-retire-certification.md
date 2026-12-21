@@ -24,6 +24,10 @@ pytest (unit): 1903 pruebas
 
 La síntesis de entrega genera seis plantillas y ninguna pila de certificación en ProdStage. El filtro de manifiesto del procedimiento aceptó el paquete nuevo y rechazó el mixto anterior antes de preparar un cambio. Las integraciones de AWS se excluyen de la suite. El inventario de operación es independiente.
 
+## Segunda comprobación de residuos
+
+En la región operativa, las 17 funciones de dev correspondían a Celcer y las 19 de producción a ambiente 2. Se comprobaron 41 alarmas en OK en dev y 63 en producción. Son recuentos de esa revisión, no cantidades que haya que aprovisionar. La antigua pila de dev conservaba únicamente la auditoría regional. En producción se retiraron los cuatro grupos de registros de certificación, cinco plantillas y un paquete de despliegue. Se preservaron los recursos compartidos y los destinos de evidencia. El servicio rechazó la eliminación manual de la copia automática vacía. Las claves en baja y el vencimiento de esa copia siguen sus plazos administrados.
+
 ## Retorno y preguntas
 
 No reinstalar la aplicación duplicada desde paquetes anteriores. Ante una discrepancia detener la publicación y revisar el ensamblado de ambiente 2. Sin preguntas de arquitectura abiertas para este retiro.

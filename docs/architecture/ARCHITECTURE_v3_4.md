@@ -5,7 +5,7 @@
 
 > **Objetivo:** segura, escalable y barata; 100 % serverless en AWS; sin costo fijo de cómputo.
 > **Convención:** documento en español; identificadores técnicos (endpoints, tablas, atributos, colas, funciones y código) en inglés.
-> **Estado documental:** diseño cerrado. **Estado de pruebas:** todas las pruebas de §17 están propuestas; **ninguna se ha ejecutado**.
+> **Vigencia.** Aplicar el [mapa operativo del ADR 013](decisions/dev_celcer.md#mapa-operativo) y el [perfil del piloto](decisions/production_pilot.md). Consultar [trazabilidad](TRACEABILITY.md) para la cobertura por versión.
 > **Marcas:** `[PUB]` tarifa pública regional · `[COT]` cotización comercial pendiente · `[MED]` consumo o valor que se mide en el piloto.
 
 ---
@@ -96,8 +96,8 @@ El contrato separa tres hechos independientes:
 | Destino SOAP | Simulador | `celcer.sri.gob.ec` (ambiente 1) | `cel.sri.gob.ec` (ambiente 2) |
 | Certificados | Sintéticos | Reales del emisor | Reales del emisor |
 | Colas, roles, destinos, series | Dobles de prueba | Propios del ambiente fiscal | Propios del ambiente fiscal |
-| Correo | `SimulatedEmailSender` sin envío externo | Entrega física sin correo en #77 | SES (plan A) y Brevo (plan B) |
-| Webhooks de correo | Eventos sintéticos | Deshabilitados en #77 | Propios |
+| Correo | `SimulatedEmailSender` sin envío externo | Entrega física por defecto o [SES controlado](../runbooks/dev_ses.md) | SES (plan A) y Brevo (plan B) |
+| Webhooks de correo | Eventos sintéticos | SNS solo con el perfil SES | SES por SNS. Webhook Brevo cerrado hasta acreditar aislamiento |
 
 **Reglas:**
 - En dev, solo dev-celcer admite material real. Ningún trabajo histórico puede entrar a Celcer.
@@ -109,14 +109,9 @@ El contrato separa tres hechos independientes:
 ### 1.2 Despliegue
 
 - CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada destino tiene recursos propios. Para certificación funcional se sintetiza exclusivamente DevStage según el [ADR 013](decisions/dev_celcer.md). El ensamblado general excluye las dos pilas de certificación de ProdStage. EvidenceStage conserva las réplicas históricas.
-- **GitHub Actions con OIDC:**
-  - roles por cuenta;
-  - trust de `prod` con `aud = sts.amazonaws.com`, `sub` exacto del repositorio y `refs/heads/master`, y claims del despachador según [Anexo 02 A6](ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc);
-  - despacho manual en GitHub Free privado. El build de `Quality` debe provenir de un push exitoso a `master`. Su SHA debe ser el HEAD actual y el commit de fusión de un PR a `master`;
-  - GitHub Free privado permite pushes directos y forzados. La barrera comprueba procedencia y vigencia antes del despliegue. El trust OIDC exige `master` y solo Francisco tiene escritura;
-  - acciones fijadas por SHA y promoción por digest;
-  - `PassRole`, CloudFormation y bootstrap CDK acotados;
-  - cuenta y región verificadas en `synth` y `deploy`.
+- El [mapa operativo](decisions/dev_celcer.md#mapa-operativo) distingue la rama de integración de la cuenta de dev. Verificar el destino físico y el inventario antes de crear recursos. Ningún reporte histórico autoriza un despliegue.
+- El [despachador de GitHub](ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc) verifica identidad OIDC o procedencia del build. No asume roles ni despliega. Mantener sin aprovisionar el rol de producción.
+- La [operación manual por SSO](../runbooks/deploy_prod.md) requiere autorización, cuenta y región verificadas, build de Quality por push al HEAD de `master` procedente de una fusión, digest y diferencial revisados. Fijar acciones por SHA y limitar `PassRole`, CloudFormation y bootstrap CDK. Solo Francisco tiene escritura.
 - Prueba negativa en CI: `dev` no tiene permisos en `prod` ni en `evidence`.
 - Acceso humano con IAM Identity Center y MFA.
 
@@ -604,7 +599,7 @@ En el candidato de dev Celcer prevalece [ADR 014](decisions/multi_issuer_capacit
 
 ## 10. Correo transaccional
 
-Interfaz `EmailSender` con `SesEmailSender`, `BrevoEmailSender` y `SimulatedEmailSender`, detrás de `GuardedEmailSender` (control de `dev` antes de instanciar cualquier adaptador; cerrado en la v3.1). Un solo proveedor por intento.
+Interfaz `EmailSender` con `SesEmailSender`, `BrevoEmailSender` y `SimulatedEmailSender`, detrás de `GuardedEmailSender` según el destino. El adaptador simulado solo se usa en local y CI aislada. Un solo proveedor por intento.
 
 ### 10.1 Intento, proveedor y suspensión
 
@@ -727,7 +722,7 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 - Eventos y webhooks por ambiente, con rechazo de cualquier evento de otro ambiente (cerrado en la v3.1).
 - Dominio: `From` verificado, `Reply-To` del emisor, DKIM por proveedor, un DMARC y MAIL FROM propio.
 - Alarmas antes de los umbrales de SES (rebotes 5 %/10 %, quejas 0,1 %/0,5 %).
-- Acceso a producción de SES solo en `prod`; mientras tanto, `FORCE_BREVO`.
+- El [piloto](decisions/production_pilot.md) usa SES como principal. Antes de activar Brevo exigir capacidad, aislamiento de eventos y control de supresiones. Si no hay proveedor habilitado, diferir la entrega.
 
 ---
 
@@ -745,8 +740,8 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
   - limitador SOAP saturado;
   - en dev-celcer, una alarma regional de `AWS/Lambda` sobre `Throttles` sin dimensiones, con suma ≥ 1 en cinco minutos. La cuenta y región son exclusivas del servicio. Identificar las funciones afectadas mediante `FunctionName`. Revisar el alcance antes de compartir la cuenta. Los demás despliegues conservan la alarma por función.
   - certificados no coincidentes;
-  - `UNCERTAIN`, `DEFERRED_QUOTA` e `IssuerEmailSuspended` ≥ 1 para la entrega por correo. En dev-celcer solo hay entrega física. El conciliador omite el muestreo periódico de control de correo y créditos de Brevo. La incertidumbre fiscal conserva la alerta de conciliación.
-  - saldo de Brevo al 50 %, 20 % y 5 %. En dev estos umbrales requieren capacidad positiva. Mantener `BrevoReconcileInvalid` ≥ 1 donde se ejecuta el conciliador de Brevo. Las alertas van al tema de operaciones sin dimensión por emisor.
+  - `UNCERTAIN`, `DEFERRED_QUOTA` e `IssuerEmailSuspended` ≥ 1 para la entrega por correo. En dev-celcer sin perfil SES solo hay entrega física. El conciliador omite el muestreo periódico de control de correo y créditos de Brevo. La incertidumbre fiscal conserva la alerta de conciliación.
+  - saldo de Brevo al 50 %, 20 % y 5 %. No configurar Brevo en dev-celcer. Mantener `BrevoReconcileInvalid` ≥ 1 donde se ejecuta el conciliador de Brevo. Las alertas van al tema de operaciones sin dimensión por emisor.
   - antigüedad de la conciliación si `brevoCreditCapacity > 0`. El tema de operaciones recibe la alarma cuando `BrevoReconcileSucceeded` suma menos de 1 durante tres periodos de una hora, con datos faltantes en incumplimiento. Las 26 h aplican a la banda de la API;
   - control de correo distinto de `OPEN` > 30 min donde existe entrega electrónica por correo.
   - conflictos del feed.
@@ -767,7 +762,7 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 ## 13. Presupuesto (H-25)
 
 **Base:** us-east-1, USD, 30 días, sin capa gratuita, créditos ni impuestos.
-- Modelo de la revisión técnica `[PUB]`: `prod` USD 11,74 fijo + USD 2,62062 por cada 10.000 documentos; `dev` USD 4,14 con 1.000 sintéticos.
+- Modelo histórico anterior al ADR 013, sin vigencia para presupuestar dev `[PUB]`: `prod` USD 11,74 fijo + USD 2,62062 por cada 10.000 documentos; `dev` USD 4,14 con 1.000 sintéticos.
 - **Cifras de control de la v3.1:** incremento de USD 0,7227 por cada 10.000; variable `prod` USD 3,34332 por cada 10.000; subtotales AWS de USD 16,21 / 19,22 / 49,31 / 350,21.
 
 ### 13.1 Escrituras S3 por flujo (origen)
@@ -825,7 +820,7 @@ Para 10.000 variantes nuevas sin catálogo, un pin por variante y réplica habil
 
 ### 13.3 Escenarios mensuales (2 avisos)
 
-| Documentos/mes `prod` | `prod` | `dev` | **Subtotal AWS** | Recargo `F` | Correo plan B |
+| Documentos/mes `prod` | `prod` | Simulación retirada | **Subtotal histórico AWS** | Recargo `F` | Correo plan B |
 |---:|---:|---:|---:|---:|---|
 | 1.000 | 12,26 | 4,20 | **16,46** | + 0,024 F | Tramo de 5.000/mes, USD 9 `[PUB]`: cubre 1.000 × 2 |
 | 10.000 | 16,93 | 4,20 | **21,13** | + 0,132 F | Tramo ≥ pico × 2 × 3 días (6.000 en el ejemplo) `[COT]` |
@@ -854,6 +849,8 @@ Modelo previo al ADR 013. El valor de USD 4,20 corresponde a la simulación reti
 ---
 
 ## 14. Decisiones de arquitectura (ADR)
+
+Los números de la tabla son los del diseño original. Para distinguir las decisiones posteriores con numeración coincidente, consultar por título [capacidad por emisor](decisions/multi_issuer_capacity.md) y [primer emisor](decisions/production_pilot.md).
 
 | ADR | Decisión |
 |---|---|
@@ -896,7 +893,7 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 | Matriz de entrega: liquidación de compra | Asesor tributario | Criterio escrito | **Bloquea** liquidaciones en `PRODUCTION` |
 | Segundo punto de emisión para masivo | Emisor | Trámite SRI y configuración ERP | No bloquea la caja; sin él, el masivo comparte el límite de la serie (§7.2) |
 | Capacidad SOAP sostenible | CodeLabs con el SRI | Medición; límite acordado | **Limita** el volumen inicial |
-| Acceso a producción de SES | CodeLabs | Aprobación | No bloquea: `FORCE_BREVO` con el tramo adecuado |
+| Acceso a producción de SES | CodeLabs | Aprobación | Sin SES, exigir contingencia verificada antes de enviar por Brevo |
 | Tramo de Brevo | CodeLabs | Cotización ≥ pico × avisos × autonomía | **Bloquea** si no cubre el pico del emisor piloto |
 | `F`, avisos reales | CodeLabs | Factura y medición | No bloquea; afecta el precio |
 | Parámetros `[MED]` (`orderHoldMax`, `reconcileAlertAfter`, umbrales, p99,9 de eventos) | CodeLabs | Medición en `CERTIFICATION` | Se sale con los valores conservadores |
@@ -909,7 +906,7 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 
 | Etapa | Entregable | Criterio para avanzar |
 |---|---|---|
-| 0 · Fundaciones | Cuatro cuentas, OIDC, simuladores, spike del firmante, solicitud de SES, parámetro SSM de control | Factura autorizada en `CERTIFICATION`; pruebas negativas de `dev` |
+| 0 · Fundaciones | Cuatro cuentas, verificación OIDC, simuladores locales, spike del firmante, solicitud de SES, parámetro SSM de control | Factura autorizada en `CERTIFICATION`; pruebas negativas de `dev` |
 | 1 · Tributación y piloto | Diario y conector del ERP en orden, `gapPolicy`, matriz §10.3, tramo de Brevo | Bloqueos de §15 con responsable y fecha |
 | 2 · Factura individual E2E | Admisión de cuatro pasos, activador, despacho serializado, `signer`, SOAP R1–R3, feed, diario de entregas, correo | P-01, P-02, P-03, P-04, P-10, P-11 y P-12 según el [alcance de aceptación de la etapa 2](decisions/stage_two_acceptance.md) |
 | 3 · Seis familias y revisiones | Correcciones, reentregas y anulaciones con clave de negocio | P-05, P-06, P-07, P-09, P-13 |
@@ -920,7 +917,7 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 
 ## 17. Pruebas de aceptación
 
-El [reporte T2.12](../reports/T2.12.md) adjunta la evidencia de la etapa 2 en dev. El estado de la matriz indica el alcance ejecutado de cada caso y conserva los escenarios de etapas posteriores.
+Las ejecuciones en dev con simuladores son históricas. Repetir fallos y carga únicamente en local o CI aislada. El [reporte T2.12](../reports/T2.12.md) adjunta la evidencia de la etapa 2 en dev. El estado de la matriz indica el alcance ejecutado de cada caso y conserva los escenarios de etapas posteriores.
 
 | ID | Prueba | Resultado requerido | Estado |
 |---|---|---|---|
@@ -938,7 +935,7 @@ El [reporte T2.12](../reports/T2.12.md) adjunta la evidencia de la etapa 2 en de
 | P-12 | **Supresión tras PITR (H-13).** (a) **Secuencia 2:** entra una queja después del último conteo y antes de la reapertura. (b) **Retener un PUT de la generación `g` hasta después de la conmutación**, con un ULID menor que los ya aplicados. (c) **Detener una invocación de `g+1` entre S3 y DynamoDB.** (d) **Fallo de la escritura en la tabla después de declarar `C2` y antes de habilitar el proveedor**, con un worker listo para enviar a ese destinatario. | En (a)–(c), **la supresión está aplicada en la tabla nueva antes de habilitar cualquier envío** a ese destinatario. En (d), **la barrera `PENDING_BARRIER` bloquea el envío** con los dos proveedores hasta conciliar. `C1` y `C2` se acreditan por conteo de enumerados frente a aplicados. Cada proveedor se reabre solo con su condición. | Barreras (a,c,d) ejecutadas en dev. Conmutación completa, etapa 5 |
 | P-13 | SES acepta y devuelve error; evento de otro ambiente; envío de prueba fuera de la allowlist; saldo de Brevo en cero | `UNCERTAIN`; evento rechazado; simulador usado; `DEFERRED_QUOTA` sin afectar la admisión fiscal | Propuesta |
 | P-14 | **Orden (H-09).** (a) **Bloquear el 1042 después de registrar el intento y antes de obtener el slot.** (b) Timeout del 1042 tras un posible envío. (c) 1043 listo con el 1042 sin admitir; vence `orderHoldMax`; el ERP responde `WAIT` y `SKIP_AND_CONTINUE`. (d) Fecha decreciente. (e) **R1 seguido de `RECIBIDA`:** el primer intento del 1042 falla antes de enviar bytes y el segundo obtiene `RECIBIDA`. (f) 70 verificado, reanudación y autorización tardía. | (a) **El 1043 produce cero llamadas** mientras el 1042 conserve el turno. (b) El turno se conserva en `RECONCILING` hasta la consulta o `RELEASE_TURN`. (c) `GAP_DECISION_REQUIRED`; cada resolución produce su efecto; `TRANSMIT_OUT_OF_ORDER` rechazada en el piloto. (d) `DATE_ORDER_VIOLATION`. (e) Dos `attemptId` distintos, cada uno con su par request/result; la serie avanza una sola vez con el segundo; **cero llamadas del 1043 entre ambos**. (f) El 1043 despierta una vez. Sin avance ante 70 ambiguo ni segundo avance al autorizar. Throughput por serie medido. | Propuesta |
-| P-15 | [Lote de 500 en dev](decisions/batch_limit.md) en varias series con reinicio en 250, caché fría y latencia SOAP reducida | Contadores exactos; tasa SOAP ≤ límite; SLO de caja sostenido; costo por 1.000 medido | Propuesta |
+| P-15 | [Lote de 500 en local o CI aislada](decisions/batch_limit.md) en varias series con reinicio en 250, caché fría y latencia SOAP reducida | Contadores exactos; tasa SOAP ≤ límite; SLO de caja sostenido; costo por 1.000 medido | Propuesta |
 
 **Objetivos internos:**
 - Admisión individual p95 < 1 s (dos PUT condicionales y dos transacciones) `[MED]`.

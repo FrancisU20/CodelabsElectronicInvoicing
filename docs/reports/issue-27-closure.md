@@ -1,5 +1,7 @@
 # Issue #27 · Evidencia para el dictamen de cierre
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 Base: `origin/dev@9c41d29`. Este informe responde al dictamen local `docs/reviews/issue-27.md`. Los PR tienen destino `dev` y el issue sigue abierto.
 
 ## Bloqueantes

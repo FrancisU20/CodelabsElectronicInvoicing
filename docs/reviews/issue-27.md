@@ -1,5 +1,7 @@
 # Revisión de cierre · Issue #27 · Integración por cliente y plantillas de entrega
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 **Dictamen:** Cambios requeridos. Mantener abierto.
 **Commit revisado:** 9c41d29 (`origin/dev`, PR #28, #29 y #30)
 

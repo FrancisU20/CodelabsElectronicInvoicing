@@ -1,5 +1,7 @@
 # Dictamen de preparación del bloque 5c · revisión `1ab1e4516fef1bd3aeafcb6d7a7f8741dafd7b76`
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Alcance
 
 Este dictamen revisa la preparación del bloque 5c sobre la revisión indicada. Se basa solo en el expediente sanitizado: informes T5.14 y T5.15, guía de recuperación, decisión de aislamiento del ensayo y el código y las pruebas adjuntos (`runtime.py`, `rehearsal_writer.py`, `stage2_package.py`, `stage2_topology.py`, `rehearsal_target.py`, `rehearsal_workers.py`, `stage2_functions.py`, `test_rehearsal_workers.py`).

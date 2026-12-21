@@ -1,5 +1,7 @@
 # #77 · Etiquetado de la etapa HTTP de certificación
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Evidencia
 
 CloudTrail registró AccessDenied en CreateStage con las etiquetas de CloudFormation. El evento de la pila identificó la acción apigateway:TagResource sobre la colección de etapas. Access Analyzer calificó esa acción como INVALID_ACTION. Tras UPDATE_ROLLBACK_COMPLETE se comprobaron los 172 recursos originales, seis consumidores y tres reglas apagados y cero rutas. El grupo de registros retenido no tiene nombre fijo en la plantilla y se conserva.

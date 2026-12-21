@@ -1,5 +1,7 @@
 # Issue #38 · Republicación de diferimientos fiscales
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 El despacho de dev mostraba una espera de alrededor de 49 segundos hasta la pasada siguiente del reconciliador, aunque el efecto ya había calculado un diferimiento corto. Las lecturas adicionales confirmaron que la intención fiscal terminó en `DONE` con `publishCount=2`. La telemetría histórica no permite determinar qué condición impidió avanzar en la primera ejecución. El [informe de investigación](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/55) registra esa evidencia.
 
 ## Diferimiento y envío

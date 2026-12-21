@@ -1,5 +1,7 @@
 # Issue #59 · Verificación final de Stage 2 en dev
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 Pasaron las tres facturas medidas, el replay y los controles operativos.
 
 ## Revisión, alcance y despliegue

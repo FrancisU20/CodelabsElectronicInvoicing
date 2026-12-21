@@ -1,5 +1,7 @@
 # Revisión · Recuperación del incidente de carga masiva en dev
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 **Dictamen:** Bloqueado por falta de evidencia
 **Commit revisado:** `3fd0a03` (cabeza de `origin/dev`)
 **SHA reservado para la recuperación:** `4f88466`

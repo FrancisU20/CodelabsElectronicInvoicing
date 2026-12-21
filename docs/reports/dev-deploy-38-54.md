@@ -1,5 +1,7 @@
 # Despliegue y verificación de #38 y #54 en dev
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 Se desplegó `origin/dev@ff97a638ecf96b6c5ae881568a7da6620c56623d`, un worktree limpio que contiene las fusiones de #55, #56 y #57. SSO y STS confirmaron la cuenta de dev terminada en **8156**, en `us-east-1`.
 
 ## Fase A · alcance verificado

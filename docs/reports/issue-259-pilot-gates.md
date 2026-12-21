@@ -1,5 +1,7 @@
 # #259 · Verificación de los nueve controles del primer piloto
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 **Dictamen de T5.16 desfavorable para abrir la emisión.** El candidato derivado de `bb1d412` corrige los fallos de verificación descritos a continuación y mantiene cerrada la escritura del ERP. Codelabs asume la custodia completa del piloto según [ADR 015](../architecture/decisions/production_pilot.md). La apertura fiscal sigue siendo una decisión separada del titular.

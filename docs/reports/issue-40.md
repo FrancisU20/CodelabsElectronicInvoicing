@@ -1,5 +1,7 @@
 # Issue #40 · Barrera de producción para GitHub Free
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 La consulta de reglas de `master` devolvía HTTP 403 para este repositorio privado en GitHub Free. El despacho conserva el interruptor de producción y la validación del evento manual, la rama y la ruta del caller. La barrera consulta la evidencia de fusión y vigencia que ofrece GitHub Free.
