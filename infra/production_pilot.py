@@ -5,6 +5,7 @@ from typing import Self
 from invoicing.adapters.recovery.pilot_route import restored_destination
 from invoicing.application.restore.pilot_binding import PilotBinding
 from invoicing.application.restore.pilot_destination import PilotDestination
+from invoicing.application.restore.switch_package import APPROVED_ISSUER, APPROVED_SERIES
 from invoicing.domain.invoice.delivery_recipient import DELIVERY_EMAIL, delivery_recipient
 
 PUBLISHER_PATTERN = (
@@ -21,6 +22,7 @@ class ProductionPilot:
     publisher_role: str
     writer: PilotBinding
     restored_stream_arn: str | None = None
+    invoice_series: str | None = None
     destination: PilotDestination | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -29,6 +31,12 @@ class ProductionPilot:
             for identifier in (self.issuer, self.tenant)
         ):
             raise ValueError("Invalid pilot issuer or tenant")
+        if self.invoice_series is not None and (
+            self.invoice_series != APPROVED_SERIES
+            or self.issuer != APPROVED_ISSUER
+            or self.tenant != self.issuer
+        ):
+            raise ValueError("Unexpected pilot invoice series")
         if not fullmatch(PUBLISHER_PATTERN, self.publisher_role):
             raise ValueError("Invalid production publisher role")
         if not delivery_recipient({DELIVERY_EMAIL: self.sender}):
@@ -53,11 +61,22 @@ class ProductionPilot:
                 **additional,
             }:
                 writer = PilotBinding(identity, run, generation)
-                if not additional:
-                    return cls(issuer, tenant, sender, role, writer)
-                stream = additional.get("restoredStreamArn")
-                if len(additional) != 1 or not isinstance(stream, str):
+                options = {
+                    key: value for key, value in additional.items() if isinstance(value, str)
+                }
+                if options.keys() != additional.keys() or options.keys() - {
+                    "restoredStreamArn",
+                    "invoiceSeries",
+                }:
                     raise ValueError("Invalid production pilot destination")
-                return cls(issuer, tenant, sender, role, writer, stream)
+                return cls(
+                    issuer,
+                    tenant,
+                    sender,
+                    role,
+                    writer,
+                    options.get("restoredStreamArn"),
+                    options.get("invoiceSeries"),
+                )
             case _:
                 raise ValueError("Invalid production pilot settings")

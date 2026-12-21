@@ -9,6 +9,7 @@ from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.admission.admission_target import AdmissionTarget
 from invoicing.application.admission.batch_uploads import BatchUploads
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
+from invoicing.application.restore.switch_package import APPROVED_ISSUER, APPROVED_SERIES
 from invoicing.application.security.access_error import AccessError
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.security.client_access import ClientAccess
@@ -45,6 +46,7 @@ from invoicing.handlers.m2m_route import (
     SERIES,
     WAYBILL,
     WITHHOLDING,
+    WRITE,
     M2mRoute,
 )
 from invoicing.ports.objects.upload_url_signer import IF_NONE_MATCH
@@ -73,6 +75,7 @@ class M2mHandler:
         environment: FiscalEnvironment,
         *,
         pilot_issuer: str | None = None,
+        pilot_client: str | None = None,
         invoice: InvoiceHandler,
         feed: FeedHandler,
         gaps: GapResolutionHandler,
@@ -85,6 +88,14 @@ class M2mHandler:
         self._access = access
         self._environment = environment
         self._pilot_issuer = pilot_issuer
+        self._pilot_client = pilot_client
+        if pilot_client is not None and (
+            not pilot_client
+            or pilot_issuer != APPROVED_ISSUER
+            or environment != FiscalEnvironment.PRODUCTION
+            or invoice.pilot_series != APPROVED_SERIES
+        ):
+            raise ValueError("Invalid pilot invoice client")
         self._invoice = invoice
         self._feed = feed
         self._gaps = gaps
@@ -102,7 +113,15 @@ class M2mHandler:
                 raise AccessError(AccessErrorCode.INVALID_REQUEST) from None
             token = TokenClaims.read(_claims(event))
             token.require_scope(route.scope)
-            if self._pilot_issuer is not None and route.scope not in (READ, FEED):
+            if (
+                self._pilot_issuer is not None
+                and route.scope not in (READ, FEED)
+                and not (
+                    route.scope == WRITE
+                    and route.action == INVOICE
+                    and token.client_id == self._pilot_client
+                )
+            ):
                 raise AccessError(AccessErrorCode.INSUFFICIENT_SCOPE)
             return self._authorized(token, route, request)
         except AccessError as error:
@@ -112,7 +131,7 @@ class M2mHandler:
         self, token: TokenClaims, route: M2mRoute, request: HttpRequest
     ) -> HttpResponse:
         checked = self._access.checked_at() if route.action in {DOWNLOAD, BATCH_UPLOADS} else None
-        fresh = checked is not None
+        fresh = checked is not None or (self._pilot_issuer is not None and route.scope == WRITE)
         self._access.authenticate(token, fresh=fresh)
         header = self._header(route, token.client_id)
         target = self._target(route, header)

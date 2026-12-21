@@ -461,3 +461,16 @@ def test_pilot_rejects_writers_that_can_change_their_own_control(partition: str 
         write["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] = [partition]
     with pytest.raises(ValueError, match="pilot table partitions"):
         read_package(dumps(template).encode(), PREFIX)
+
+
+def test_closed_pilot_rejects_invoice_settings_on_the_live_api() -> None:
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
+    workers = list(client.get_function_configuration.side_effect)
+    workers[WORKERS.index("api")]["Environment"]["Variables"].update(
+        PRODUCTION_PILOT_INVOICE_SERIES="001-001", PRODUCTION_PILOT_INVOICE_CLIENT="connector"
+    )
+    client.get_function_configuration.side_effect = workers
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    package = read_package(_template(pilot=True), PREFIX)
+    with pytest.raises(ValueError, match="pilot recovery route"):
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)

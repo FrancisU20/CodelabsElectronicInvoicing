@@ -17,10 +17,26 @@ PRODUCTION = "production"
 PUBLISHER = "outbox-publisher"
 PILOT_ISSUER = "PRODUCTION_PILOT_ISSUER"
 PILOT_STREAM = "PRODUCTION_PILOT_STREAM"
-PILOT_KEYS = frozenset({PILOT_ISSUER, PILOT_STREAM, *PILOT_WRITER_KEYS})
+INVOICE_SERIES = "PRODUCTION_PILOT_INVOICE_SERIES"
+INVOICE_CLIENT = "PRODUCTION_PILOT_INVOICE_CLIENT"
+INVOICE_SETTINGS = frozenset({INVOICE_SERIES, INVOICE_CLIENT})
+APPROVED_SERIES = "001-001"
+APPROVED_ISSUER = "codelabs"
+PILOT_KEYS = frozenset({PILOT_ISSUER, PILOT_STREAM, *PILOT_WRITER_KEYS, *INVOICE_SETTINGS})
 REHEARSAL_KEYS = frozenset(
     {WORKER_GENERATION, "REHEARSAL_RUN", "REHEARSAL_IDENTITY", "REHEARSAL_STREAM"}
 )
+
+
+def invoice_binding_matches(settings: Mapping[str, object], function_name: str) -> bool:
+    client = settings.get(INVOICE_CLIENT)
+    return (
+        function_name == "invoicing-production-api"
+        and settings.get(PILOT_ISSUER) == APPROVED_ISSUER
+        and settings.get(INVOICE_SERIES) == APPROVED_SERIES
+        and isinstance(client, str)
+        and bool(fullmatch("[a-z0-9]{1,128}", client))
+    )
 
 
 def pilot_worker_binding(settings: Mapping[str, object]) -> PilotBinding | None:
@@ -42,6 +58,7 @@ class SwitchPackage:
     pilot_issuer: str | None = None
     pilot: PilotBinding | None = None
     destination: PilotDestination | None = None
+    invoice_writer: bool = False
 
     @property
     def identity(self) -> str | None:
@@ -61,6 +78,8 @@ class SwitchPackage:
             raise ValueError("Unexpected rehearsal source or generation key")
 
     def __post_init__(self) -> None:
+        if self.invoice_writer and self.pilot_issuer != APPROVED_ISSUER:
+            raise ValueError("Unexpected pilot invoice issuer")
         if self.pilot_issuer is None and (self.pilot or self.destination):
             raise ValueError("Missing pilot issuer")
         if self.pilot_issuer is not None and (

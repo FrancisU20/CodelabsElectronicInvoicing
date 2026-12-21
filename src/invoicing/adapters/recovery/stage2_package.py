@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from hashlib import sha256
 from json import loads
+from re import fullmatch
 
 from invoicing.adapters.recovery.pilot_permissions import PilotPermissions
 from invoicing.adapters.recovery.pilot_route import pilot_destination
@@ -9,6 +10,11 @@ from invoicing.application.restore.pilot_binding import PilotBinding
 from invoicing.application.restore.pilot_destination import PilotDestination
 from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
 from invoicing.application.restore.switch_package import (
+    APPROVED_ISSUER,
+    APPROVED_SERIES,
+    INVOICE_CLIENT,
+    INVOICE_SERIES,
+    INVOICE_SETTINGS,
     PILOT_ISSUER,
     PILOT_KEYS,
     PILOT_STREAM,
@@ -92,11 +98,19 @@ def read_package(
         raise ValueError("Unrecognized event source")
     if prefix == REHEARSAL_PREFIX and binding is None:
         raise ValueError("Missing rehearsal binding")
+    writing = False
     if issuer:
         workers = {name: definitions[key] for key, (name, bound) in functions.items() if bound}
-        _verify_pilot_access(resources, workers, mapping, destination)
+        writing = _verify_pilot_access(resources, workers, mapping, destination)
     return SwitchPackage(
-        sha256(template).hexdigest(), stateful, unbound, binding, issuer, pilot, destination
+        sha256(template).hexdigest(),
+        stateful,
+        unbound,
+        binding,
+        issuer,
+        pilot,
+        destination,
+        writing,
     )
 
 
@@ -105,18 +119,29 @@ def _verify_pilot_access(
     workers: dict[str, dict[str, JsonValue]],
     mapping: dict[str, JsonValue],
     destination: PilotDestination | None,
-) -> None:
+) -> bool:
     if _resources(resources, "AWS::IAM::ManagedPolicy") or _resources(
         resources, "AWS::IAM::RolePolicy"
     ):
         raise ValueError("Unexpected pilot policy attachment")
     if mapping.get("Enabled") is not True or not pilot_stream_matches(mapping):
         raise ValueError("Invalid pilot stream mapping")
-    PilotPermissions(mapping["EventSourceArn"], destination).verify(
+    settings = _mapping(_mapping(workers["api"]["Environment"])["Variables"])
+    writing = INVOICE_CLIENT in settings
+    if writing:
+        connectors = [
+            logical
+            for logical in _resources(resources, "AWS::Cognito::UserPoolClient")
+            if fullmatch(r"MachineIdentityProductionConnector[A-F0-9]{8}", logical)
+        ]
+        if len(connectors) != 1 or settings[INVOICE_CLIENT] != {"Ref": connectors[0]}:
+            raise ValueError("Invalid pilot connector")
+    PilotPermissions(mapping["EventSourceArn"], destination, writing).verify(
         workers,
         _resources(resources, "AWS::IAM::Policy"),
         _resources(resources, "AWS::IAM::Role"),
     )
+    return writing
 
 
 def _publisher_mapping(
@@ -149,6 +174,18 @@ def _pilot_binding(
     }
     if not any(PILOT_KEYS.intersection(settings) for settings in environments.values()):
         return None, None, None
+    if any(
+        INVOICE_SETTINGS.intersection(settings)
+        and (
+            definitions[logical].get("FunctionName") != "invoicing-production-api"
+            or not settings.get(TABLE)
+            or settings.get(PILOT_ISSUER) != APPROVED_ISSUER
+            or settings.get(INVOICE_SERIES) != APPROVED_SERIES
+            or INVOICE_CLIENT not in settings
+        )
+        for logical, settings in environments.items()
+    ):
+        raise ValueError("Invalid pilot invoice settings")
     workers = tuple(settings for settings in environments.values() if settings.get(TABLE))
     publisher = environments[publisher_name]
     issuer = publisher.get(PILOT_ISSUER)
