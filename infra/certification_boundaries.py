@@ -9,6 +9,8 @@ from infra.certification_scope import (
     WORKER_LIMIT,
     CertificationScope,
 )
+from infra.certification_statement import CertificationStatement
+from infra.foundation_scope import FoundationScope
 from infra.replication import REPLICA_KINDS, REPLICA_WRITES
 from infra.storage_kind import StorageKind
 
@@ -82,9 +84,17 @@ def _reader(scope: CertificationScope) -> Grant:
 
 
 def _replication(scope: CertificationScope) -> Grant:
+    return document(
+        *replica_storage(scope),
+        allow("kms:Decrypt", scope.key(), KEY_SCOPE),
+        allow("kms:Encrypt kms:Decrypt", scope.targets.certification_key_arn),
+    )
+
+
+def replica_storage(scope: FoundationScope) -> tuple[CertificationStatement, ...]:
     source = [scope.bucket(kind) for kind in REPLICA_KINDS]
     destination = [scope.bucket(kind, replica=True) for kind in REPLICA_KINDS]
-    return document(
+    return (
         allow("s3:GetReplicationConfiguration s3:ListBucket", source),
         allow(
             "s3:GetObjectVersionForReplication s3:GetObjectVersionTagging "
@@ -93,6 +103,4 @@ def _replication(scope: CertificationScope) -> Grant:
         ),
         allow("s3:GetBucketVersioning", destination),
         allow(" ".join(REPLICA_WRITES), [f"{bucket}/*" for bucket in destination]),
-        allow("kms:Decrypt", scope.key(), KEY_SCOPE),
-        allow("kms:Encrypt kms:Decrypt", scope.targets.certification_key_arn),
     )
