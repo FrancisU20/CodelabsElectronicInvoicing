@@ -58,34 +58,21 @@ def test_dev_role_isolate_deploy_permissions_from_prod_and_evidence(
     dev_foundation.resource_count_is("AWS::IAM::Role", 0)
 
 
-def test_production_role_passes_only_local_bootstrap_role(prod_oidc: Template) -> None:
-    statement = {
-        "Action": "iam:PassRole",
-        "Condition": {"StringEquals": {"iam:PassedToService": "cloudformation.amazonaws.com"}},
-        "Resource": {
-            "Fn::Join": [
-                "",
-                [
-                    "arn:",
-                    {"Ref": "AWS::Partition"},
-                    ":iam::222222222222:role/cdk-hnb659fds-cfn-exec-role-222222222222-us-east-1",
-                ],
-            ]
-        },
+def test_production_role_can_only_read_bootstrap_version(prod_oidc: Template) -> None:
+    (role,) = prod_oidc.find_resources("AWS::IAM::Role").values()
+    assert not role["Properties"].get("ManagedPolicyArns")
+    (policy,) = role["Properties"]["Policies"]
+    (statement,) = policy["PolicyDocument"]["Statement"]
+    assert statement["Effect"] == "Allow"
+    assert set(statement["Action"]) == {"ssm:GetParameter", "ssm:GetParameters"}
+    assert statement["Resource"] == {
+        "Fn::Join": [
+            "",
+            [
+                "arn:",
+                {"Ref": "AWS::Partition"},
+                ":ssm:us-east-1:222222222222:parameter/cdk-bootstrap/hnb659fds/version",
+            ],
+        ]
     }
-    prod_oidc.has_resource_properties(
-        "AWS::IAM::Role",
-        {
-            "Policies": Match.array_with(
-                [
-                    Match.object_like(
-                        {
-                            "PolicyDocument": {
-                                "Statement": Match.array_with([Match.object_like(statement)])
-                            }
-                        }
-                    )
-                ]
-            )
-        },
-    )
+    prod_oidc.resource_count_is("AWS::IAM::Policy", 0)

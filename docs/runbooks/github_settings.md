@@ -1,12 +1,12 @@
 # Barrera de despliegue de producción
 
-El repositorio privado sigue en GitHub Free. Francisco despliega mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso) mientras el rol OIDC y `INVOICING_PROD_DEPLOY_ENABLED` estén pendientes de habilitación.
+El repositorio privado sigue en GitHub Free. Francisco despliega mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso) y reserva el despachador de GitHub para verificar claims o builds.
 
 ## Comprobar la procedencia del build
 
 1. Confirmar que solo Francisco tiene escritura en el repositorio. GitHub Free privado permite pushes directos y forzados.
 2. Fusionar el PR aprobado hacia `master` y elegir el build de `Quality` terminado con éxito por ese push. El SHA debe coincidir con el HEAD actual y con `merge_commit_sha` de un PR fusionado a `master` de este repositorio.
-3. Comprobar que el build publicó `cdk.out`. El verificador valida su origen y digest. En OIDC también exige que el dispatcher tenga el mismo SHA y vuelve a consultar `master` antes del despliegue.
+3. Comprobar que el build publicó `cdk.out`. El verificador valida su origen y digest. En OIDC también exige que el dispatcher tenga el mismo SHA y vuelve a consultar `master` al finalizar la verificación.
 
 ```sh
 repo=FrancisU20/CodelabsElectronicInvoicing

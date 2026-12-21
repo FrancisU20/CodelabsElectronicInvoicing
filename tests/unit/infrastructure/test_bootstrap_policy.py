@@ -6,7 +6,7 @@ from aws_cdk.assertions import Template
 
 from infra.account_kind import AccountKind
 from infra.bootstrap_policy import execution_policy
-from infra.deployment_names import CERTIFICATION_FOUNDATION, DEV_FOUNDATION, PRODUCTION_FOUNDATION
+from infra.deployment_names import DEV_FOUNDATION, PRODUCTION_FOUNDATION
 
 pytestmark = pytest.mark.arch("§1.2")
 
@@ -35,7 +35,6 @@ KMS_KEY_HANDLER_ACTIONS = {
             {
                 PROVIDER,
                 f"{ROLE_ARN_PREFIX}GithubDeployProd",
-                f"{ROLE_ARN_PREFIX}invoicing-replicate-certification",
                 f"{ROLE_ARN_PREFIX}invoicing-replicate-production",
             },
         ),
@@ -101,13 +100,11 @@ POLICY_LIFECYCLE = {
 def test_execution_policy_covers_foundation_managed_policies(
     kind: AccountKind,
     dev_foundation: Template,
-    certification_foundation: Template,
     prod_foundation: Template,
 ) -> None:
     foundations = {
         AccountKind.DEV: {DEV_FOUNDATION: dev_foundation},
         AccountKind.PROD: {
-            CERTIFICATION_FOUNDATION: certification_foundation,
             PRODUCTION_FOUNDATION: prod_foundation,
         },
         AccountKind.EVIDENCE: {},

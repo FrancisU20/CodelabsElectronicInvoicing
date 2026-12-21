@@ -108,7 +108,7 @@ El contrato separa tres hechos independientes:
 
 ### 1.2 Despliegue
 
-- CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada destino tiene recursos propios. Para certificación funcional se sintetiza exclusivamente DevStage según el [ADR 013](decisions/dev_celcer.md). El ensamblado general aún conserva el piloto histórico y queda excluido de esta operación.
+- CDK con `DevStage`, `ProdStage` y `EvidenceStage`. Cada destino tiene recursos propios. Para certificación funcional se sintetiza exclusivamente DevStage según el [ADR 013](decisions/dev_celcer.md). El ensamblado general excluye las dos pilas de certificación de ProdStage. EvidenceStage conserva las réplicas históricas.
 - **GitHub Actions con OIDC:**
   - roles por cuenta;
   - trust de `prod` con `aud = sts.amazonaws.com`, `sub` exacto del repositorio y `refs/heads/master`, y claims del despachador según [Anexo 02 A6](ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc);

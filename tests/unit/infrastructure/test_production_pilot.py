@@ -55,11 +55,10 @@ def test_pilot_prepares_consumers_and_separates_access_without_opening_admission
     assert blockers(template) == ("erp-write-closed",)
     template.resource_count_is("AWS::Cognito::UserPoolClient", 2)
     template.resource_count_is("AWS::Lambda::EventSourceMapping", 6)
-    _template(application, "ProdStage", "certification").resource_count_is(
-        "AWS::Cognito::UserPoolClient", 0
+    assert not any(
+        "certification" in child.node.id
+        for child in application.node.find_child("ProdStage").node.children
     )
-    certification = _template(application, "ProdStage", "certification")
-    assert "BrevoReconciliationOverdue" not in dumps(certification.to_json())
     assert "BrevoReconciliationOverdue" in dumps(template.to_json())
     reader = _policy(template, "api")
     assert "dynamodb:PutItem" not in reader and "s3:PutObject" not in reader

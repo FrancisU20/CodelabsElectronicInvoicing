@@ -2,6 +2,7 @@
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §1.1 · ADR 013 · A6 | `create_app`, `deployment_policy`, `deploy-prod.yml` | `test_certification_pilot_isolates_interactive_issuance`, `test_production_role_can_only_read_bootstrap_version`, `test_production_workflows_verify_claims_and_build_without_deploying` | [#259 · Retiro](../reports/issue-259-retire-certification.md) |
 | §9 §10.2 §11 · ADR 015 | `wire_mail`, `wire_brevo_reconciliation`, `_api_key`, `_has_contingency` | `test_pilot_balance_reads_the_same_parameter_and_rejects_a_foreign_path`, `test_pilot_loads_send_secret_only_when_fallback_is_selected`, `test_preflight_rejects_split_credentials_and_mixed_scopes`, `test_preflight_rejects_unsafe_brevo_access` | [#259 · C103](../reports/issue-259-pilot-mail.md) |
 | §1.1 §1.2 §9 · C090 | `replica_version_actions`, `replica_storage` | `test_version_acl_read_matches_only_production_replication_sources` | T5.17 · #259 |
 | §1.1 §1.2 §9 · [Base de producción](decisions/production_foundation.md) | `production_policy.policies`, `restrict_production`, `verified_keys` | `tests/unit/infrastructure/test_production_permissions.py` | T5.17 · #259 |
