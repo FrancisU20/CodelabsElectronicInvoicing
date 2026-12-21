@@ -13,15 +13,20 @@ from infra.stage2_target import Stage2Target
 from infra.state_access import (
     CHECK,
     CUSTODY,
+    DELETE,
     FEED,
     GET,
     PROJECTORS,
+    PUT,
     QUERY,
     RECONCILE,
+    REPUTATION,
+    SUSPENSION,
     TRANSACTION_WRITES,
     worker_access,
 )
 from infra.storage_kind import StorageKind
+from invoicing.application.delivery.brevo_watch import partition as report_partition
 from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.certificate_scope import password_path
@@ -48,7 +53,17 @@ def permit_data(
         for name, function in functions.items()
     }
     tuple(map(lambda pair: _table(pair[1], target, pair[0]), grants.items()))
-    tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), grants.items()))
+    tuple(
+        map(
+            lambda pair: _evidence(
+                pair[1],
+                foundation,
+                pair[0],
+                polling=bool(preparing) and pair[0] == "brevo-reconciler",
+            ),
+            grants.items(),
+        )
+    )
     if preparing:
         writers = (
             function for name, function in grants.items() if name not in {"read-api", "signer"}
@@ -155,6 +170,27 @@ def _table(function: lambda_.Function, target: Stage2Target, name: str) -> None:
     grants = worker_access(
         "api" if name == "read-api" else name, foundation.stack_name, fiscal, enabled
     )
+    if target.production_pilot and name in {"brevo-reconciler", "delivery-worker"}:
+        tracking = report_partition(target.production_pilot.issuer)
+        extra = (
+            worker_access("email-events-ingress", foundation.stack_name, fiscal)
+            if name == "brevo-reconciler"
+            else {}
+        )
+        issuer = target.production_pilot.issuer
+        limits = {
+            REPUTATION.format(fiscal=fiscal): f"REPUTATION#{fiscal}#{issuer}",
+            SUSPENSION: f"EMAIL_SUSPENSION#{issuer}",
+        }
+        required = (GET, PUT) if name == "delivery-worker" else (QUERY, PUT, DELETE)
+        grants = {
+            action: (
+                *grants.get(action, ()),
+                *(limits.get(scope, scope) for scope in extra.get(action, ())),
+                *((tracking,) if action in required else ()),
+            )
+            for action in dict.fromkeys((*grants, *extra, *required))
+        }
     if name == "read-api":
         grants = {action: grants[action] for action in (GET, QUERY)}
     if enabled and (name in PROJECTORS or FEED.format(fiscal=fiscal) in grants.get(GET, ())):
@@ -187,6 +223,7 @@ def _evidence(
     name: str,
     *,
     template_prefix: str | None = None,
+    polling: bool = False,
 ) -> None:
     fiscal = foundation.buckets[StorageKind.FISCAL]
     journal = foundation.buckets[StorageKind.JOURNAL]
@@ -231,14 +268,24 @@ def _evidence(
         "reconciler": ("admissions/*",),
         "email-events-ingress": ("suppressions/*", "email-events/*"),
     }.get(name, ())
+    if polling:
+        read_fiscal = tuple(
+            f"deliveries/PRODUCTION/*/*/{suffix}"
+            for suffix in ("request.json", "*.attempt.json", "*.result.json", "*.blocked.json")
+        )
+        read_journal = write_journal = ("suppressions/*", "email-events/*")
     _allow(
         function,
-        GET_OBJECT,
+        ("s3:GetObject", "s3:GetObjectVersionTagging") if polling else GET_OBJECT,
         [*map(fiscal.arn_for_objects, read_fiscal), *map(journal.arn_for_objects, read_journal)],
     )
     _allow(
         function,
-        CREATE_TAGGED_OBJECT if name in {"ride-generator", "template-publisher"} else PUT_OBJECT,
+        ("s3:PutObject",)
+        if polling
+        else CREATE_TAGGED_OBJECT
+        if name in {"ride-generator", "template-publisher"}
+        else PUT_OBJECT,
         [*map(fiscal.arn_for_objects, write_fiscal), *map(journal.arn_for_objects, write_journal)],
     )
     admissions = journal.arn_for_objects("admissions/*")

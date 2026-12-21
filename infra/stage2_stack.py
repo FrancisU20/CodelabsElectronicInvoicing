@@ -123,6 +123,7 @@ class Stage2Stack(Stack):
             functions,
             alarm_topic,
             brevo_capacity=target.credit_capacity,
+            pilot=target.production_pilot is not None,
         )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(

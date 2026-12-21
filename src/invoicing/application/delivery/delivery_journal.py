@@ -115,6 +115,31 @@ class DeliveryJournal:
             ignore={"at", "provider", "attachments", "authorized"},
         )
 
+    def brevo_message(self, notice: DeliveryNotice, fingerprint: str) -> str | None:
+        request = self._read(f"{notice.prefix}/request.json")
+        if (
+            not request
+            or request.get("issuerId") != notice.progress.target.issuer_id
+            or request.get("revision") != notice.progress.revision
+            or request.get("intentId") != notice.intent_id
+            or request.get("deliveryRequestId") != notice.request_id
+            or request.get("recipientHmac") != fingerprint
+            or self.attempt_provider(notice) != EmailProvider.BREVO
+        ):
+            raise ValueError("Invalid Brevo delivery evidence")
+        if self.blocked(notice):
+            return None
+        outcome = self._read(f"{notice.prefix}/{notice.attempt_id}.result.json")
+        if not outcome or outcome.get("deliveryAttemptId") != notice.attempt_id:
+            raise ValueError("Missing Brevo outcome")
+        status = outcome.get("status")
+        if status in (DeliveryStatus.REJECTED, DeliveryStatus.SUPPRESSED):
+            return None
+        identity = outcome.get("messageId")
+        if status != DeliveryStatus.SENT or not isinstance(identity, str) or not identity:
+            raise ValueError("Unconfirmed Brevo outcome")
+        return identity
+
     def recorded(self, notice: DeliveryNotice) -> DeliveryStatus | None:
         row = self._read(f"{notice.prefix}/{notice.attempt_id}.result.json")
         if row is None:

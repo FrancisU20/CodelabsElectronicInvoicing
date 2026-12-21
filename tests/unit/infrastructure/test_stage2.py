@@ -1301,6 +1301,7 @@ def test_pilot_preflight_identifies_disabled_release_components(infrastructure: 
         failures
     )
     assert "issue-interactive" in failures and "api" not in failures and "signer" not in failures
+    assert "BrevoEventsOverdue" not in dumps(template.to_json())
 
 
 @pytest.mark.arch("§1.1 §11")

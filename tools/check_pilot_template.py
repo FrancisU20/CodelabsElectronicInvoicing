@@ -100,7 +100,17 @@ def _connected(template: Template, name: str) -> bool:
         "ScheduleExpression": Match.any_value(),
         "Targets": Match.array_with([target]),
     }
-    return len(template.find_resources(RULE, {"Properties": schedule})) == 1
+    rules = template.find_resources(RULE, {"Properties": schedule})
+    if name == "brevo-reconciler":
+        return len(rules) == 2 and {
+            (
+                rule["Properties"]["ScheduleExpression"],
+                rule["Properties"]["Targets"][0].get("Input"),
+            )
+            for rule in rules.values()
+            if len(rule["Properties"]["Targets"]) == 1
+        } == {("rate(1 hour)", None), ("rate(1 minute)", '{"operation":"brevo-events"}')}
+    return len(rules) == 1
 
 
 def _has_audience(template: Template) -> bool:
@@ -291,7 +301,7 @@ def _ses_events(template: Template, configuration: object) -> bool:
 
 
 def _has_mail_control(template: Template) -> bool:
-    consumers = ("delivery-worker", "email-events-ingress", "reconciler")
+    consumers = ("delivery-worker", "email-events-ingress", "reconciler", "brevo-reconciler")
     functions = template.find_resources(FUNCTION)
     return all(
         (worker := _worker(template, component)) is not None
@@ -396,6 +406,9 @@ def _has_contingency(template: Template) -> bool:
         and settings.get(BREVO_SEND_KEY) == BREVO_PARAMETER
         and API_KEY_SETTING not in settings
         and reader.get(API_KEY_SETTING) == BREVO_PARAMETER
+        and reader.get("RECIPIENT_HMAC_KEY") == "/invoicing/production/email/recipient-hmac"
+        and bool(reader.get("MAIL_DATA_KEY"))
+        and reader.get("MAIL_DATA_KEY") == settings.get("MAIL_DATA_KEY")
         and _brevo_readers_match(template, delivery, balance)
         and BREVO_SEND_KEY not in reader
         and bool(settings.get(SES_SENDER))

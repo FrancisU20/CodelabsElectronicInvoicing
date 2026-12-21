@@ -1,6 +1,7 @@
 from datetime import UTC, datetime
 from hmac import compare_digest
 
+from invoicing.application.delivery.brevo_watch import watch
 from invoicing.application.delivery.delivery_journal import delivery_key
 from invoicing.application.delivery.delivery_notice import DeliveryNotice
 from invoicing.application.delivery.email_event import EmailEvent
@@ -57,11 +58,34 @@ class DeliveryAttemptIndex:
                 **({"startedAt": epoch_ms(started)} if started is not None else {}),
             },
         )
+        tracking = watch(notice, provider, started)
         try:
-            self._store.transact((StatePut(item, (ABSENT,)),))
+            self._store.transact((StatePut(item, (ABSENT,)), *tracking))
         except PreconditionFailed:
             if self._store.get_strong(key) != item:
                 raise
+            if tracking:
+                marker = self._store.get_strong(tracking[0].key)
+                if marker is None:
+                    self._store.transact(tracking)
+                elif marker != tracking[0].state_item:
+                    raise ValueError("Conflicting Brevo tracking evidence") from None
+
+    def brevo_fingerprint(self, notice: DeliveryNotice, started: int) -> str:
+        target = notice.progress.target
+        row = self._read(target.environment, notice.attempt_id).attributes
+        ledger = delivery_key(notice)
+        fingerprint = row.get("recipientHmac")
+        if (
+            row.get("provider") != EmailProvider.BREVO
+            or row.get("issuerId") != target.issuer_id
+            or row.get("deliveryPartition") != ledger.partition_key
+            or row.get("deliverySort") != ledger.sort_key
+            or row.get("startedAt") != started
+            or not isinstance(fingerprint, str)
+        ):
+            raise ValueError("Brevo tracking scope mismatch")
+        return fingerprint
 
     def issuer(
         self,
