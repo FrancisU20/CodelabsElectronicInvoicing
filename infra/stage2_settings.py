@@ -3,6 +3,7 @@ from re import fullmatch
 from typing import Self
 
 from infra.management_trail import ManagementTrail
+from infra.production_pilot import ProductionPilot
 from invoicing.application.delivery.dev_ses_settings import DevSesSettings
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.ports.state.bulk_recovery_groups import UNASSIGNED_GROUPS, BulkRecoveryGroups
@@ -28,8 +29,25 @@ class Stage2Settings:
     dev_ses: DevSesSettings | None = None
     dev_template_publisher_role_arn: str | None = None
     dev_bulk_recovery_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS
+    dev_celcer_delivery: DevSesSettings | None = None
+
+    production_pilot: ProductionPilot | None = None
 
     def __post_init__(self) -> None:
+        if self.production_pilot and (
+            self.production_audiences != ("production-disabled",)
+            or self.certification_audiences != DISABLED_CERTIFICATION
+            or self.brevo_credit_capacity <= 0
+            or not self.alarm_email
+        ):
+            raise ValueError("Production preparation requires managed access, credits and alarms")
+        if self.dev_celcer_delivery is not None:
+            issuer = self.dev_celcer_delivery.single_issuer()
+            if (
+                not self.dev_template_publisher_role_arn
+                or self.dev_bulk_recovery_groups.group(issuer) is None
+            ):
+                raise ValueError("Celcer delivery requires a publisher and an assigned issuer")
         if MANAGED_CERTIFICATION_CLIENT in self.dev_audiences + self.production_audiences:
             raise ValueError("The certification client requires certification")
         if self.certification_audiences != DISABLED_CERTIFICATION and not self.certification_pilot:
@@ -87,6 +105,8 @@ class Stage2Settings:
             BulkRecoveryGroups.read(value["devBulkRecoveryGroups"])
             if "devBulkRecoveryGroups" in value
             else UNASSIGNED_GROUPS,
+            DevSesSettings.read(value.get("devCelcerDelivery")),
+            ProductionPilot.read(value.get("productionPilot")),
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:

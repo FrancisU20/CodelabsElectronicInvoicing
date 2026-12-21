@@ -6,14 +6,16 @@ from aws_cdk import aws_s3 as s3
 from infra.certificate_access_target import CertificateAccessTarget
 from infra.deployment_names import DEV_CELCER_FOUNDATION, DEV_FOUNDATION
 from infra.foundation_stack import FoundationStack
-from infra.signer_certificate_access import create_certificate_access
+from infra.signer_certificate_access import ISSUER_TAG, create_certificate_access
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
+from infra.stage2_target import Stage2Target
 from infra.state_access import (
     CUSTODY,
     FEED,
     GET,
     PROJECTORS,
     QUERY,
+    RECONCILE,
     TRANSACTION_WRITES,
     worker_access,
 )
@@ -35,14 +37,33 @@ PUT_OBJECT = (*CREATE_TAGGED_OBJECT, "s3:PutObjectVersionTagging")
 def permit_data(
     stack: Stack,
     functions: dict[str, lambda_.Function],
-    foundation: FoundationStack,
-    fiscal: FiscalEnvironment,
+    target: Stage2Target,
 ) -> None:
-    tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), functions.items()))
-    tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), functions.items()))
+    foundation, fiscal = target.foundation, target.fiscal
+    preparing = target.production_pilot
+    grants = {
+        ("read-api" if preparing and name == "api" else name): function
+        for name, function in functions.items()
+    }
+    tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), grants.items()))
+    tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), grants.items()))
+    if preparing:
+        _partition_access(
+            functions["reconciler"],
+            foundation.table.table_arn,
+            QUERY,
+            (RECONCILE.format(fiscal=fiscal),),
+        )
+    _signing_access(stack, functions, target)
+
+
+def _signing_access(
+    stack: Stack, functions: dict[str, lambda_.Function], target: Stage2Target
+) -> None:
+    foundation, fiscal, preparing = target.foundation, target.fiscal, target.production_pilot
     signer = functions["signer"]
     if "custody" in functions:
-        _custody(functions, foundation, fiscal)
+        _custody(functions, foundation, fiscal, preparing.issuer if preparing else "*")
     if signer.role is None:
         raise ValueError("The signer requires an execution role")
     certificates = foundation.buckets[StorageKind.CERTIFICATES]
@@ -57,6 +78,15 @@ def permit_data(
             isolated=foundation.stack_name == DEV_CELCER_FOUNDATION,
         ),
     )
+    if preparing:
+        signer.add_to_role_policy(
+            iam.PolicyStatement(
+                effect=iam.Effect.DENY,
+                actions=["sts:AssumeRole", "sts:TagSession"],
+                resources=[certificate_access.role_arn],
+                conditions={"StringNotEquals": {f"aws:RequestTag/{ISSUER_TAG}": preparing.issuer}},
+            )
+        )
     signer.add_environment("CERTIFICATE_ROLE", certificate_access.role_arn)
     signer.add_environment("CERTIFICATE_BUCKET", certificates.bucket_name)
     tuple(
@@ -74,6 +104,14 @@ def _invoke_signer(worker: lambda_.Function, signer: lambda_.Function) -> None:
 
 def permit_ride_evidence(function: lambda_.Function, foundation: FoundationStack) -> None:
     _evidence(function, foundation, "ride-generator")
+
+
+def permit_template_reader(
+    function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
+) -> None:
+    _partition_access(
+        function, foundation.table.table_arn, GET, (scope.key("OWNER").partition_key,)
+    )
 
 
 def permit_template_publisher(
@@ -104,7 +142,11 @@ def _table(
     if selected not in (None, "dev"):
         raise ValueError("Deferred feed is restricted to dev")
     enabled = selected == "dev" and foundation.stack_name == DEV_FOUNDATION
-    grants = worker_access(name, foundation.stack_name, fiscal, enabled)
+    grants = worker_access(
+        "api" if name == "read-api" else name, foundation.stack_name, fiscal, enabled
+    )
+    if name == "read-api":
+        grants = {action: grants[action] for action in (GET, QUERY)}
     if enabled and (name in PROJECTORS or FEED.format(fiscal=fiscal) in grants.get(GET, ())):
         function.add_environment("DEFERRED_FEED", "enabled")
     tuple(map(lambda grant: _partition_access(function, table, *grant), grants.items()))
@@ -140,6 +182,7 @@ def _evidence(
     journal = foundation.buckets[StorageKind.JOURNAL]
     _batch_storage(function, foundation, name)
     read_fiscal = {
+        "read-api": ("signed/*", "authorized/*", "delivered/*"),
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -307,7 +350,10 @@ def _allow(function: lambda_.Function, actions: tuple[str, ...], resources: list
 
 
 def _custody(
-    functions: dict[str, lambda_.Function], foundation: FoundationStack, fiscal: FiscalEnvironment
+    functions: dict[str, lambda_.Function],
+    foundation: FoundationStack,
+    fiscal: FiscalEnvironment,
+    issuer: str,
 ) -> None:
     custody = functions["custody"]
     signer = functions["signer"]
@@ -320,12 +366,12 @@ def _custody(
     key_id = foundation.certificate_key.key_arn
     custody.add_environment("CERTIFICATE_KEY", key_id)
     stack = Stack.of(custody)
-    path = bucket.arn_for_objects(f"{fiscal}/*/*.p12")
+    path = bucket.arn_for_objects(f"{fiscal}/{issuer}/*.p12")
     parameter_path = stack.format_arn(
         service="ssm",
         resource="parameter",
         resource_name=password_path(
-            fiscal, "*", "*", isolated=foundation.stack_name == DEV_CELCER_FOUNDATION
+            fiscal, issuer, "*", isolated=foundation.stack_name == DEV_CELCER_FOUNDATION
         ).lstrip("/"),
     )
     custody.add_to_role_policy(

@@ -2,7 +2,70 @@
 
 ## Resumen
 
-El punto 11 queda parcial. La diferencia estimada en operaciones de DynamoDB entre la ventana del lote de #77 y una referencia posterior de igual duración fue **USD 0,09787**. Las escrituras explican el 91,9 % de esa diferencia. El total facturado por 1.000 terminales sigue indeterminado. Los ajustes de los puntos 9 y 10 y el filtro del punto 11 se desplegaron en dev. Celcer autorizó la factura individual y el volumen se probó en local. En la muestra de 2.320 comprobantes el filtro descartó un 90,45 % de los cambios registrados. Su efecto económico queda por medir en dev.
+**Punto 11 cerrado con el criterio de costo modelado por 1.000 comprobantes terminales.** Con entrega física en dev, el costo variable estimado es **USD 0,2567** en el escenario normal y **USD 0,2707** con cuatro códigos 70 resueltos en la tercera consulta. La conciliación contra cargos efectivos de AWS continúa como seguimiento H7 independiente.
+
+La validación de carga se cierra con los ensayos locales. Celcer queda reservado para las validaciones funcionales. En esta medición no se llamó al SRI ni a cuentas AWS, no se desplegó infraestructura y no se utilizaron documentos anteriores. Se consultó el catálogo público de precios de AWS.
+
+## Modelo de costo por 1.000 · 20 de diciembre de 2026
+
+Se usó la revisión de dev `f5daf19` con los PR #261 y #262 integrados. Por escenario se ejecutaron dos lotes independientes de 500 filas de un emisor, cada uno con estado nuevo y clave sintética. Se repitió la solicitud de cada lote con la misma identidad. Se verificaron 2.000 terminales en total, con firma, XML de autorización, clave de acceso en el RIDE, un par de evidencias por recepción, feed continuo, devolución del saldo y cierre. El SOAP local permitió controlar el tiempo y los fallos. La prueba complementa la [carga multiempresa](issue-259-extreme-load.md).
+
+En el segundo escenario se devolvió un código 70 cotejado en las posiciones 1 y 498 de cada lote. Cada factura siguiente se recibió un segundo virtual después. Las cuatro claves pendientes obtuvieron autorización a los 95 segundos virtuales, tras dos consultas sin resolución y una tercera con respuesta. Los reintentos de trabajo interno no duplicaron las recepciones fiscales.
+
+| Medida en dos lotes | Normal | Cuatro códigos 70 |
+|---|---:|---:|
+| Terminales y recepciones únicas | 1.000 | 1.000 |
+| Consultas al SOAP local | 1.000 | 1.008 |
+| Mensajes internos de consulta | 1.000 | 1.894 |
+| Mensajes internos de emisión masiva | 4.998 | 4.998 |
+| Operaciones de escritura observadas en la tabla | 103.008 | 106.170 |
+| Unidades estimadas de escritura de tabla / índice | 208.016 / 38.012 | 214.340 / 43.376 |
+| Unidades estimadas de lectura | 120.384 | 127.532 |
+| Objetos escritos / accesos de lectura | 6.004 / 15.022 | 6.004 / 16.814 |
+| Registros seleccionados por el filtro | 10.000 | 9.988 |
+| Duración virtual por lote | 504 s | 592 s |
+
+### Costos variables en USD
+
+| Partida | Normal | Cuatro códigos 70 |
+|---|---:|---:|
+| DynamoDB, operaciones | 0,168816 | 0,177014 |
+| DynamoDB, almacenamiento y PITR | 0,003745 | 0,003747 |
+| S3, solicitudes y almacenamiento | 0,036254 | 0,036970 |
+| Lambda, invocaciones y cómputo | 0,024722 | 0,028268 |
+| SQS, solicitudes y suplemento de reparto equitativo | 0,010503 | 0,011844 |
+| CloudWatch Logs, ingreso y conservación | 0,005120 | 0,005358 |
+| Cognito, KMS y API Gateway | 0,007506 | 0,007506 |
+| **Total por 1.000 antes del redondeo de las partidas** | **0,256665** | **0,270707** |
+
+El incremento de USD 0,01404 equivale al 5,47 % en esta intercalación concreta de respuestas. Una permanencia mayor en conciliación, otra distribución de errores o mayor acumulación de trabajo requiere un escenario distinto. El modelo reserva una invocación del publicador por registro seleccionado. Si cada invocación recibiera diez registros, manteniendo las mismas medias de duración y logs, los dos totales serían USD 0,251261 y USD 0,265308. Es una sensibilidad al agrupamiento.
+
+### Dónde se escriben más datos
+
+De 246.028 unidades estimadas de escritura en el escenario normal, 87.972 corresponden a las tareas de documento y su índice (35,76 %), 47.988 al feed y 29.992 a contadores del lote. En el escenario con cuatro códigos 70, las tareas y su índice suman 98.700 unidades y explican el 91,79 % del incremento en unidades de escritura. El primer candidato a investigar es la reprogramación de consultas cuando el cupo ya está ocupado. Esta medición no demuestra que una escritura concreta sea prescindible. Mantener el sondeo, la evidencia, los turnos y la recuperación.
+
+### Cálculo y límites de uso
+
+Las cantidades proceden de la observación del [almacén local](../../tests/fakes/memory_state_store.py), las colas y los objetos del ensayo. Se utilizó [LoadCost.per_thousand](../../tests/integration/load_cost.py) con 1.000 terminales por escenario y se recalculó cada total de forma independiente. Se modela solo el incremento causado por dos lotes, con base fija cero. La calculadora admite sumar un importe mensual fijo por separado.
+
+Las tarifas corresponden a la primera escala de pago en us-east-1 del [catálogo público de AWS](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-the-aws-price-list-bulk-api-fetching-price-list-files-manually.html), sin franquicias, descuentos ni impuestos. Se emplean 1.073.741.824 bytes por GB. Las cantidades de cada servicio son aproximaciones de uso.
+
+- **DynamoDB.** Se observó el mayor tamaño de la imagen anterior y posterior por operación confirmada. Se estimaron [dos unidades por bloque transaccional de 1 KiB](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/read-write-operations.html), una por alta o baja del índice de claves y dos si cambió su clave. Se aproximó una lectura fuerte por 4 KiB y dos unidades por comprobación transaccional. El tamaño numérico, las consultas del controlador y los efectos no cubiertos por el almacén local limitan la precisión. [Tarifas](https://aws.amazon.com/dynamodb/pricing/on-demand/) de USD 0,625 y 0,125 por millón de unidades de escritura y lectura. Un mes incremental sobre los bytes finales de tabla, con 100 bytes adicionales por fila, a USD 0,25 por GB y USD 0,20 para PITR. No se calcula almacenamiento adicional del índice.
+- **S3.** Se cuenta un PDF autorizado, sin variante previa, avisos por correo, réplica ni transferencia externa. [Solicitudes](https://aws.amazon.com/s3/pricing/) a USD 0,005 por mil escrituras y 0,0004 por mil lecturas. Se suma un mes de almacenamiento de los objetos a USD 0,023 por GB. No se incluyen las lecturas finales de auditoría.
+- **Lambda.** Para aproximar duración se usaron las diferencias de duración e invocaciones por función de las ventanas históricas de 35 minutos documentadas abajo. Para las 15 funciones se verificaron 512 MiB y arm64 en los ensamblados. La [tarifa](https://aws.amazon.com/lambda/pricing/) es USD 0,20 por millón de invocaciones y 0,0000133334 por GB-s. Se modelaron seis llamadas a la API a 336,554 ms, cuatro importaciones a 12.372,045 ms, mil entregas a 434,983 ms, mil PDF a 185,083 ms y mil firmas a 62,089 ms. Se aplicaron 19,675 ms por publicación, 328,528 ms por mensaje masivo y 565,612 ms por mensaje de consulta. La duración publicada difiere del tiempo facturado.
+- **SQS.** Se estimaron envío, recepción y borrado por mensaje de emisión o consulta, más mil entregas y cuatro importaciones, con una unidad por operación y sin agrupamiento. Se usaron [USD 0,40 por millón y USD 0,10 adicionales por millón calificado](https://aws.amazon.com/sqs/pricing/). Se supuso que todas califican por grupo. Las lecturas vacías recurrentes se dejan en la base fija.
+- **CloudWatch Logs.** Se estimó el ingreso por invocación con el diferencial histórico de 10.406.255 bytes dividido por 18.241 invocaciones. Se aplicaron [USD 0,50 por GB y USD 0,03 por GB-mes](https://aws.amazon.com/cloudwatch/pricing/) por siete días, sin descontar compresión.
+- **Autenticación y acceso.** Se supusieron dos [tokens M2M](https://aws.amazon.com/cognito/pricing/) a USD 0,00225 cada uno, seis [solicitudes HTTP](https://aws.amazon.com/api-gateway/pricing/) a USD 1 por millón y una operación [KMS](https://aws.amazon.com/kms/pricing/) por factura a USD 0,03 por diez mil. La reutilización de tokens y de claves de depósito afecta los cargos efectivos.
+
+El costo mensual estimado equivale al volumen mensual dividido por 1.000 y multiplicado por el total del escenario, más los fijos ingresados. Se excluyen costos recurrentes de identidad, llaves, alarmas, métricas, conciliación de fondo, almacenamiento histórico y conservación posterior al primer mes. La extrapolación lineal sirve para presupuestar, sin acreditar capacidad sostenida o tarifas de producción.
+
+### Verificación del modelo
+
+Ruff, formato de 987 archivos, mypy sobre 768 archivos y construcción del paquete sin red pasaron. QA ejecutó 1.743 pruebas sin integración. Las tres pruebas de costo verificaron límites de cálculo y tratamiento de la referencia. Se comprobaron las cuatro combinaciones de escenario y agrupación con una segunda fórmula y se validó el cálculo mensual en la calculadora local.
+
+## Evidencia histórica de dev
+
+Antes del cierre por modelo, la comparación de la campaña anterior dio USD 0,09787 estimados de DynamoDB y USD 0,01737 de Lambda al descontar la referencia de igual duración. Los 35 minutos de carga incluyeron cambios de versión y dos pendientes. El subtotal histórico no se usa como costo por mil.
 
 ## Archivos y fuentes
 
@@ -87,7 +150,7 @@ Pasaron el control de alcance, Ruff, formato de 986 archivos, mypy sobre 768 arc
 
 ### Despliegue y comprobación de dev
 
-El 20 de diciembre de 2026 se preparó una copia de `fa8f296` del [PR #262](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/262) con los cinco archivos de infraestructura, aplicación y pruebas del [PR #261](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/261) en `bdeb12b` que faltaban en la base de integración. Así se conservó la consulta agrupada del conciliador ya desplegada. Las ramas siguen independientes. Para repetir el despliegue se necesitan ambos cambios. Desplegar únicamente la rama del #262 revertiría parte del #261.
+El 20 de diciembre de 2026 se preparó una copia de `fa8f296` del [PR #262](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/262) con los cinco archivos de infraestructura, aplicación y pruebas del [PR #261](https://github.com/FrancisU20/CodelabsElectronicInvoicing/pull/261) en `bdeb12b` que faltaban en la base de integración. Así se conservó la consulta agrupada del conciliador ya desplegada. Ambos PR quedaron integrados en dev. El árbol integrado coincidió con los 827 archivos fuera de documentación de la copia probada.
 
 Ruff, formato, mypy sobre 768 archivos y síntesis pasaron en la copia conjunta. Pytest aprobó 1.743 pruebas y excluyó las 37 integraciones. La comparación de 173 recursos mostró cambios directos en el paquete de 15 funciones y en el filtro de la asociación de Streams. Las otras 16 referencias del conjunto de cambios se resolvían mediante ARN estables, sin cambios de permisos.
 
@@ -129,12 +192,12 @@ Se agotaron las dos consultas adicionales autorizadas a Cost Explorer en dev. La
 
 ## Desviaciones de la arquitectura
 
-Ninguna. P-15 y H7 siguen parciales. Se evita extrapolar el subtotal a mil o sumar costos diarios de otra carga. Las métricas no incluyen todos los cargos de almacenamiento, copias, objetos, réplica, cifrado, identidad, transferencia, API y observabilidad ni las tarifas efectivas. La duración de Lambda es la publicada en la métrica de ejecución.
+El cierre local de carga y costo modelado se registra por separado de los criterios operativos P-15 y H7. La medición facturada de AWS continúa pendiente. Se evita extrapolar el subtotal histórico a mil o sumar costos diarios de otra carga. Las métricas no incluyen todos los cargos de almacenamiento, copias, objetos, réplica, cifrado, identidad, transferencia, API y observabilidad ni las tarifas efectivas. La duración de Lambda es la publicada en la métrica de ejecución.
 
 ## Preguntas para el arquitecto
 
 Ninguna abierta para la corrección local.
 
-## Pendiente para el cierre
+## Seguimiento independiente de la facturación real
 
 Para H7 se necesita una carga representativa completa, una referencia comparable con la misma revisión y costos atribuibles conciliados. Usar evidencia de actividad permitida o un ensayo aislado del SRI con medición de recursos. La prueba local acredita el comportamiento del código. La validación de Celcer acredita la interoperabilidad de una factura. Ninguna de las dos mide el costo total de 1.000 terminales.

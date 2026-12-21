@@ -13,12 +13,13 @@ from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.application.delivery.dev_ses_settings import DEV_SES_PROFILE
 from invoicing.composition.dev_celcer import (
     DEV_CELCER,
-    celcer_source,
+    deployment_source,
     recovery_groups,
     require_isolation,
 )
 from invoicing.composition.metrics import Metrics
 from invoicing.composition.no_faults import NoFaults
+from invoicing.composition.production_pilot import PILOT_ISSUER
 from invoicing.composition.rehearsal_events import (
     STREAM_SETTING,
     expected_source,
@@ -128,9 +129,13 @@ class Runtime:
         )
         self.faults = NoFaults()
 
+    def require_issuer(self, issuer: str) -> None:
+        if self.settings.get(PILOT_ISSUER, issuer) != issuer:
+            raise ValueError("Unexpected pilot issuer")
+
     def require_sources(self, records: list[JsonValue], *, stream: bool = False) -> None:
-        if self.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER:
-            require_sources(records, celcer_source(self.settings, stream=stream))
+        if self.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER or PILOT_ISSUER in self.settings:
+            require_sources(records, deployment_source(self.settings, stream=stream))
             return
         if isinstance(self.state_target, RehearsalWriter):
             require_sources(

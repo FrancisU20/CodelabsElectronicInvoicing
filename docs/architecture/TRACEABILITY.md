@@ -97,6 +97,10 @@
 | §4.1, §7.1, §7.2, §9, §17 P-10 | `AdmissionJournal`, `AdmissionState`, `SeriesTurns` | `test_admission_persists_the_same_client_in_the_header_and_recovery_anchor`, `test_blocked_client_is_retried_before_taking_the_turn`, `test_missing_client_binding_blocks_without_claiming`, `test_revocation_does_not_strand_an_already_written_claim` | T2.9 |
 | §9, §17 P-07 y P-10 | `M2mHandler`, `TokenClaims`, `ClientAccess`, `ScopedXmlSigner` | `test_document_routes_hide_cross_issuer_existence`, `test_feed_routes_deny_other_issuer`, `test_signer_checks_active_version_and_fingerprint_on_a_warm_instance`, `test_token_validation_contract`, `test_each_route_requires_its_scope`, `test_gateway_claims_are_required_even_when_headers_supply_a_client`, `test_expired_profile_cache_is_not_reused_when_strong_read_fails` | T2.9 |
 | §1.1, §17 P-06 | Generación fiscal fijada y aislamiento de destinos | `test_certification_bulk_intent_stays_in_certification_after_promotion`, `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` | T3.4 · simulación local |
+| §1.1, §9, §10.4, §11 | `check_pilot_template` | `test_pilot_preflight_identifies_disabled_release_components`, `test_pilot_preflight_requires_the_mapping_of_the_expected_function` | #259 |
+| §10.3, §10.5 | `NoticeEmailTemplate` | `test_credit_note_keeps_base_email_without_pinning_an_invoice_template` | #259 |
+| §6, §9, §17 P-10 | `M2mHandler`, `DownloadUrls`, `BatchUploads` | `test_signed_url_lifetime_includes_authorization_reads` | #259 |
+| §10.1, §10.4, invariante 12 | `GuardedEmailSender` | `test_missing_ses_sender_requires_an_available_fallback` | #259 |
 | §6, §9, §17 P-10, invariante 10 | `M2mHandler`, `DownloadUrls`, `S3DownloadUrlSigner` | `test_blocking_denies_new_download_despite_warm_api_cache`, `test_download_refuses_when_artifact_lookup_consumes_full_lifetime`, `test_download_bypasses_warm_issuer_permission_cache`, `test_authorized_download_only_uses_the_current_revision`, `test_s3_presigns_the_exact_version_without_response_caching` | T2.9 |
 | §9, §10.3, §10.6 | `DeliveryWorker`, `DeliverySource`, `DownloadUrls` | `test_authorized_ride_archived_without_recipient`, `test_ride_selection_never_falls_back_after_definitive_result`, `test_ride_with_invalid_digest_is_not_presigned` | T2.9 |
 | §4.1, §7.1, §9, §17 P-10 | `AdmissionJournal.anchor`, `ClientAccess.profile`, `SeriesTurns` | `test_post_recovers_same_document_after_interruption`, `test_client_without_profile_blocks_without_claiming`, `test_client_check_failure_retries_with_its_own_metric` | T2.9 · revisión |
@@ -498,6 +502,7 @@
 | §7.1, §8 | Espera de caja en segundos enteros según posición, operación y demanda masiva | `test_checkout_retry_uses_whole_windows_and_respects_bulk_demand`, [medición local](../reports/issue-259-checkout-dispatch.md) |
 | §1.1, §6.1, §7.1, §8 | Filtro del publicador solo en dev Celcer. Intenciones pendientes, proyección y métricas | `test_celcer_stream_preserves_pending_intents_feed_and_transition_metrics`, `test_stream_filter_excludes_other_deployments`, `test_outbox_recovers_expired_claim_after_queue_failure`, `test_stream_replays_a_group_once`, `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, [medición de volumen](../reports/issue-259-volume-cost.md) |
 | §5.1, §7.1, §8 | Prioridad por vencimiento dentro del emisor, colisión y caducidad | `test_earliest_authorization_keeps_issuer_turn_across_attempts`, `test_newer_poll_cannot_renew_an_absent_owner` |
+| §5.1, §6.1, §7.1, §8 | Un conflicto antes de consultar permite reconstruir una vez el evento y los contadores con las condiciones originales. Si persiste se difiere sin llamar al SRI | `test_pending_authorization_concurrent_sale_preserves_poll_window`, `test_pending_authorization_write_conflict_rechecks_once` |
 | §5.1, §8 | Cupo local sin falsa conciliación y con alertas para incertidumbre previa | `test_local_quota_preserves_authorization_state_and_alerts`, `test_open_circuit_preserves_escalation_without_counting_a_query` |
 | §17 P-09, P-14 y P-15 parciales | 20 lotes simultáneos, caja y código 70 | [Carga conjunta y controles locales](../reports/issue-259-extreme-load.md) |
 | §5.1, §9 | Escalamiento sin clave fiscal ni rutas de objetos en el registro | `test_escalation_correlates_by_document_without_fiscal_or_storage_keys` |
@@ -529,3 +534,19 @@
 | §7.1, §8, §10.4 | Omitir posiciones de trabajo o vigilancia ante un error o una página incompleta | `test_dev_group_reads_checkpoints_once_and_preserves_all_due_queries` |
 | §7.1, §8 | Omitir un turno entre minutos o repetirlo por una lectura anterior | `test_group_snapshot_cannot_repeat_a_competing_visit_or_skip_the_following_minute`, `test_group_handles_a_previous_minute_owner_finishing_after_the_snapshot` |
 | §1.1, §9 | Ampliar acceso a otras cuentas o consumidores | `test_only_dev_celcer_reconciler_can_query_certification_checkpoints` |
+
+## Entrega de dev Celcer · ADR 013 y #259
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §10.6 | Permitir varios destinos, un emisor sin grupo o perder alarmas SES | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
+| §10.2, §10.4 | Desviar correo, aceptar eventos ajenos o consultar otro catálogo | `test_celcer_ses_closure_defers_only_the_allowed_pair`, `test_ses_only_ingress_rejects_webhook_and_foreign_topic`, `test_celcer_delivery_only_builds_ses_for_matching_catalog`, `test_scoped_catalog_ignores_another_issuer_before_lookup` |
+
+## Preparación de un emisor · ADR 015
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §11 | Mezclar ambientes, privilegios o credenciales y abrir admisión prematuramente | [Plantilla y mutaciones de configuración](../../tests/unit/infrastructure/test_production_pilot.py) |
+| §4.1, §9 | Activar una admisión pendiente desde una consulta o aceptar un token con escritura | [Pruebas de acceso del piloto](../../tests/acceptance/test_m2m_security.py) |
+| §1.1, §8, §9, §10.2 | Consumir mensajes ajenos, desviar correo o perder el diseño durante la contingencia | [Orígenes, consumidores y envío](../../tests/unit/composition/test_pilot_bindings.py) |
+| §8, §11 | Perder la asignación del lote o reabrir el escritor anterior al restaurar | [Recuperación con tablas ficticias](../../tests/unit/adapters/test_pilot_recovery.py) |

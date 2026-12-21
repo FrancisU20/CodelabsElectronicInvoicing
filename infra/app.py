@@ -38,6 +38,8 @@ def create_app(
     ):
         raise ValueError("Invalid dev SRI destination or fault injection")
     if destination == "celcer":
+        if targets.stage2.production_pilot:
+            raise ValueError("Production preparation cannot target Celcer")
         _create_celcer(dev, targets, asset)
         return app
     if targets.stage2.management_trail is ManagementTrail.CREATE:
@@ -62,7 +64,13 @@ def _create_celcer(dev: Stage, targets: Targets, asset: Path) -> None:
     isolated = FoundationStack(
         dev, FoundationTarget(DEV_CELCER_FOUNDATION, DEV_CELCER, targets.dev)
     )
+    delivery = targets.stage2.dev_celcer_delivery
     settings = Stage2Settings(
+        dev_celcer_delivery=delivery,
+        dev_template_publisher_role_arn=targets.stage2.dev_template_publisher_role_arn
+        if delivery
+        else None,
+        dev_codelabs_invoice_issuer=delivery.single_issuer() if delivery else None,
         alarm_email=targets.stage2.alarm_email,
         management_trail=ManagementTrail.EXISTING,
         token_alarm_threshold=targets.stage2.token_alarm_threshold,

@@ -32,6 +32,7 @@ from invoicing.application.reconciliation_window import (
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.mail import email_control, recipient_cipher
 from invoicing.composition.outbox import outbox
+from invoicing.composition.production_pilot import PILOT_ISSUER
 from invoicing.composition.reconcile_cursor import ReconcileCursor
 from invoicing.composition.reconcile_group import FANOUT_SETTING, ReconcileGroup
 from invoicing.composition.runtime import Runtime
@@ -95,7 +96,10 @@ def _group(
 ) -> None:
     deadline = runtime.clock.now() + RECONCILE_GROUP_BUDGET
 
-    isolated = runtime.settings.get("DEPLOYMENT_ENVIRONMENT") == DEV_CELCER
+    isolated = (
+        runtime.settings.get("DEPLOYMENT_ENVIRONMENT") == DEV_CELCER
+        or PILOT_ISSUER in runtime.settings
+    )
     checkpoints = (
         group_checkpoints(runtime.store, runtime.clock, runtime.environment, runtime.observer)
         if isolated

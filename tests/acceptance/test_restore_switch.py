@@ -212,6 +212,13 @@ def test_switch_rejects_plan_substitution_and_stale_ingress(
         replace(TARGET, routes=(API, PUBLISHER, ("admission-sweeper", SOURCE, 8))),
         replace(TARGET, streams=(("old", ("unknown", DESTINATION, 8)),)),
         replace(TARGET, ingress_generation=RUN.generation),
+        replace(TARGET, previous_writers=1),
+        replace(TARGET, previous_writers=None),
+        replace(TARGET, unpublished_events=1),
+        replace(TARGET, unpublished_events=None),
+        replace(TARGET, admissions_paused=False),
+        replace(TARGET, sweep_paused=False),
+        replace(TARGET, ingress_mode=IngressMode.S3_ONLY),
         replace(TARGET, ingress_generation=0),
     ],
 )

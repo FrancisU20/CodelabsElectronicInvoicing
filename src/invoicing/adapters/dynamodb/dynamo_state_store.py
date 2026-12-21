@@ -60,9 +60,10 @@ class DynamoStateStore:
         *,
         bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> "DynamoStateStore":
+        deployment = rf"(?:{DEV_CELCER}|production)" if bulk_groups.slots else DEV_CELCER
         isolated = (
             isinstance(table, str)
-            and fullmatch(rf"invoicing-{DEV_CELCER}(?:-restore-[a-f0-9]{{32}})*", table) is not None
+            and fullmatch(rf"invoicing-{deployment}(?:-restore-[a-f0-9]{{32}})*", table) is not None
         )
         store = cls(
             client,

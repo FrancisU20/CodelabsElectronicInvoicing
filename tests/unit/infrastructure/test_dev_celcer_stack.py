@@ -46,6 +46,9 @@ def test_dev_celcer_contains_only_new_dev_resources(targets: Targets) -> None:
     )
     template = _template(app, "DevStage", DEV_CELCER)
     _check_routes(template)
+    assert not template.find_resources(
+        "AWS::CloudWatch::Alarm", {"Properties": {"Namespace": "AWS/SES"}}
+    )
     _check_workers(template)
     _check_throttles(template)
 
@@ -223,3 +226,77 @@ def test_recovery_assignment_reaches_dev_writers_without_exposing_issuer_names(
 def test_invalid_bulk_assignment_blocks_synthesis(slots: list[str | None]) -> None:
     with pytest.raises(ValueError):
         Stage2Settings.read({"devBulkRecoveryGroups": slots})
+
+
+def _publisher_role(targets: Targets) -> str:
+    return (
+        f"arn:aws:iam::{targets.dev_account}:role/aws-reserved/sso.amazonaws.com/"
+        "AWSReservedSSO_InvoicingTemplatePublisherDev_" + "0" * 16
+    )
+
+
+def test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer(targets: Targets) -> None:
+    issuer = "test-issuer"
+    role = _publisher_role(targets)
+    settings = Stage2Settings.read(
+        {
+            "devBulkRecoveryGroups": [sha256(issuer.encode()).hexdigest(), None, None, None],
+            "devTemplatePublisherRoleArn": role,
+            "devCelcerDelivery": {
+                "sender": "sender@example.invalid",
+                "allowlist": {issuer: ["approved@example.invalid"]},
+            },
+        }
+    )
+    app = create_app(replace(targets, stage2=settings), context={"invoicing:devSri": "celcer"})
+    template = _template(app, "DevStage", DEV_CELCER)
+    template.has_resource_properties("AWS::Lambda::Url", {"AuthType": "AWS_IAM"})
+    template.has_resource_properties(
+        "AWS::Lambda::Permission", {"Principal": role, "InvokedViaFunctionUrl": True}
+    )
+    template.has_resource_properties("AWS::SES::ConfigurationSet", {"Name": PREFIX + "delivery"})
+    template.resource_count_is("AWS::SES::ConfigurationSetEventDestination", 1)
+    _check_reputation(template)
+    policies = dumps(template.find_resources("AWS::IAM::Policy"))
+    assert policies.count("ses:SendEmail") == 1
+    assert "TEMPLATE#CERTIFICATION#test-issuer" in policies
+    assert '"ses:Recipients": ["approved@example.invalid"]' in policies
+    assert "BREVO_WEBHOOK_KEY" not in dumps(template.to_json())
+    _check_routes(template)
+
+
+def _check_reputation(template: Template) -> None:
+    alarms = template.find_resources(
+        "AWS::CloudWatch::Alarm", {"Properties": {"Namespace": "AWS/SES"}}
+    )
+    assert sorted(entry["Properties"]["MetricName"] for entry in alarms.values()) == [
+        "Reputation.BounceRate",
+        "Reputation.BounceRate",
+        "Reputation.ComplaintRate",
+        "Reputation.ComplaintRate",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("issuer", "recipients"),
+    [
+        ("unknown", ["first@example.invalid"]),
+        ("assigned", ["first@example.invalid", "second@example.invalid"]),
+    ],
+)
+def test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients(
+    targets: Targets,
+    issuer: str,
+    recipients: list[str],
+) -> None:
+    with pytest.raises(ValueError, match="Celcer delivery"):
+        Stage2Settings.read(
+            {
+                "devBulkRecoveryGroups": [sha256(b"assigned").hexdigest(), None, None, None],
+                "devTemplatePublisherRoleArn": _publisher_role(targets),
+                "devCelcerDelivery": {
+                    "sender": "sender@example.invalid",
+                    "allowlist": {issuer: recipients},
+                },
+            }
+        )

@@ -1046,3 +1046,64 @@ def test_authorized_ride_archived_without_recipient(guard_rig: GuardRig) -> None
     assert answer.status_code == 200
     assert json.loads(answer.body) == {"url": "https://fixture.invalid/ride"}
     signer.sign.assert_called_once_with(artifact.reference, 300)
+
+
+@pytest.mark.arch("§1.1 §10.1")
+def test_celcer_ses_closure_defers_only_the_allowed_pair(guard_rig: GuardRig) -> None:
+    guard_rig.credits(3)
+    sender = GuardedEmailSender(
+        guard_rig.state,
+        guard_rig.control,
+        guard_rig.suppressions,
+        {EmailProvider.SES: guard_rig.factories[EmailProvider.SES]},
+        dev=False,
+        allowlist={ISSUER: frozenset({RECIPIENT})},
+        environment=FiscalEnvironment.CERTIFICATION,
+        clock=guard_rig.clock,
+    )
+    assert sender.select(ISSUER, RECIPIENT) == EmailProvider.SES
+    guard_rig.control.read_email_control.return_value = replace(
+        guard_rig.control.read_email_control.return_value, ses_enabled=False
+    )
+    assert sender.select(ISSUER, RECIPIENT) == DeliveryStatus.DEFERRED_QUOTA
+    assert sender.select("another", RECIPIENT) == DeliveryStatus.PHYSICAL_DELIVERY
+    assert sender.select(ISSUER, "other@example.invalid") == DeliveryStatus.PHYSICAL_DELIVERY
+
+
+@pytest.mark.arch("§9 §10.4")
+def test_ses_only_ingress_rejects_webhook_and_foreign_topic(guard_rig: GuardRig) -> None:
+    handler = EmailEventHandler(
+        guard_rig.ingress(),
+        guard_rig.index,
+        FiscalEnvironment.CERTIFICATION,
+        ses_topic=TOPIC,
+        brevo_secret=None,
+        dev=False,
+    )
+    with pytest.raises(ValueError, match="credential"):
+        handler.brevo({}, b"")
+    with pytest.raises(ValueError, match="source"):
+        handler.ses(
+            {
+                "Records": [
+                    {
+                        "EventSource": "aws:sns",
+                        "Sns": {"TopicArn": "foreign", "MessageId": "test", "Message": "{}"},
+                    }
+                ]
+            }
+        )
+
+
+@pytest.mark.arch("§10.1 §10.4")
+@pytest.mark.parametrize(
+    ("credits", "expected"),
+    [(0, DeliveryStatus.DEFERRED_QUOTA), (1, EmailProvider.BREVO)],
+)
+def test_missing_ses_sender_requires_an_available_fallback(
+    guard_rig: GuardRig, credits: int, expected: EmailProvider | DeliveryStatus
+) -> None:
+    guard_rig.credits(credits)
+    del guard_rig.factories[EmailProvider.SES]
+
+    assert guard_rig.guard.select(ISSUER, RECIPIENT) == expected

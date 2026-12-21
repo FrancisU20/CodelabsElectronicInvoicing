@@ -52,8 +52,7 @@ class BrevoEmailSender:
                     json={
                         "sender": {"email": self._sender},
                         "to": [{"email": request.recipient}],
-                        "subject": "Comprobante electrónico",
-                        "textContent": "Adjuntamos su comprobante electrónico.",
+                        **_message(request),
                         "headers": {"X-Mailin-custom": identifiers},
                         "attachment": attachments,
                     },
@@ -70,6 +69,20 @@ class BrevoEmailSender:
             )
             return EmailSendResult(status)
         return _result(response)
+
+
+def _message(request: EmailSendRequest) -> dict[str, str]:
+    content = request.content
+    if content:
+        return {
+            "subject": content.subject,
+            "textContent": content.text,
+            "htmlContent": content.html,
+        }
+    return {
+        "subject": "Comprobante electrónico",
+        "textContent": "Adjuntamos su comprobante electrónico.",
+    }
 
 
 def _result(response: httpx.Response) -> EmailSendResult:

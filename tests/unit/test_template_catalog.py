@@ -234,3 +234,10 @@ def test_rollback_preserves_an_inactive_legacy_revision_with_committed_evidence(
 
     assert catalog.publish(scope, tenant, TemplatePublication(RIDE, 1, 2, ACTOR)) == 3
     assert catalog.evidence(scope, RIDE) == legacy
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_scoped_catalog_ignores_another_issuer_before_lookup() -> None:
+    store = MemoryStateStore()
+    store.transact((StatePut(StateItem(OTHER.key("email#ACTIVE"), {})),))
+    assert TemplateCatalog(store, read_scope=CODELABS).evidence(OTHER, EMAIL) is None

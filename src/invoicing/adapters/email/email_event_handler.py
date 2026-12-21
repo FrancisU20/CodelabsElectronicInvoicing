@@ -33,10 +33,14 @@ class EmailEventHandler:
         environment: FiscalEnvironment,
         *,
         ses_topic: str,
-        brevo_secret: bytes,
+        brevo_secret: bytes | None,
         dev: bool,
     ) -> None:
-        if not brevo_secret or not ses_topic:
+        if (
+            not ses_topic
+            or brevo_secret == b""
+            or (brevo_secret is None and (dev or environment != FiscalEnvironment.CERTIFICATION))
+        ):
             raise ValueError("Email event sources require a fixed topic and webhook credential")
         self._ingress = ingress
         self._attempts = attempts
@@ -93,7 +97,7 @@ class EmailEventHandler:
                 raise ValueError("SES event has invalid environment or delivery binding")
 
     def brevo(self, event: object, credential: bytes) -> None:
-        if not compare_digest(credential, self._brevo_secret):
+        if self._brevo_secret is None or not compare_digest(credential, self._brevo_secret):
             raise ValueError("Invalid email webhook credential")
         match event:
             case {
