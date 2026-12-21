@@ -40,6 +40,16 @@ FUNCTION_ACTIONS = (
     "lambda:GetFunctionEventInvokeConfig lambda:DeleteFunctionEventInvokeConfig "
     "lambda:AddPermission lambda:RemovePermission lambda:GetPolicy"
 )
+TABLE_ACTIONS = (
+    "dynamodb:CreateTable dynamodb:DescribeTable dynamodb:UpdateTable "
+    "dynamodb:UpdateTimeToLive "
+    "dynamodb:DescribeTimeToLive dynamodb:DescribeContinuousBackups "
+    "dynamodb:UpdateContinuousBackups "
+    "dynamodb:TagResource dynamodb:UntagResource dynamodb:ListTagsOfResource "
+    "dynamodb:DescribeContributorInsights "
+    "dynamodb:DescribeKinesisStreamingDestination dynamodb:DescribeTableReplicaAutoScaling "
+    "dynamodb:GetResourcePolicy"
+)
 BUCKET_ACTIONS = (
     "s3:CreateBucket s3:GetBucketLocation s3:ListBucket s3:GetBucketAcl s3:GetBucketPolicy "
     "s3:PutBucketPolicy s3:DeleteBucketPolicy s3:GetBucketVersioning s3:PutBucketVersioning "
@@ -98,14 +108,7 @@ def foundation(scope: CertificationScope) -> Grant:
             "ssm:GetParameter ssm:GetParameters", bootstrap_version_arn(scope.account, scope.region)
         ),
         allow(
-            "dynamodb:CreateTable dynamodb:DescribeTable dynamodb:UpdateTable "
-            "dynamodb:UpdateTimeToLive "
-            "dynamodb:DescribeTimeToLive dynamodb:DescribeContinuousBackups "
-            "dynamodb:UpdateContinuousBackups "
-            "dynamodb:TagResource dynamodb:UntagResource dynamodb:ListTagsOfResource "
-            "dynamodb:DescribeContributorInsights "
-            "dynamodb:DescribeKinesisStreamingDestination dynamodb:DescribeTableReplicaAutoScaling "
-            "dynamodb:GetResourcePolicy",
+            TABLE_ACTIONS,
             scope.regional("dynamodb", f"table/{PREFIX}"),
         ),
         allow(

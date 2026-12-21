@@ -50,13 +50,37 @@ cdk diff --app "$invoicing_assembly" --exclusively --profile "$invoicing_profile
   --method template "$invoicing_stack" 2>&1 | tee "$invoicing_workdir/cdk-diff.txt"
 ```
 
-Conservar el diff con el ID del build, el commit y el digest. Después de aprobar el diff, desplegar ese mismo ensamblado con el rol de ejecución de CloudFormation del bootstrap de la cuenta.
+Conservar el diff con el ID del build, el commit y el digest. Para la base productiva, completar primero la [importación de claves y comprobación del ejecutor exclusivo](production_foundation.md). Repetir el diferencial tras la importación y aprobar únicamente las once altas restantes sobre el mismo paquete. El siguiente selector admite solo identificadores completos. Stage 2 productivo sigue fuera de este procedimiento.
 
 ```bash
-execution_role="arn:aws:iam::$invoicing_prod_account:role/cdk-hnb659fds-cfn-exec-role-$invoicing_prod_account-$invoicing_prod_region"
-cdk deploy --app "$invoicing_assembly" --exclusively --profile "$invoicing_profile" \
-  --role-arn "$execution_role" --require-approval any-change "$invoicing_stack"
+case "$invoicing_stack" in
+  ProdStage/invoicing-production-foundation)
+    execution_role="arn:aws:iam::$invoicing_prod_account:role/InvoicingProductionFoundationExecution"
+    production_stage="$invoicing_assembly/assembly-ProdStage"
+    template_file=$(jq -er '
+      [.artifacts[] | select(.type == "aws:cloudformation:stack"
+        and .properties.stackName == "invoicing-production-foundation")]
+      | select(length == 1) | .[0].properties.templateFile
+      | select(test("^ProdStageinvoicingproductionfoundation[A-F0-9]{8}[.]template[.]json$"))
+    ' "$production_stage/manifest.json")
+    template_path="$production_stage/$template_file"
+    test -s "$template_path" && test "$(wc -c < "$template_path")" -le 51200 || exit 1
+    aws cloudformation create-change-set --profile "$invoicing_profile" --region "$invoicing_prod_region" \
+      --stack-name invoicing-production-foundation --change-set-type UPDATE \
+      --change-set-name "production-foundation-$invoicing_run_id" \
+      --role-arn "$execution_role" --capabilities CAPABILITY_NAMED_IAM \
+      --template-body "file://$template_path"
+    ;;
+  ProdStage/invoicing-certification-foundation|ProdStage/invoicing-certification-stage2)
+    execution_role="arn:aws:iam::$invoicing_prod_account:role/cdk-hnb659fds-cfn-exec-role-$invoicing_prod_account-$invoicing_prod_region"
+    cdk deploy --app "$invoicing_assembly" --exclusively --profile "$invoicing_profile" \
+      --role-arn "$execution_role" --require-approval any-change "$invoicing_stack"
+    ;;
+  *) exit 1 ;;
+esac
 ```
+
+Para la base productiva el comando solo prepara el conjunto UPDATE. Esperar CREATE_COMPLETE y verificar mediante DescribeChangeSet el ARN, la pila y las once altas exactas. Comprobar el rol que consta en la solicitud autorizada y en DescribeStacks. Cotejar la plantilla original del conjunto con la del paquete. Antes de autorizar y ejecutar ese ARN concreto, reconfirmar HEAD, digest, identidad y protección contra eliminación. Si la plantilla supera los [51.200 bytes de TemplateBody](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html), detener la maniobra sin publicar en el depósito compartido.
 
 Registrar el resultado de CloudFormation junto con el registro de aprobación. `--app` conserva el ensamblado verificado y `--exclusively` limita la operación a la stack elegida. [CDK diff](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-diff.html) · [CDK deploy](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html)
 
