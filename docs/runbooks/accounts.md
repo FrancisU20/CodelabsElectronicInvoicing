@@ -30,7 +30,7 @@ La cuenta de administración existente gestiona AWS Organizations, IAM Identity 
 
 ## Ejecutar el bootstrap con permisos acotados
 
-Entrar con el perfil SSO autorizado y verificar el ID de cuenta. Reservar este ejemplo exclusivamente para el alta inicial autorizada de evidencia sin bootstrap existente. No aplicar la política generada para `dev`. Sus recursos de almacenamiento y restauración pertenecen al entorno retirado. Si falta el bootstrap de dev, detenerse y revisar permisos específicos de `dev-celcer` antes de cualquier alta. La base de producción requiere su [ejecutor exclusivo](production_foundation.md). No volver a adjuntar permisos al ejecutor compartido. El generador local imprime la política de CloudFormation y no requiere credenciales.
+Entrar con el perfil SSO autorizado y verificar el ID de cuenta. Reservar este ejemplo exclusivamente para el alta inicial autorizada de evidencia sin bootstrap existente. Para dev, [el generador local](../reports/issue-259-celcer-bootstrap.md) conserva el argumento `dev` y selecciona la base de `dev-celcer`. Verificar la tabla, los cuatro depósitos y el prefijo de restauración contra la plantilla del destino. Si falta el bootstrap o difiere la política instalada, detenerse y revisar los permisos efectivos antes de autorizar cambios. No instalar automáticamente el resultado. La base de producción requiere su [ejecutor exclusivo](production_foundation.md). No volver a adjuntar permisos al ejecutor compartido. El generador local imprime la política de CloudFormation y no requiere credenciales.
 
 ```bash
 set -euo pipefail

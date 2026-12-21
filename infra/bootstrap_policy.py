@@ -4,20 +4,23 @@ from itertools import product
 from sys import argv
 
 from infra.account_kind import AccountKind
+from infra.certification_statement import CertificationStatement
 from infra.deployment_names import (
-    DEV_FOUNDATION,
+    DEV_CELCER_FOUNDATION,
     PROD_FOUNDATIONS,
     bootstrap_bucket_name,
     bootstrap_version_arn,
     replication_role_name,
     storage_name,
 )
+from infra.foundation_actions import TABLE_ACTIONS, bucket_grants
 from infra.github_deployment import DEV_ROLE_NAME, GITHUB_OIDC_HOST, PROD_ROLE_NAME
 from infra.settings import ACCOUNT_ID, AWS_REGION
 from infra.storage_kind import StorageKind
+from invoicing.ports.services.certificate_scope import DEV_CELCER
 
 STORAGE_ENVIRONMENTS = {
-    AccountKind.DEV: ("dev",),
+    AccountKind.DEV: (DEV_CELCER,),
     AccountKind.PROD: ("production",),
     AccountKind.EVIDENCE: ("certification", "production"),
 }
@@ -49,9 +52,10 @@ KEY_MANAGEMENT_ACTIONS = [
 def execution_policy(account: str, region: str, kind: AccountKind) -> dict[str, object]:
     if not ACCOUNT_ID.fullmatch(account) or not AWS_REGION.fullmatch(region):
         raise ValueError("Bootstrap policy requires a valid AWS account and region")
+    kind = AccountKind(kind)
     environments = STORAGE_ENVIRONMENTS[kind]
     statements = [
-        _storage_statement(account, region, kind),
+        *_storage_statements(account, region, kind),
         _statement(
             ["s3:GetObject", "s3:GetObjectVersion"],
             [
@@ -68,7 +72,7 @@ def execution_policy(account: str, region: str, kind: AccountKind) -> dict[str, 
         statements.extend(
             [
                 _statement(
-                    ["dynamodb:*"],
+                    TABLE_ACTIONS.split() if kind is AccountKind.DEV else ["dynamodb:*"],
                     [
                         f"arn:aws:dynamodb:{region}:{account}:table/invoicing-{environment}"
                         for environment in environments
@@ -81,15 +85,22 @@ def execution_policy(account: str, region: str, kind: AccountKind) -> dict[str, 
     return {"Version": "2012-10-17", "Statement": statements}
 
 
-def _restore_inventory_policy(account: str, kind: AccountKind) -> dict[str, object]:
-    stacks = (DEV_FOUNDATION,) if kind is AccountKind.DEV else PROD_FOUNDATIONS
+def _restore_inventory_policy(account: str, kind: AccountKind) -> CertificationStatement:
+    stacks = (DEV_CELCER_FOUNDATION,) if kind is AccountKind.DEV else PROD_FOUNDATIONS
     return _statement(
         RESTORE_POLICY_ACTIONS,
         [f"arn:aws:iam::{account}:policy/{stack}-RestoreInventoryAccess*" for stack in stacks],
     )
 
 
-def _storage_statement(account: str, region: str, kind: AccountKind) -> dict[str, object]:
+def _storage_statements(
+    account: str, region: str, kind: AccountKind
+) -> Sequence[CertificationStatement]:
+    if kind is AccountKind.DEV:
+        return bucket_grants(
+            lambda purpose: f"arn:aws:s3:::{storage_name(DEV_CELCER, purpose, account, region)}",
+            replicated=False,
+        )
     environments = STORAGE_ENVIRONMENTS[kind]
     purposes = (
         (StorageKind.JOURNAL, StorageKind.FISCAL)
@@ -100,7 +111,7 @@ def _storage_statement(account: str, region: str, kind: AccountKind) -> dict[str
         f"arn:aws:s3:::{storage_name(environment, purpose, account, region)}"
         for environment, purpose in product(environments, purposes)
     ]
-    return _statement(["s3:*"], buckets + [f"{bucket}/*" for bucket in buckets])
+    return [_statement(["s3:*"], buckets + [f"{bucket}/*" for bucket in buckets])]
 
 
 def _identity_resources(account: str, kind: AccountKind) -> list[str]:
@@ -118,7 +129,7 @@ def _identity_resources(account: str, kind: AccountKind) -> list[str]:
     ]
 
 
-def _statement(actions: list[str], resources: list[str]) -> dict[str, object]:
+def _statement(actions: list[str], resources: list[str]) -> CertificationStatement:
     return {"Effect": "Allow", "Action": actions, "Resource": resources}
 
 
