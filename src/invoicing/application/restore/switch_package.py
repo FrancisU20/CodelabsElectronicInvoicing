@@ -4,6 +4,7 @@ from re import fullmatch
 
 from invoicing.application.restore.pilot_binding import PILOT_GENERATION as PILOT_GENERATION
 from invoicing.application.restore.pilot_binding import PILOT_WRITER_KEYS, PilotBinding
+from invoicing.application.restore.pilot_destination import PilotDestination
 from invoicing.application.restore.rehearsal_binding import (
     REHEARSAL_PREFIX,
     WORKER_GENERATION,
@@ -40,6 +41,7 @@ class SwitchPackage:
     binding: RehearsalBinding | None = None
     pilot_issuer: str | None = None
     pilot: PilotBinding | None = None
+    destination: PilotDestination | None = None
 
     @property
     def identity(self) -> str | None:
@@ -49,6 +51,8 @@ class SwitchPackage:
     def require_source(self, source: str, generation_key: str) -> None:
         if self.pilot_issuer and generation_key != PILOT_GENERATION:
             raise ValueError("Unexpected pilot generation key")
+        if self.destination and self.destination.source != source:
+            raise ValueError("Unexpected pilot source table")
         if self.binding is None:
             if source.startswith(REHEARSAL_PREFIX):
                 raise ValueError("Missing rehearsal binding")
@@ -57,7 +61,7 @@ class SwitchPackage:
             raise ValueError("Unexpected rehearsal source or generation key")
 
     def __post_init__(self) -> None:
-        if self.pilot_issuer is None and self.pilot is not None:
+        if self.pilot_issuer is None and (self.pilot or self.destination):
             raise ValueError("Missing pilot issuer")
         if self.pilot_issuer is not None and (
             self.binding
@@ -84,6 +88,12 @@ class SwitchPackage:
             epoch != self.pilot.generation for _, _, epoch in inventory.routes
         ):
             raise ValueError("Unexpected pilot worker generation")
+        if self.pilot and (
+            not self.destination
+            or stream != self.destination.stream
+            or any(table != self.destination.table for _, table, _ in inventory.routes)
+        ):
+            raise ValueError("Unexpected pilot destination")
         if self.binding and (
             stream != self.binding.stream
             or self.binding.workers != self.workers

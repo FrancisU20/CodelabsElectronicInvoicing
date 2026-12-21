@@ -1,8 +1,11 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from aws_cdk import aws_dynamodb as dynamodb
 
 from infra.certification_scope import ENVIRONMENT, STAGE
 from infra.deployment_names import DEV_CELCER_FOUNDATION, PRODUCTION_FOUNDATION
 from infra.foundation_stack import FoundationStack
+from infra.foundation_table import DUE_INDEX
 from infra.production_pilot import ProductionPilot
 from infra.simulator_stack import SimulatorStack
 from infra.stage2_settings import Stage2Settings
@@ -18,6 +21,7 @@ class Stage2Target:
     foundation: FoundationStack
     settings: Stage2Settings
     simulator: SimulatorStack | None = None
+    table: dynamodb.ITable = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         pilot = self.production_pilot
@@ -34,6 +38,30 @@ class Stage2Target:
             self.fiscal != FiscalEnvironment.CERTIFICATION or self.simulator is not None
         ):
             raise ValueError("Certification requires Celcer")
+
+        object.__setattr__(self, "table", self._state_table())
+
+    def _state_table(self) -> dynamodb.ITable:
+        pilot = self.production_pilot
+        base = self.foundation.table
+        if not pilot or not pilot.destination:
+            return base
+        destination = pilot.destination
+        expected = self.foundation.format_arn(
+            partition="aws", service="dynamodb", resource="table", resource_name=destination.table
+        )
+        if destination.table_arn != expected or not base.table_stream_arn:
+            raise ValueError("Unexpected pilot destination account or region")
+        self.foundation.export_value(base.table_name)
+        self.foundation.export_value(base.table_arn)
+        self.foundation.export_value(base.table_stream_arn)
+        return dynamodb.Table.from_table_attributes(
+            self.foundation,
+            "RestoredPilotTable",
+            table_arn=destination.table_arn,
+            table_stream_arn=destination.stream,
+            global_indexes=[DUE_INDEX],
+        )
 
     @property
     def celcer(self) -> bool:

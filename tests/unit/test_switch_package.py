@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from invoicing.adapters.recovery.pilot_permissions import CONTROL_CONDITION
 from invoicing.adapters.recovery.stage2_package import FUNCTION, MAPPING, TABLE, read_package
 from invoicing.adapters.recovery.stage2_topology import Stage2Topology
 from invoicing.application.restore.pilot_binding import PILOT_IDENTITY, PILOT_RUN
@@ -24,9 +25,12 @@ PUBLISHER = "outbox-publisher"
 WORKERS = ("admission-sweeper", "api", PUBLISHER)
 NAMES = (*WORKERS, "ride-generator")
 FUNCTIONS = tuple(PREFIX + name for name in NAMES)
-DESTINATION = "restored"
-STREAM = "destination-stream"
-SOURCE = "source"
+ACCOUNT = "2" * 12
+SOURCE = "invoicing-production"
+DESTINATION = SOURCE + "-restore-" + "a" * 32
+TABLE_ARN = f"arn:aws:dynamodb:us-east-1:{ACCOUNT}:table/{DESTINATION}"
+FUNCTION_PREFIX = f"arn:aws:lambda:us-east-1:{ACCOUNT}:function:"
+STREAM = TABLE_ARN + "/stream/2026-12-20T10:00:00.000"
 GENERATION = "SYNTHETIC_GENERATION"
 LATEST = "$LATEST"
 ROUTES = tuple((name, DESTINATION, 8) for name in WORKERS)
@@ -50,6 +54,7 @@ PILOT_SETTINGS = {
     PILOT_RUN: "a" * 32,
     "FISCAL_ENVIRONMENT": "PRODUCTION",
     "DEPLOYMENT_ENVIRONMENT": "production",
+    "DEPLOYMENT_ACCOUNT": ACCOUNT,
 }
 
 
@@ -64,14 +69,61 @@ def _publisher_mapping() -> dict[str, JsonValue]:
     }
 
 
+def _pilot_access(name: str) -> dict[str, JsonValue]:
+    grant: dict[str, JsonValue] = {
+        "Effect": "Allow",
+        "Resource": TABLE_ARN,
+        "Condition": {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["DOC#*"]}},
+    }
+    rules: list[JsonValue] = [{**grant, "Action": "dynamodb:GetItem"}]
+    if name != "api":
+        rules.extend(
+            [
+                {**grant, "Action": "dynamodb:UpdateItem"},
+                {
+                    "Effect": "Allow",
+                    "Action": "dynamodb:ConditionCheckItem",
+                    "Resource": TABLE_ARN,
+                    "Condition": CONTROL_CONDITION,
+                },
+            ]
+        )
+    if name == PUBLISHER:
+        rules.extend(
+            [
+                {"Effect": "Allow", "Action": "dynamodb:ListStreams", "Resource": "*"},
+                {
+                    "Effect": "Allow",
+                    "Action": [
+                        "dynamodb:DescribeStream",
+                        "dynamodb:GetRecords",
+                        "dynamodb:GetShardIterator",
+                    ],
+                    "Resource": STREAM,
+                },
+            ]
+        )
+    return {
+        name + "Role": {"Type": "AWS::IAM::Role", "Properties": {"RoleName": PREFIX + name}},
+        name + "Policy": {
+            "Type": "AWS::IAM::Policy",
+            "Properties": {
+                "Roles": [{"Ref": name + "Role"}],
+                "PolicyDocument": {"Statement": rules},
+            },
+        },
+    }
+
+
 def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
     settings = PILOT_SETTINGS if pilot else {}
-    stream = {"Fn::ImportValue": "SourceStreamArn"}
+    stream = STREAM if pilot else {"Fn::ImportValue": "SourceStreamArn"}
     functions = {
         name: {
             "Type": FUNCTION,
             "Properties": {
                 "FunctionName": PREFIX + name,
+                "Role": {"Fn::GetAtt": [name + "Role", "Arn"]},
                 "Environment": {
                     "Variables": {
                         TABLE: DESTINATION,
@@ -93,7 +145,8 @@ def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
             "EventSourceArn": stream,
         },
     }
-    return dumps({"Resources": {**functions, "mapping": mapping}}).encode()
+    access = {key: value for name in WORKERS if pilot for key, value in _pilot_access(name).items()}
+    return dumps({"Resources": {**functions, **access, "mapping": mapping}}).encode()
 
 
 def _functions(names: tuple[str, ...], stream: str, *, pilot: bool = False) -> Mock:
@@ -110,7 +163,7 @@ def _functions(names: tuple[str, ...], stream: str, *, pilot: bool = False) -> M
             "EventSourceMappings": [
                 {
                     "EventSourceArn": stream,
-                    "FunctionArn": PREFIX + PUBLISHER,
+                    "FunctionArn": (FUNCTION_PREFIX if pilot else "") + PREFIX + PUBLISHER,
                     "State": "Enabled",
                     **(_publisher_mapping() if pilot else {}),
                 }
@@ -124,7 +177,8 @@ def _functions(names: tuple[str, ...], stream: str, *, pilot: bool = False) -> M
     client.get_function_configuration.side_effect = [
         {
             "FunctionName": name,
-            "FunctionArn": name,
+            "FunctionArn": (FUNCTION_PREFIX if pilot else "") + name,
+            "Role": f"arn:aws:iam::{ACCOUNT}:role/{name}",
             "Version": LATEST,
             "State": "Active",
             "LastUpdateStatus": "Successful",
@@ -326,3 +380,69 @@ def test_pilot_topology_rejects_filter_loss_after_package_approval() -> None:
     topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
     with pytest.raises(ValueError, match="live stream mapping"):
         topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)
+
+
+def test_pilot_rejects_a_consumer_left_on_the_source_stream() -> None:
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
+    pages = client.get_paginator("list_event_source_mappings").paginate.return_value
+    pages[0]["EventSourceMappings"].append(
+        {
+            "EventSourceArn": STREAM.replace(DESTINATION, SOURCE),
+            "FunctionArn": "other",
+            "State": "Enabled",
+        }
+    )
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    with pytest.raises(ValueError, match="live stream mapping"):
+        topology.verify(
+            read_package(_template(pilot=True), PREFIX), SOURCE, INVENTORY, PILOT_GENERATION
+        )
+
+
+def test_pilot_rejects_a_new_stream_on_the_same_table() -> None:
+    package = read_package(_template(pilot=True), PREFIX)
+    changed = replace(INVENTORY, streams=((STREAM.replace(".000", ".001"), ROUTES[-1]),))
+    with pytest.raises(ValueError, match="pilot destination"):
+        package.require_routes(changed)
+
+
+@pytest.mark.parametrize("fault", ["managed", "guard", "reader"])
+def test_pilot_package_rejects_drift_in_worker_access(fault: str) -> None:
+    template = loads(_template(pilot=True))
+    resources = template["Resources"]
+    rules = resources[PUBLISHER + "Policy"]["Properties"]["PolicyDocument"]["Statement"]
+    if fault == "managed":
+        resources[PUBLISHER + "Role"]["Properties"]["ManagedPolicyArns"] = ["unexpected"]
+    elif fault == "guard":
+        guard = next(rule for rule in rules if rule["Action"] == "dynamodb:ConditionCheckItem")
+        del guard["Condition"]["ForAnyValue:StringEquals"]
+    else:
+        reader = resources["apiPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+        reader.append(next(rule for rule in rules if rule["Action"] == "dynamodb:UpdateItem"))
+    with pytest.raises(ValueError, match="pilot"):
+        read_package(dumps(template).encode(), PREFIX)
+
+
+def test_pilot_topology_rejects_reassigned_publisher_role() -> None:
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
+    workers = list(client.get_function_configuration.side_effect)
+    workers[WORKERS.index(PUBLISHER)]["Role"] = workers[WORKERS.index("api")]["Role"]
+    client.get_function_configuration.side_effect = workers
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    with pytest.raises(ValueError, match="pilot recovery route"):
+        topology.verify(
+            read_package(_template(pilot=True), PREFIX), SOURCE, INVENTORY, PILOT_GENERATION
+        )
+
+
+@pytest.mark.parametrize("partition", [None, "RESTORE#CONTROL", "REST*"])
+def test_pilot_rejects_writers_that_can_change_their_own_control(partition: str | None) -> None:
+    template = loads(_template(pilot=True))
+    policy = template["Resources"][PUBLISHER + "Policy"]["Properties"]["PolicyDocument"]
+    write = next(rule for rule in policy["Statement"] if rule["Action"] == "dynamodb:UpdateItem")
+    if partition is None:
+        del write["Condition"]
+    else:
+        write["Condition"]["ForAllValues:StringLike"]["dynamodb:LeadingKeys"] = [partition]
+    with pytest.raises(ValueError, match="pilot table partitions"):
+        read_package(dumps(template).encode(), PREFIX)

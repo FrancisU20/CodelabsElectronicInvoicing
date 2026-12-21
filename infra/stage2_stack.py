@@ -173,7 +173,7 @@ class Stage2Stack(Stack):
         scope = TemplateScope(target.fiscal, issuer)
         permit_template_publisher(function, target, scope)
         if target.celcer or pilot:
-            permit_template_reader(delivery, target.foundation, scope)
+            permit_template_reader(delivery, target, scope)
             delivery.add_environment(PUBLISHER_ISSUER, issuer)
         endpoint = function.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
         if target.celcer or pilot:
@@ -209,7 +209,7 @@ class Stage2Stack(Stack):
     ) -> None:
         publisher = functions["outbox-publisher"]
         if target.celcer or target.production_pilot:
-            stream = target.foundation.table.table_stream_arn
+            stream = target.table.table_stream_arn
             if not stream:
                 raise ValueError("Missing table stream")
             publisher.add_environment(CELCER_STREAM if target.celcer else PILOT_STREAM, stream)
@@ -218,7 +218,7 @@ class Stage2Stack(Stack):
         )
         publisher.add_event_source(
             sources.DynamoEventSource(
-                target.foundation.table,
+                target.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
                 enabled=target.interactive,
                 batch_size=10,
@@ -447,7 +447,7 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         "FISCAL_ENVIRONMENT": target.fiscal,
         "DEPLOYMENT_ENVIRONMENT": target.name,
         "DEPLOYMENT_ACCOUNT": foundation.account,
-        "STATE_TABLE": foundation.table.table_name,
+        "STATE_TABLE": target.table.table_name,
         "JOURNAL_BUCKET": foundation.buckets[StorageKind.JOURNAL].bucket_name,
         "FISCAL_BUCKET": foundation.buckets[StorageKind.FISCAL].bucket_name,
         "BREVO_CREDIT_CAPACITY": str(target.credit_capacity),

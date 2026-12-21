@@ -12,7 +12,7 @@ La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la res
 |---|---|---|
 | C082 | Parcial | Desarrollo verificó la carga funcional y los accesos con caché fría en memoria. Operaciones debe medir recursos, cuotas y costo atribuible en aislamiento. La conciliación de la factura de AWS continúa después del lanzamiento. |
 | C087 | Parcial | Dos copias desde el mismo instante con contenido e índice íntegros. Falta ejecutar T5.15 con conciliación y reversión del servicio. Se mantiene el [ADR 013](../architecture/decisions/dev_celcer.md). |
-| C088 | Parcial | DynamoDB rechazó siete escrituras del ensayo de recuperación en dev. El piloto incorporó el control a 64 solicitudes comprobadas en local. Faltan drenaje, conciliación, cambio y retorno de la API desplegada. |
+| C088 | Parcial | DynamoDB rechazó siete escrituras del ensayo de recuperación en dev. El piloto protegió 64 solicitudes en local y rechazó 81 permisos desviados. El cambio y la evaluación del retorno pasaron con las 18 funciones en local. Faltan drenaje, conciliación, cambio y retorno de la API desplegada. |
 | C089 | Parcial | Medidos los tiempos de restauración y la pérdida al corte en DynamoDB. Faltan RPO y RTO del servicio con efectos conciliados. |
 | C090 | Parcial | Destinos corregidos y verificados. Faltan las reglas efectivas en origen, una versión replicada y su recuperación. |
 | C103 | Parcial | Los tres consumidores requieren la ruta de pausa en la plantilla. Falta verificar en el canal del piloto remitente, cuotas, permisos, credenciales de contingencia, eventos y entrega. |
@@ -132,18 +132,31 @@ En `e41888f`, las generaciones 8 y 9 de cada uno de los 16 perfiles con escritur
 - Con el paquete sintetizado de 18 funciones con tabla y lectores locales, se aceptaron el cambio y la evaluación de retorno válidos. Ambas operaciones rechazaron el publicador deshabilitado y las cuatro desviaciones del cuadro anterior. La comparación de 16 plantillas, excluyendo el código empaquetado, solo encontró dos variables en las 18 funciones del piloto y el permiso transaccional de comprobación en sus 16 roles escritores. La API y el firmante conservan solo lectura. El control previo sigue indicando `erp-write-closed`.
 - El costo marginal modelado es USD 0,00670 por mil documentos si se mantienen las 13.937 transacciones por 520 documentos de P-15. Se aplican dos unidades de lectura por condición a USD 0,125 por millón según el [modelo de costo](issue-259-volume-cost.md). Quedan fuera reintentos y cambios de capacidad bajo concurrencia. No se han medido latencia ni contención de esa fila bajo carga real.
 
-**Pendiente para C088.** El [procedimiento](../runbooks/restore.md) requiere que Operaciones prepare el control y transfiera la escritura bajo pausa. El CDK del piloto sigue vinculado a la tabla de fundación. Para operar una copia debe verificarse la vinculación de su tabla, índice y stream y de sus permisos efectivos. Operaciones debe validar el lector y el inventario del piloto, demostrar la pausa y el drenaje de esos escritores, comprobar las rutas de Lambda y Streams, y conciliar colas, publicaciones y efectos antes de reabrir. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y no corresponde al piloto. Quedan sin medir el tiempo de recuperación y la pérdida del servicio completo.
+### C088 · Ruta de la tabla restaurada en local
+
+En `d97d002`, modificar solo `STATE_TABLE` en las 18 funciones dejaba las políticas y el stream en el origen. La preparación y la lectura del paquete lo aceptaban. El [ADR 015](../architecture/decisions/production_pilot.md) vincula ahora tabla, índice y stream mediante una única referencia. Se usaron cuentas ficticias, clientes inyectados y el orquestador de recuperación. No hubo operaciones de AWS en esta ampliación.
+
+| Comprobación | Resultado local |
+|---|---|
+| Síntesis | Cinco configuraciones de ocho plantillas. El perfil predeterminado y el piloto base conservaron sus recursos al excluir los archivos de código. La copia mantuvo los 223 recursos de Stage 2. Cambiaron las referencias en 18 funciones y 18 políticas y se reemplazó la asignación del publicador. Se conservaron las salidas de la fundación. |
+| Permisos | Al desviar un recurso por vez al origen, se rechazaron las 81 variantes de tabla, índice o stream. La regla de listado de streams del publicador conserva su alcance previo. Se exige la condición transaccional para los 16 escritores. La API y el firmante conservan solo lectura. |
+| Protección del control | Las 96 variantes de permisos indebidos se rechazaron. Para cada uno de los 16 roles se probó una política administrada en el rol, una adjunta desde otro recurso, la falta de la condición de control, una escritura sobre el propio control, una escritura global y una con comodín que abarcaba el control. También se rechazó la escritura desde un lector. |
+| Cambio y evaluación de retorno | Con las 18 funciones y sus roles, el orquestador aceptó ambos casos válidos. Rechazó en ambas operaciones las 13 desviaciones individuales. Siete afectaban al publicador, al filtro, al inicio, a la respuesta parcial, al ambiente, al consumidor residual o al rol. Seis afectaban a la pausa de admisión o barrido, a los escritores anteriores o a los eventos sin publicar, con un valor positivo o desconocido para estos dos contadores. |
+| Paquete de vuelta | El origen de generación 7 y la copia de generación 8 tenían identidades y ejecuciones distintas. La plantilla de vuelta conservó la identidad y ejecución del origen con generación 9. El acceso de escritura del ERP siguió cerrado. |
+
+**Pendiente para C088.** Operaciones debe aplicar el [procedimiento](../runbooks/restore.md) bajo pausa autorizada, acreditar el inventario y los permisos efectivos, medir el drenaje de las funciones, verificar las rutas desplegadas y conciliar colas, publicaciones y efectos antes de reabrir. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y no corresponde al piloto. Quedan sin medir el tiempo de recuperación y la pérdida del servicio completo.
 
 ## Pruebas y aceptación
 
 | Verificación | Resultado |
 |---|---|
-| Guard, Ruff y formato | Sin hallazgos. 1.002 archivos con formato correcto en la revisión final |
-| Mypy | Sin errores en 494 archivos de src y 775 del conjunto de CI |
+| Guard, Ruff y formato | Sin hallazgos. 1.005 archivos con formato correcto en la revisión final |
+| Mypy | Sin errores en 497 archivos de src y 778 del conjunto de CI |
 | Paquete y síntesis | Distribución y rueda generadas. CDK con cuentas ficticias, 223 recursos en la aplicación piloto, 18 trabajadores con tabla y uno sin ella. Ocho plantillas predeterminadas sin diferencias de recursos al excluir el paquete de funciones |
-| Pruebas sin integración | Dos ejecuciones con 1.846 aprobadas y 37 excluidas cada una. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
+| Pruebas sin integración | QA y la ejecución local del comando de CI aprobaron 1.862 pruebas cada uno. Se excluyeron 37 de integración. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
+| Compatibilidad del verificador | La primera ejecución de QA detectó dos cambios en el mensaje de rechazo de un paquete de ensayo sin vinculación. Se conservó el error original. Ambas pruebas pasaron sin modificarlas. |
 | Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. La ampliación de generación superó 165 casos específicos. El cambio inicial de C088 superó 199 casos de recuperación, entorno y preparación. Las pruebas detectaron las tres omisiones introducidas por separado en memoria, correspondientes a la generación, la tabla de aplicación y el control de origen |
-| Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. La ampliación de C088 se revisó nuevamente tras comprobar la lectura de controles y el límite numérico de generación |
+| Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. La ampliación de C088 se revisó nuevamente tras comprobar la lectura de controles y el límite numérico de generación. El dictamen local de la ruta fue favorable después de rechazar políticas adicionales, pérdida de la condición transaccional, cambio de rol y escrituras sobre el propio control |
 
 ### P-15 en memoria
 

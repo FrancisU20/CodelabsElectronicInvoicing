@@ -1,5 +1,5 @@
 from argparse import ArgumentParser
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 from re import fullmatch
 
@@ -10,7 +10,7 @@ from infra.pilot_api import BREVO_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
 from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
-from invoicing.adapters.recovery.stage2_package import pilot_stream_matches
+from invoicing.adapters.recovery.stage2_package import pilot_stream_matches, read_package
 from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_binding
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
@@ -66,6 +66,8 @@ def _mapped(template: Template, name: str, worker: str) -> bool:
             variables.get(PILOT_STREAM) != origin or not pilot_stream_matches(properties)
         ):
             return False
+        if isinstance(origin, str):
+            return PILOT_ISSUER in variables
         match origin:
             case {"Fn::ImportValue": str(stream)}:
                 return (
@@ -320,6 +322,14 @@ def _has_contingency(template: Template) -> bool:
     )
 
 
+def _valid_pilot_route(template: Template) -> bool:
+    try:
+        package = read_package(dumps(template.to_json()).encode(), WORKER_PREFIX)
+    except (ValueError, KeyError, TypeError):
+        return False
+    return package.pilot is not None
+
+
 def blockers(template: Template) -> tuple[str, ...]:
     missing = [
         name for name in ("api", "signer", CUSTODY.component) if _worker(template, name) is None
@@ -328,6 +338,7 @@ def blockers(template: Template) -> tuple[str, ...]:
     checks = {
         "erp-audience": _has_audience(template),
         "pilot-issuer": not _prepared(template) or _same_issuer(template),
+        "pilot-route": not _prepared(template) or _valid_pilot_route(template),
         "mail-contingency": _has_contingency(template),
     }
     closed = ("erp-write-closed",) if _prepared(template) else ()

@@ -6,6 +6,7 @@ import pytest
 
 from invoicing.application.restore.mail_reopening import MailReopening
 from invoicing.application.restore.pilot_binding import CONTROL, PilotBinding
+from invoicing.application.restore.pilot_destination import PilotDestination
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PILOT_GENERATION, SwitchPackage
@@ -28,6 +29,7 @@ API = ("api", DESTINATION, 8)
 SWEEPER = ("admission-sweeper", DESTINATION, 8)
 PUBLISHER = ("outbox-publisher", DESTINATION, 8)
 DESTINATION_STREAM = ("destination-stream", PUBLISHER)
+PILOT_DESTINATION = PilotDestination(DESTINATION, DESTINATION_STREAM[0])
 SOURCE_STREAM = ("source-stream", PUBLISHER)
 TARGET = SwitchInventory(
     routes=(API, SWEEPER, PUBLISHER),
@@ -456,7 +458,7 @@ def test_pilot_rechecks_recovery_group_on_resume_and_return(
     rig.tables.identity = "b" * 64
     writer = PilotBinding(rig.tables.identity, RUN.run_id.hex, 8)
     _prepare_pilot_controls(rig, writer)
-    package = replace(PACKAGE, pilot_issuer=issuer, pilot=writer)
+    package = replace(PACKAGE, pilot_issuer=issuer, pilot=writer, destination=PILOT_DESTINATION)
     plan = SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
     rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot(issuer)
     worker.switch(rig.cut.recovery, plan, lambda: TARGET, approval_digest=APPROVAL)
@@ -484,7 +486,7 @@ def test_pilot_switch_rejects_unrelated_writer_before_approval(
         "a" * 32 if wrong_run else RUN.run_id.hex,
         8,
     )
-    package = replace(PACKAGE, pilot_issuer="pilot", pilot=binding)
+    package = replace(PACKAGE, pilot_issuer="pilot", pilot=binding, destination=PILOT_DESTINATION)
     observe = Mock()
     plan = SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
     with pytest.raises(ValueError, match="writer run|table identity"):
@@ -503,7 +505,7 @@ def _pilot_plan(rig: IngressRig) -> SwitchPlan:
     rig.tables.identity = "b" * 64
     rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot("pilot")
     writer = PilotBinding(rig.tables.identity, RUN.run_id.hex, 8)
-    package = replace(PACKAGE, pilot_issuer="pilot", pilot=writer)
+    package = replace(PACKAGE, pilot_issuer="pilot", pilot=writer, destination=PILOT_DESTINATION)
     _prepare_pilot_controls(rig, writer)
     return SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
 

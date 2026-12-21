@@ -1,5 +1,5 @@
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -124,7 +124,7 @@ class Stage2Topology:
             if package.binding:
                 self._require_rehearsal_function(package.binding, function, name in names)
             if name in workers and (package.pilot_issuer or PILOT_KEYS.intersection(variables)):
-                _require_pilot_route(variables, package, name == self.prefix + PUBLISHER, inventory)
+                _require_pilot_route(function, package, name == self.prefix + PUBLISHER, inventory)
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
@@ -160,6 +160,17 @@ class Stage2Topology:
         queue_prefix = package.binding.queue_prefix if package.binding else ""
         watched = consumers or (publisher,)
         qualified = tuple(consumer + ":" for consumer in watched)
+        destination = package.destination
+        prefixes = (
+            (
+                destination.table_arn + "/stream/",
+                destination.table_arn.removesuffix(destination.table)
+                + destination.source
+                + "/stream/",
+            )
+            if destination
+            else ()
+        )
         matches = [
             (
                 entry.get("EventSourceArn"),
@@ -170,6 +181,7 @@ class Stage2Topology:
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]
             if entry.get("EventSourceArn") == stream
+            or entry.get("EventSourceArn", "").startswith(prefixes)
             or (
                 queue_prefix
                 and (
@@ -197,16 +209,24 @@ def _mapping_matches(
 
 
 def _require_pilot_route(
-    variables: Mapping[str, str],
+    function: "FunctionConfigurationResponseTypeDef",
     package: SwitchPackage,
     publisher: bool,
     inventory: SwitchInventory,
 ) -> None:
+    if not package.destination:
+        raise ValueError("Missing pilot destination")
+    region, account = package.destination.stream.split(":")[3:5]
+    name = function["FunctionName"]
+    variables = function.get("Environment", {}).get("Variables", {})
     issuer = package.pilot_issuer
     if (
         not issuer
         or variables.get(PILOT_ISSUER) != issuer
         or pilot_worker_binding(variables) != package.pilot
+        or variables.get("DEPLOYMENT_ACCOUNT") != account
+        or function.get("Role") != f"arn:aws:iam::{account}:role/{name}"
+        or function.get("FunctionArn") != f"arn:aws:lambda:{region}:{account}:function:{name}"
         or not BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
         or (publisher and variables.get(PILOT_STREAM) != inventory.streams[0][0])
     ):

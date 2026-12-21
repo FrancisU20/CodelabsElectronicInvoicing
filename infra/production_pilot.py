@@ -1,8 +1,10 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from re import fullmatch
 from typing import Self
 
+from invoicing.adapters.recovery.pilot_route import restored_destination
 from invoicing.application.restore.pilot_binding import PilotBinding
+from invoicing.application.restore.pilot_destination import PilotDestination
 from invoicing.domain.invoice.delivery_recipient import DELIVERY_EMAIL, delivery_recipient
 
 PUBLISHER_PATTERN = (
@@ -18,6 +20,8 @@ class ProductionPilot:
     sender: str
     publisher_role: str
     writer: PilotBinding
+    restored_stream_arn: str | None = None
+    destination: PilotDestination | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         if not all(
@@ -29,6 +33,9 @@ class ProductionPilot:
             raise ValueError("Invalid production publisher role")
         if not delivery_recipient({DELIVERY_EMAIL: self.sender}):
             raise ValueError("Invalid pilot sender")
+        if self.restored_stream_arn is not None:
+            destination = restored_destination(self.restored_stream_arn, self.writer)
+            object.__setattr__(self, "destination", destination)
 
     @classmethod
     def read(cls, value: object) -> Self | None:
@@ -44,7 +51,13 @@ class ProductionPilot:
                 "tableIdentity": str(identity),
                 "writerRun": str(run),
                 **additional,
-            } if not additional:
-                return cls(issuer, tenant, sender, role, PilotBinding(identity, run, generation))
+            }:
+                writer = PilotBinding(identity, run, generation)
+                if not additional:
+                    return cls(issuer, tenant, sender, role, writer)
+                stream = additional.get("restoredStreamArn")
+                if len(additional) != 1 or not isinstance(stream, str):
+                    raise ValueError("Invalid production pilot destination")
+                return cls(issuer, tenant, sender, role, writer, stream)
             case _:
                 raise ValueError("Invalid production pilot settings")
