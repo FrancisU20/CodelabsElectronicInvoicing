@@ -3,14 +3,15 @@ from hashlib import sha256
 from json import loads
 
 from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
+from invoicing.application.restore.pilot_binding import PilotBinding
 from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
 from invoicing.application.restore.switch_package import (
-    PILOT_GENERATION,
     PILOT_ISSUER,
+    PILOT_KEYS,
     PILOT_STREAM,
     PUBLISHER,
     SwitchPackage,
-    pilot_worker_generation,
+    pilot_worker_binding,
 )
 from invoicing.domain.hashing.canonical_json import JsonValue, json_object
 from invoicing.domain.states.intent_status import IntentStatus
@@ -96,43 +97,38 @@ def read_package(
         raise ValueError("Unexpected package stream mapping")
     if prefix == REHEARSAL_PREFIX and binding is None:
         raise ValueError("Missing rehearsal binding")
-    issuer, generation = _pilot_binding(definitions, publisher, streams[0]["EventSourceArn"])
+    issuer, pilot = _pilot_binding(definitions, publisher, streams[0]["EventSourceArn"])
     if issuer and (streams[0].get("Enabled") is not True or not pilot_stream_matches(streams[0])):
         raise ValueError("Invalid pilot stream mapping")
-    return SwitchPackage(
-        sha256(template).hexdigest(), stateful, unbound, binding, issuer, generation
-    )
+    return SwitchPackage(sha256(template).hexdigest(), stateful, unbound, binding, issuer, pilot)
 
 
 def _pilot_binding(
     definitions: dict[str, dict[str, JsonValue]], publisher_name: str, stream: JsonValue
-) -> tuple[str | None, int | None]:
+) -> tuple[str | None, PilotBinding | None]:
     environments = {
         logical: _mapping(_mapping(properties.get("Environment", {})).get("Variables", {}))
         for logical, properties in definitions.items()
     }
-    if not any(
-        {PILOT_ISSUER, PILOT_STREAM, PILOT_GENERATION}.intersection(settings)
-        for settings in environments.values()
-    ):
+    if not any(PILOT_KEYS.intersection(settings) for settings in environments.values()):
         return None, None
     publisher = environments[publisher_name]
     issuer = publisher.get(PILOT_ISSUER)
-    generation = pilot_worker_generation(publisher)
+    pilot = pilot_worker_binding(publisher)
     if (
-        generation is None
+        pilot is None
         or not isinstance(issuer, str)
         or publisher.get(PILOT_STREAM) != stream
         or any(
             settings.get(PILOT_ISSUER) != issuer
-            or pilot_worker_generation(settings) != generation
+            or pilot_worker_binding(settings) != pilot
             or not BulkRecoveryGroups.matches_pilot(issuer, settings.get(BULK_RECOVERY_GROUPS))
             for settings in environments.values()
             if settings.get(TABLE)
         )
     ):
         raise ValueError("Invalid pilot recovery package")
-    return issuer, generation
+    return issuer, pilot
 
 
 def _resources(resources: dict[str, JsonValue], kind: str) -> dict[str, dict[str, JsonValue]]:

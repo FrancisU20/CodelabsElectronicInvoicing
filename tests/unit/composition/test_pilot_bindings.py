@@ -4,10 +4,12 @@ from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+from botocore.exceptions import ClientError
 
 from invoicing.adapters.email.brevo_email_sender import BrevoEmailSender
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.restore.pilot_binding import PILOT_IDENTITY, PILOT_RUN
 from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER
 from invoicing.composition import reactivate_issuer_mail
@@ -33,6 +35,7 @@ from invoicing.ports.services.email_send_status import EmailSendStatus
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_put import StatePut
 from tests.fakes.memory_object_store import MemoryObjectStore
 
 pytestmark = pytest.mark.arch("§1.1 §9 §10.2")
@@ -45,6 +48,8 @@ def _bindings(component: str) -> dict[str, str]:
     return {
         PILOT_ISSUER: ISSUER,
         PILOT_GENERATION: "8",
+        PILOT_IDENTITY: "b" * 64,
+        PILOT_RUN: "a" * 32,
         BULK_RECOVERY_GROUPS: dumps([sha256(ISSUER.encode()).hexdigest(), None, None, None]),
         "DEPLOYMENT_ENVIRONMENT": PRODUCTION,
         "FISCAL_ENVIRONMENT": FiscalEnvironment.PRODUCTION,
@@ -90,6 +95,10 @@ def test_pilot_checks_each_event_against_the_current_source_after_restore(stream
         ("JOURNAL_BUCKET", "foreign"),
         ("DELIVERY_QUEUE", "foreign"),
         (PILOT_GENERATION, "08"),
+        (PILOT_GENERATION, "9" * 39),
+        (PILOT_RUN, "0" * 32),
+        (PILOT_IDENTITY, ""),
+        ("STATE_TABLE", TABLE + "-restore-" + "c" * 32),
     ],
 )
 def test_pilot_rejects_crossed_resources_before_io(key: str, value: str) -> None:
@@ -206,3 +215,39 @@ def test_mail_reactivation_rejects_another_issuer_before_reputation_access() -> 
     ):
         reactivate_issuer_mail.handler({"issuerId": "other", "reason": "verified"}, None)
     reputation.assert_not_called()
+
+
+@pytest.mark.arch("§7.4")
+@pytest.mark.parametrize("restored", [False, True])
+def test_pilot_write_checks_the_approved_table_and_generation_atomically(restored: bool) -> None:
+    settings = _bindings("authorization-poller")
+    if restored:
+        settings["STATE_TABLE"] += "-restore-" + settings[PILOT_RUN]
+    with patch("invoicing.composition.runtime.Session") as session:
+        runtime = Runtime(settings)
+        client = session.return_value.client.return_value
+        client.exceptions.TransactionCanceledException = ClientError
+        client.transact_write_items.side_effect = ClientError(
+            {"CancellationReasons": [{"Code": "None"}, {"Code": "ConditionalCheckFailed"}]},
+            "TransactWriteItems",
+        )
+        with pytest.raises(RuntimeError, match="Unverified pilot writer"):
+            runtime.store.transact((StatePut(StateItem(StateKey("DOC#test", "HEADER"), {})),))
+    assert runtime.store.transaction_limit == 99 and not runtime.store.deferred_feed
+    write, guard = client.transact_write_items.call_args.kwargs["TransactItems"]
+    check = guard["ConditionCheck"]
+    assert check["TableName"] == write["Put"]["TableName"] == settings["STATE_TABLE"]
+    assert check["Key"] == {"PK": {"S": "RESTORE#CONTROL"}, "SK": {"S": "WRITER"}}
+    assert dict(
+        zip(
+            check["ExpressionAttributeNames"].values(),
+            check["ExpressionAttributeValues"].values(),
+            strict=True,
+        )
+    ) == {
+        "tableIdentity": {"S": settings[PILOT_IDENTITY]},
+        "runId": {"S": settings[PILOT_RUN]},
+        "workerGeneration": {"N": "8"},
+        "enabled": {"BOOL": True},
+        "applicationTable": {"S": settings["STATE_TABLE"]},
+    }

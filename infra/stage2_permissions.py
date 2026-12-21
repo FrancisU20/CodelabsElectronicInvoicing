@@ -10,6 +10,7 @@ from infra.signer_certificate_access import ISSUER_TAG, create_certificate_acces
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
 from infra.stage2_target import Stage2Target
 from infra.state_access import (
+    CHECK,
     CUSTODY,
     FEED,
     GET,
@@ -20,6 +21,7 @@ from infra.state_access import (
     worker_access,
 )
 from infra.storage_kind import StorageKind
+from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.ports.services.certificate_scope import password_path
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
@@ -48,6 +50,10 @@ def permit_data(
     tuple(map(lambda pair: _table(pair[1], foundation, pair[0], fiscal), grants.items()))
     tuple(map(lambda pair: _evidence(pair[1], foundation, pair[0]), grants.items()))
     if preparing:
+        writers = (
+            function for name, function in grants.items() if name not in {"read-api", "signer"}
+        )
+        tuple(map(lambda worker: _permit_writer_check(worker, foundation), writers))
         _partition_access(
             functions["reconciler"],
             foundation.table.table_arn,
@@ -114,9 +120,16 @@ def permit_template_reader(
     )
 
 
+def _permit_writer_check(function: lambda_.Function, foundation: FoundationStack) -> None:
+    _partition_access(function, foundation.table.table_arn, CHECK, (CONTROL.partition_key,))
+
+
 def permit_template_publisher(
-    function: lambda_.Function, foundation: FoundationStack, scope: TemplateScope
+    function: lambda_.Function, target: Stage2Target, scope: TemplateScope
 ) -> None:
+    foundation = target.foundation
+    if target.production_pilot:
+        _permit_writer_check(function, foundation)
     key = scope.key("OWNER").partition_key
     function.add_to_role_policy(
         iam.PolicyStatement(

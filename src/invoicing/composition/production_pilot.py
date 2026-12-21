@@ -5,7 +5,7 @@ from invoicing.application.delivery.dev_ses_settings import (
     DEV_SES_CONFIGURATION_SET,
     DEV_SES_PROFILE,
 )
-from invoicing.application.restore.switch_package import PILOT_GENERATION, pilot_worker_generation
+from invoicing.application.restore.pilot_binding import PILOT_WRITER_KEYS
 from invoicing.application.restore.switch_package import PILOT_ISSUER as PILOT_ISSUER
 from invoicing.application.restore.switch_package import PILOT_STREAM as PILOT_STREAM
 from invoicing.application.restore.switch_package import PRODUCTION as PRODUCTION
@@ -18,7 +18,7 @@ SEND_PARAMETER = "/invoicing/production/email/brevo-send-key"
 TABLE = f"invoicing-{PRODUCTION}"
 PREFIX = f"{TABLE}-"
 PILOT_SETTINGS = {
-    PILOT_GENERATION,
+    *PILOT_WRITER_KEYS,
     PILOT_STREAM,
     SES_CONFIGURATION,
     SES_SENDER,
@@ -39,11 +39,9 @@ def require_pilot(settings: Mapping[str, str]) -> None:
             raise ValueError("Missing production pilot issuer")
         return
     if (
-        pilot_worker_generation(settings) is None
-        or EXCLUDED.intersection(settings)
+        EXCLUDED.intersection(settings)
         or not fullmatch("[A-Za-z0-9_-]{1,80}", settings[PILOT_ISSUER])
         or not fullmatch("[0-9]{12}", settings["DEPLOYMENT_ACCOUNT"])
         or not settings["AWS_LAMBDA_FUNCTION_NAME"].startswith(PREFIX)
-        or not fullmatch(TABLE + r"(?:-restore-[a-f0-9]{32})*", settings["STATE_TABLE"])
     ):
         raise ValueError("Invalid production pilot environment")

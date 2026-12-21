@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from re import fullmatch
 from typing import Self
 
+from invoicing.application.restore.pilot_binding import PilotBinding
 from invoicing.domain.invoice.delivery_recipient import DELIVERY_EMAIL, delivery_recipient
 
 PUBLISHER_PATTERN = (
@@ -16,11 +17,9 @@ class ProductionPilot:
     tenant: str
     sender: str
     publisher_role: str
-    worker_generation: int
+    writer: PilotBinding
 
     def __post_init__(self) -> None:
-        if type(self.worker_generation) is not int or self.worker_generation < 1:
-            raise ValueError("Expected a positive pilot worker generation")
         if not all(
             fullmatch(r"[A-Za-z0-9_-]{1,80}", identifier)
             for identifier in (self.issuer, self.tenant)
@@ -42,8 +41,10 @@ class ProductionPilot:
                 "sender": str(sender),
                 "publisherRoleArn": str(role),
                 "workerGeneration": int(generation),
+                "tableIdentity": str(identity),
+                "writerRun": str(run),
                 **additional,
             } if not additional:
-                return cls(issuer, tenant, sender, role, generation)
+                return cls(issuer, tenant, sender, role, PilotBinding(identity, run, generation))
             case _:
                 raise ValueError("Invalid production pilot settings")

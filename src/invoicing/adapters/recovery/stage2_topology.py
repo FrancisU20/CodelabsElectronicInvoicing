@@ -15,12 +15,12 @@ from invoicing.application.restore.rehearsal_binding import (
 )
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import (
-    PILOT_GENERATION,
     PILOT_ISSUER,
+    PILOT_KEYS,
     PILOT_STREAM,
     PUBLISHER,
     SwitchPackage,
-    pilot_worker_generation,
+    pilot_worker_binding,
 )
 from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
@@ -123,13 +123,8 @@ class Stage2Topology:
             target = variables.get(TABLE, "")
             if package.binding:
                 self._require_rehearsal_function(package.binding, function, name in names)
-            if name in workers and (
-                package.pilot_issuer
-                or {PILOT_ISSUER, PILOT_STREAM, PILOT_GENERATION}.intersection(variables)
-            ):
-                _require_pilot_route(
-                    variables, package.pilot_issuer, name == self.prefix + PUBLISHER, inventory
-                )
+            if name in workers and (package.pilot_issuer or PILOT_KEYS.intersection(variables)):
+                _require_pilot_route(variables, package, name == self.prefix + PUBLISHER, inventory)
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
@@ -202,12 +197,16 @@ def _mapping_matches(
 
 
 def _require_pilot_route(
-    variables: Mapping[str, str], issuer: str | None, publisher: bool, inventory: SwitchInventory
+    variables: Mapping[str, str],
+    package: SwitchPackage,
+    publisher: bool,
+    inventory: SwitchInventory,
 ) -> None:
+    issuer = package.pilot_issuer
     if (
         not issuer
         or variables.get(PILOT_ISSUER) != issuer
-        or pilot_worker_generation(variables) is None
+        or pilot_worker_binding(variables) != package.pilot
         or not BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
         or (publisher and variables.get(PILOT_STREAM) != inventory.streams[0][0])
     ):

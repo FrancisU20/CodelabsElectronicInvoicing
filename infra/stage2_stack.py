@@ -44,7 +44,7 @@ from infra.storage_kind import StorageKind
 from invoicing.adapters.recovery.stage2_package import pending_intent_pattern
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.feed.pending_feed import GROUP, PARTITION
-from invoicing.application.restore.switch_package import PILOT_GENERATION
+from invoicing.application.restore.pilot_binding import PILOT_GENERATION, PILOT_IDENTITY, PILOT_RUN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
@@ -171,7 +171,7 @@ class Stage2Stack(Stack):
         if pilot:
             function.add_environment(PUBLISHER_TENANT, pilot.tenant)
         scope = TemplateScope(target.fiscal, issuer)
-        permit_template_publisher(function, target.foundation, scope)
+        permit_template_publisher(function, target, scope)
         if target.celcer or pilot:
             permit_template_reader(delivery, target.foundation, scope)
             delivery.add_environment(PUBLISHER_ISSUER, issuer)
@@ -434,7 +434,10 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         raise ValueError("Invalid bulk reconciliation fan-out")
     routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
     if target.production_pilot:
-        routing[PILOT_GENERATION] = str(target.production_pilot.worker_generation)
+        writer = target.production_pilot.writer
+        routing[PILOT_GENERATION] = str(writer.generation)
+        routing[PILOT_RUN] = writer.run_id
+        routing[PILOT_IDENTITY] = writer.identity
         routing[BULK_RECOVERY_GROUPS] = dumps(
             BulkRecoveryGroups.for_pilot(target.production_pilot.issuer).slots
         )

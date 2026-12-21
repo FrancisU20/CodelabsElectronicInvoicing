@@ -4,7 +4,7 @@
 
 **Dictamen de T5.16 desfavorable para abrir la emisión.** El candidato derivado de `bb1d412` corrige los fallos de verificación descritos a continuación y mantiene cerrada la escritura del ERP. Codelabs asume la custodia completa del piloto según [ADR 015](../architecture/decisions/production_pilot.md). La apertura fiscal sigue siendo una decisión separada del titular.
 
-La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la restauración del piloto en local con datos ficticios. Se corrigió la configuración en la cuenta de evidencia por SSO y se contaron versiones y marcadores sin leer objetos. Posteriormente se realizó una prueba de restauración de tablas temporales en dev. Sin cambios en la aplicación activa de dev, accesos a la cuenta productiva, emisiones ni correos. El código requiere integración y comprobación del paquete correspondiente.
+La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la restauración del piloto en local con datos ficticios. Se corrigió la configuración en la cuenta de evidencia por SSO y se contaron versiones y marcadores sin leer objetos. En dev se realizaron dos ensayos separados con tablas temporales, uno de restauración y otro de exclusión de escritores de recuperación. Sin cambios en la aplicación activa de dev, accesos a la cuenta productiva, emisiones ni correos. El código requiere integración y comprobación del paquete correspondiente.
 
 ## Controles y responsables
 
@@ -12,7 +12,7 @@ La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la res
 |---|---|---|
 | C082 | Parcial | Desarrollo verificó la carga funcional y los accesos con caché fría en memoria. Operaciones debe medir recursos, cuotas y costo atribuible en aislamiento. La conciliación de la factura de AWS continúa después del lanzamiento. |
 | C087 | Parcial | Dos copias desde el mismo instante con contenido e índice íntegros. Falta ejecutar T5.15 con conciliación y reversión del servicio. Se mantiene el [ADR 013](../architecture/decisions/dev_celcer.md). |
-| C088 | Parcial | El ensayo local con 18 trabajadores rechazó las cuatro desviaciones del piloto y los conteos inseguros. Faltan drenaje, conciliación, cambio y retorno físicos. |
+| C088 | Parcial | DynamoDB rechazó siete escrituras del ensayo de recuperación en dev. El piloto incorporó el control a 64 solicitudes comprobadas en local. Faltan drenaje, conciliación, cambio y retorno de la API desplegada. |
 | C089 | Parcial | Medidos los tiempos de restauración y la pérdida al corte en DynamoDB. Faltan RPO y RTO del servicio con efectos conciliados. |
 | C090 | Parcial | Destinos corregidos y verificados. Faltan las reglas efectivas en origen, una versión replicada y su recuperación. |
 | C103 | Parcial | Los tres consumidores requieren la ruta de pausa en la plantilla. Falta verificar en el canal del piloto remitente, cuotas, permisos, credenciales de contingencia, eventos y entrega. |
@@ -101,18 +101,49 @@ La preparación, la lectura del paquete y la comprobación de la topología usan
 
 Las lecturas de escritores anteriores y eventos sin publicar, con valor desconocido o igual a uno, bloquearon el cambio y la evaluación del retorno. Para el retorno también se rechazaron compromisos, escrituras y efectos sin conciliar con cualquiera de esos valores. Los ceros del control positivo son valores de prueba. No acreditan drenaje físico. La síntesis de los perfiles predeterminado y piloto produjo 16 plantillas en total sin diferencias de recursos al excluir el código empaquetado. La preparación mantiene cerradas las escrituras del ERP.
 
-**Pendiente para C088.** Validar un lector operativo del piloto y medir la exclusión de escritores en un entorno autorizado. El ejecutor de `tools/recovery/gate_execution.py` requiere la vinculación del ensayo retirado. No se debe usar en el piloto. Antes de redirigir tráfico hay que comprobar las rutas y el inventario bajo pausa, conciliar los efectos del intervalo y registrar las decisiones separadas de cambio y retorno. Si hay escrituras nuevas en la copia, queda bloqueado el retorno al origen antiguo. Esta comprobación local no conmuta las funciones de AWS.
+### C088 · Escritores de recuperación en DynamoDB de dev
+
+**Resultado parcial del 20 de diciembre de 2026.** Los procesos protegidos rechazaron las escrituras fuera de turno y el ensayo impidió volver a una tabla desactualizada. Falta verificar la conmutación de la API desplegada.
+
+Codelabs autorizó una excepción puntual al ADR 013 para dos tablas sintéticas en `us-east-1`. Se verificó la cuenta por SSO, la disponibilidad de ambos nombres y el permiso del operador para las 24 combinaciones de acción y recurso. La revisión de permisos de los 18 roles de servicio evaluados no encontró acceso a las tablas. No se modificó IAM. El ensayo duró 77,1 segundos, incluida la retirada. No hubo despliegue, tráfico de Celcer, correos ni acceso a producción.
+
+Cuatro procesos locales conservaron su tabla y generación originales durante la prueba sobre `e41888f`. Se usaron `DynamoStateStore.recovery`, `RehearsalWriter` y `ChangeFeed`. Cada activación comprobó en la misma transacción que la otra tabla estaba deshabilitada. Con ambos escritores detenidos lógicamente, el controlador comparó dos lecturas fuertes sucesivas de cada inventario. La copia se realizó por transacción, sin PITR. Para comparar contenido se excluyó el registro de control del escritor y se normalizó únicamente la generación del feed.
+
+| Comprobación | Resultado observado |
+|---|---|
+| Dos cambios de origen a destino | Coincidieron 25 y 28 registros respectivamente antes de activar el destino. |
+| Exclusión | DynamoDB canceló 7 de 7 intentos por la condición del escritor. Una lectura fuerte confirmó que ninguno dejó su marca. También se rechazó la generación anterior al reactivar la misma tabla. |
+| Retorno limpio | Sin cambios en destino, el controlador permitió volver al origen con generación 3. Se añadió el evento 13. |
+| Retorno con trabajo nuevo | En destino con generación 4 se añadió el evento 14. Una operación cambió cuatro registros. El controlador denegó el retorno y ambos escritores quedaron deshabilitados. |
+| Repetición | La condición de unicidad rechazó el segundo intento de la operación 14. El inventario permaneció idéntico. |
+| Feed y snapshot | Coincidieron los 12, 12, 13 y 14 eventos de cada lectura, sin huecos ni duplicados. Los tres cursores de generación anterior devolvieron `RESYNC_REQUIRED`. |
+| Retirada | Se cerraron los cuatro procesos. Se verificaron la identidad y las etiquetas de cada tabla, con PITR y Streams desactivados. Tras eliminarlas se comprobó la ausencia de las dos. |
+
+**Costo modelado de DynamoDB inferior a USD 0,001.** El SDK informó 322 unidades de lectura y 160 unidades agregadas en las transacciones con consumo informado. Ocho cancelaciones no informaron capacidad. Para presupuestar con margen se modelaron 1.000 unidades de escritura y 2.000 de lectura, más 0,02 GB durante 77,1 segundos. Con las [tarifas de Virginia del Norte](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json) de USD 0,625 y 0,125 por millón respectivamente y USD 0,25 por GB al mes de 730 horas, la estimación es USD 0,00088. La factura de AWS queda fuera de esta medición.
+
+El controlador temporal tomó las decisiones de cambio y retorno. Esta ejecución no ejercitó `RestoreOrchestrator.switch` ni `verify_return`. El ensayo físico precedió a la corrección de las funciones ordinarias.
+
+### C088 · Escritores ordinarios del piloto en local
+
+En `e41888f`, las generaciones 8 y 9 de cada uno de los 16 perfiles con escritura producían la misma solicitud de DynamoDB tanto en la tabla original como en una restaurada. Se capturaron las transacciones de `Runtime.store` con un cliente inyectado y una escritura sintética. Ninguna de las 64 solicitudes exigía el control del escritor. La repetición con la corrección distinguió las 32 parejas. Las 64 solicitudes comprobaron dentro de su transacción la tabla de aplicación, la identidad física aprobada, la ejecución, la generación y la habilitación. La prueba usa las configuraciones de cada perfil, sin invocar los servicios externos de los handlers.
+
+- La aplicación y la recuperación se excluyen por la presencia de `applicationTable` en el control del piloto. Las transacciones preparadas antes de transferir la escritura se rechazaron en memoria. La generación de 38 cifras se serializó y la de 39 se rechazó antes de abrir el cliente.
+- El verificador aceptaba el cambio sin la fila de control. Ahora contrasta el origen deshabilitado y el destino vinculado antes y después del inventario, también en reanudación. Para evaluar el retorno deben estar ambos deshabilitados. Se rechazaron la identidad o ejecución ajenas, el origen activo, la fase de recuperación, el destino inactivo al cambiar, su reactivación indebida al evaluar el retorno y un cambio del origen durante la observación.
+- Con el paquete sintetizado de 18 funciones con tabla y lectores locales, se aceptaron el cambio y la evaluación de retorno válidos. Ambas operaciones rechazaron el publicador deshabilitado y las cuatro desviaciones del cuadro anterior. La comparación de 16 plantillas, excluyendo el código empaquetado, solo encontró dos variables en las 18 funciones del piloto y el permiso transaccional de comprobación en sus 16 roles escritores. La API y el firmante conservan solo lectura. El control previo sigue indicando `erp-write-closed`.
+- El costo marginal modelado es USD 0,00670 por mil documentos si se mantienen las 13.937 transacciones por 520 documentos de P-15. Se aplican dos unidades de lectura por condición a USD 0,125 por millón según el [modelo de costo](issue-259-volume-cost.md). Quedan fuera reintentos y cambios de capacidad bajo concurrencia. No se han medido latencia ni contención de esa fila bajo carga real.
+
+**Pendiente para C088.** El [procedimiento](../runbooks/restore.md) requiere que Operaciones prepare el control y transfiera la escritura bajo pausa. El CDK del piloto sigue vinculado a la tabla de fundación. Para operar una copia debe verificarse la vinculación de su tabla, índice y stream y de sus permisos efectivos. Operaciones debe validar el lector y el inventario del piloto, demostrar la pausa y el drenaje de esos escritores, comprobar las rutas de Lambda y Streams, y conciliar colas, publicaciones y efectos antes de reabrir. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y no corresponde al piloto. Quedan sin medir el tiempo de recuperación y la pérdida del servicio completo.
 
 ## Pruebas y aceptación
 
 | Verificación | Resultado |
 |---|---|
-| Guard, Ruff y formato | Sin hallazgos. 1.000 archivos con formato correcto en la revisión final |
-| Mypy | Sin errores en 492 archivos de src y 773 del conjunto de CI |
+| Guard, Ruff y formato | Sin hallazgos. 1.002 archivos con formato correcto en la revisión final |
+| Mypy | Sin errores en 494 archivos de src y 775 del conjunto de CI |
 | Paquete y síntesis | Distribución y rueda generadas. CDK con cuentas ficticias, 223 recursos en la aplicación piloto, 18 trabajadores con tabla y uno sin ella. Ocho plantillas predeterminadas sin diferencias de recursos al excluir el paquete de funciones |
-| Pruebas sin integración | 1.827 aprobadas y 37 excluidas. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
-| Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. La ampliación de generación superó 165 casos específicos. El cambio de C088 superó 199 casos de recuperación, entorno y preparación |
-| Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. Se precisó el alcance del escritor en el procedimiento |
+| Pruebas sin integración | Dos ejecuciones con 1.846 aprobadas y 37 excluidas cada una. Las diez comprobaciones negativas iniciales fallaron antes de aplicar el cambio |
+| Recuperación en memoria | Dos ejecuciones de 198 casos aprobados cada una. Incluyen cambio y retorno, escritor anterior, grupos y rutas. La ampliación de generación superó 165 casos específicos. El cambio inicial de C088 superó 199 casos de recuperación, entorno y preparación. Las pruebas detectaron las tres omisiones introducidas por separado en memoria, correspondientes a la generación, la tabla de aplicación y el control de origen |
+| Revisión técnica | Se corrigieron los cuatro hallazgos de código. Se comprobaron las seis variantes de pausa inválida. La revisión de la ampliación fue favorable para publicar el código después de corregir los tres hallazgos de recuperación. La ampliación de C088 se revisó nuevamente tras comprobar la lectura de controles y el límite numérico de generación |
 
 ### P-15 en memoria
 

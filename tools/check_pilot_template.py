@@ -11,7 +11,7 @@ from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHE
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
 from invoicing.adapters.recovery.stage2_package import pilot_stream_matches
-from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_generation
+from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_binding
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
     BREVO_SEND_KEY,
@@ -149,14 +149,14 @@ def _same_issuer(template: Template) -> bool:
     if len(settings) != len(workers):
         return False
     issuer = settings[0].get(PILOT_ISSUER)
-    generation = pilot_worker_generation(settings[0])
+    binding = pilot_worker_binding(settings[0])
     return (
-        generation is not None
+        binding is not None
         and isinstance(issuer, str)
         and bool(issuer)
         and all(
             variables.get(PILOT_ISSUER) == issuer
-            and pilot_worker_generation(variables) == generation
+            and pilot_worker_binding(variables) == binding
             and BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
             for variables in settings
         )

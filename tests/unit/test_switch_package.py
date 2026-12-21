@@ -7,6 +7,7 @@ import pytest
 
 from invoicing.adapters.recovery.stage2_package import FUNCTION, MAPPING, TABLE, read_package
 from invoicing.adapters.recovery.stage2_topology import Stage2Topology
+from invoicing.application.restore.pilot_binding import PILOT_IDENTITY, PILOT_RUN
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
@@ -45,6 +46,8 @@ PILOT_SETTINGS = {
     PILOT_ISSUER: ISSUER,
     BULK_RECOVERY_GROUPS: GROUPS,
     PILOT_GENERATION: "8",
+    PILOT_IDENTITY: "b" * 64,
+    PILOT_RUN: "a" * 32,
     "FISCAL_ENVIRONMENT": "PRODUCTION",
     "DEPLOYMENT_ENVIRONMENT": "production",
 }
@@ -265,6 +268,8 @@ def test_stateless_published_version_requires_qualified_read() -> None:
         {BULK_RECOVERY_GROUPS: None},
         *({setting: "8"} for setting in sorted(REHEARSAL_SETTINGS)),
         {PILOT_GENERATION: "7"},
+        {PILOT_RUN: "c" * 32},
+        {PILOT_IDENTITY: "c" * 64},
         {"FISCAL_ENVIRONMENT": "CERTIFICATION"},
         {"DEPLOYMENT_ENVIRONMENT": "dev-celcer"},
     ],

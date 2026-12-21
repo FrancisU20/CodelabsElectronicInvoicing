@@ -7,10 +7,12 @@ from boto3.session import Session
 from botocore.config import Config
 
 from invoicing.adapters.dynamodb.dynamo_state_store import DynamoStateStore
+from invoicing.adapters.dynamodb.pilot_writer import PilotWriter
 from invoicing.adapters.dynamodb.rehearsal_writer import RehearsalWriter
 from invoicing.adapters.s3.evidence_buckets import EvidenceBuckets
 from invoicing.adapters.s3.s3_object_store import S3ObjectStore
 from invoicing.application.delivery.dev_ses_settings import DEV_SES_PROFILE
+from invoicing.application.restore.switch_package import pilot_worker_binding
 from invoicing.composition.dev_celcer import (
     DEV_CELCER,
     deployment_source,
@@ -74,10 +76,19 @@ def _isolated_storage(settings: Mapping[str, str]) -> bool:
     )
 
 
-def _state_target(settings: Mapping[str, str]) -> str | RehearsalWriter:
+def _state_target(settings: Mapping[str, str]) -> str | RehearsalWriter | PilotWriter:
     table = settings["STATE_TABLE"]
+    if PILOT_ISSUER in settings:
+        binding = pilot_worker_binding(settings)
+        if not binding or _requires_rehearsal(settings):
+            raise ValueError("Invalid pilot writer configuration")
+        return PilotWriter(table, binding)
     if not _requires_rehearsal(settings):
         return table
+    return _rehearsal_target(settings, table)
+
+
+def _rehearsal_target(settings: Mapping[str, str], table: str) -> RehearsalWriter:
     if PROVIDER_SETTINGS.intersection(settings):
         raise ValueError("Unexpected provider on passive rehearsal")
     function = settings.get("AWS_LAMBDA_FUNCTION_NAME", "")
@@ -108,11 +119,11 @@ class Runtime:
         require_isolation(settings)
         groups = recovery_groups(settings)
         self.settings = settings
+        self.state_target = _state_target(settings)
         self.session = Session(region_name=settings["AWS_REGION"])
         self.environment = FiscalEnvironment(settings["FISCAL_ENVIRONMENT"])
         self.dev = settings["DEPLOYMENT_ENVIRONMENT"] == "dev"
         self.clock = SystemClock()
-        self.state_target = _state_target(settings)
         dimension = (
             "rehearsal"
             if isinstance(self.state_target, RehearsalWriter)

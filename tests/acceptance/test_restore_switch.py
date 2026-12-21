@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from invoicing.application.restore.mail_reopening import MailReopening
+from invoicing.application.restore.pilot_binding import CONTROL, PilotBinding
 from invoicing.application.restore.restore_step import RestoreStep
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import PILOT_GENERATION, SwitchPackage
@@ -12,6 +13,7 @@ from invoicing.application.restore.switch_plan import SwitchPlan
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.state.bulk_recovery_groups import BulkRecoveryGroups
+from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_restore_ingress import IngressRig
 from tests.acceptance.test_restore_orchestrator import APPROVAL, RUN
@@ -451,7 +453,10 @@ def test_pilot_rechecks_recovery_group_on_resume_and_return(
     worker = rig.worker()
     worker.reopen(mail)
     issuer = "pilot"
-    package = replace(PACKAGE, pilot_issuer=issuer, pilot_generation=8)
+    rig.tables.identity = "b" * 64
+    writer = PilotBinding(rig.tables.identity, RUN.run_id.hex, 8)
+    _prepare_pilot_controls(rig, writer)
+    package = replace(PACKAGE, pilot_issuer=issuer, pilot=writer)
     plan = SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
     rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot(issuer)
     worker.switch(rig.cut.recovery, plan, lambda: TARGET, approval_digest=APPROVAL)
@@ -463,3 +468,73 @@ def test_pilot_rechecks_recovery_group_on_resume_and_return(
         else:
             worker.switch(rig.cut.recovery, plan, observe, approval_digest=APPROVAL)
     observe.assert_not_called()
+
+
+@pytest.mark.parametrize("wrong_run", [True, False])
+def test_pilot_switch_rejects_unrelated_writer_before_approval(
+    restore: tuple[IngressRig, MailReopening], wrong_run: bool
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    rig.tables.identity = "b" * 64
+    rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot("pilot")
+    binding = PilotBinding(
+        rig.tables.identity if wrong_run else "c" * 64,
+        "a" * 32 if wrong_run else RUN.run_id.hex,
+        8,
+    )
+    package = replace(PACKAGE, pilot_issuer="pilot", pilot=binding)
+    observe = Mock()
+    plan = SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
+    with pytest.raises(ValueError, match="writer run|table identity"):
+        worker.switch(rig.cut.recovery, plan, observe, approval_digest=APPROVAL)
+    observe.assert_not_called()
+    assert worker.evidence.read("switch/approval") is None
+
+
+def _prepare_pilot_controls(rig: IngressRig, writer: PilotBinding) -> None:
+    rig.tables.origin.transact((StatePut(StateItem(CONTROL, {"enabled": False})),))
+    control = StateItem(CONTROL, {**writer.fields(DESTINATION, enabled=True)})
+    rig.tables.restored.transact((StatePut(control),))
+
+
+def _pilot_plan(rig: IngressRig) -> SwitchPlan:
+    rig.tables.identity = "b" * 64
+    rig.tables.restored.bulk_groups = BulkRecoveryGroups.for_pilot("pilot")
+    writer = PilotBinding(rig.tables.identity, RUN.run_id.hex, 8)
+    package = replace(PACKAGE, pilot_issuer="pilot", pilot=writer)
+    _prepare_pilot_controls(rig, writer)
+    return SwitchPlan(package, TARGET, PILOT_GENERATION, Mock())
+
+
+@pytest.mark.parametrize("fault", ["source", "replay", "during", "return", "disabled"])
+def test_pilot_rejects_an_unsafe_writer_during_switch_or_return(
+    restore: tuple[IngressRig, MailReopening], fault: str
+) -> None:
+    rig, mail = restore
+    worker = rig.worker()
+    worker.reopen(mail)
+    plan = _pilot_plan(rig)
+    recovery = rig.cut.recovery
+
+    def observe() -> SwitchInventory:
+        if fault == "during":
+            rig.tables.origin.transact((StatePut(StateItem(CONTROL, {"enabled": True})),))
+        return TARGET
+
+    if fault == "source":
+        rig.tables.origin.transact((StatePut(StateItem(CONTROL, {"enabled": True})),))
+    if fault in {"replay", "disabled"}:
+        assert plan.package.pilot
+        fields = plan.package.pilot.fields(DESTINATION, enabled=fault != "disabled")
+        if fault == "replay":
+            del fields["applicationTable"]
+        rig.tables.restored.transact((StatePut(StateItem(CONTROL, {**fields})),))
+    if fault == "return":
+        worker.switch(recovery, plan, observe, approval_digest=APPROVAL)
+    with pytest.raises(ValueError, match="pilot .*writer"):
+        if fault == "return":
+            worker.verify_return(recovery, plan, Mock(), approval_digest=APPROVAL)
+            return
+        worker.switch(recovery, plan, observe, approval_digest=APPROVAL)

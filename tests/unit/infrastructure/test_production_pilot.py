@@ -22,6 +22,8 @@ def pilot_targets(monkeypatch: pytest.MonkeyPatch) -> Targets:
         productionPilot={
             "issuer": "issuer-one",
             "workerGeneration": 8,
+            "writerRun": "a" * 32,
+            "tableIdentity": "b" * 64,
             "tenant": "tenant-one",
             "sender": "sender@example.invalid",
             "publisherRoleArn": f"arn:aws:iam::{account}:role/aws-reserved/sso.amazonaws.com/"
@@ -140,6 +142,8 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
         ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),
         ("api", "PRODUCTION_PILOT_WORKER_GENERATION", "pilot-issuer"),
+        ("template-publisher", "PRODUCTION_PILOT_TABLE_IDENTITY", "pilot-issuer"),
+        ("custody", "PRODUCTION_PILOT_WRITER_RUN", "pilot-issuer"),
     ],
 )
 def test_preflight_rejects_missing_operating_controls(
@@ -167,3 +171,32 @@ def test_preflight_rejects_a_publisher_without_pending_intents(pilot_targets: Ta
         rule for rule in filters if "INTENT#" not in rule["Pattern"]
     ]
     assert "outbox-publisher" in blockers(Template.from_json(template))
+
+
+@pytest.mark.arch("§7.4")
+def test_only_pilot_writers_can_check_the_control_in_a_transaction(pilot_targets: Targets) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production")
+    policies = template.find_resources("AWS::IAM::Policy")
+    statements = [entry["Properties"]["PolicyDocument"]["Statement"] for entry in policies.values()]
+    writers = [
+        rules
+        for rules in statements
+        if any(
+            "dynamodb:" + action in dumps(rules)
+            for action in ("PutItem", "UpdateItem", "DeleteItem")
+        )
+    ]
+    checks = [rule for rules in statements for rule in rules if "RESTORE#CONTROL" in dumps(rule)]
+    assert len(writers) == len(checks) == 16
+    assert all("RESTORE#CONTROL" in dumps(rules) for rules in writers)
+    assert all(
+        rule["Effect"] == "Allow"
+        and rule["Action"] == "dynamodb:ConditionCheckItem"
+        and rule["Condition"]
+        == {
+            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["RESTORE#CONTROL"]},
+            "ForAnyValue:StringEquals": {"dynamodb:EnclosingOperation": ["TransactWriteItems"]},
+            "Null": {"dynamodb:LeadingKeys": "false"},
+        }
+        for rule in checks
+    )
