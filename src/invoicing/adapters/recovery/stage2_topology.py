@@ -1,12 +1,22 @@
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
-from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
+from invoicing.application.restore.rehearsal_binding import (
+    REHEARSAL_PREFIX,
+    WORKER_GENERATION,
+    RehearsalBinding,
+)
 from invoicing.application.restore.switch_inventory import SwitchInventory
-from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
+from invoicing.application.restore.switch_package import (
+    PILOT_ISSUER,
+    PILOT_STREAM,
+    PUBLISHER,
+    SwitchPackage,
+)
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 if TYPE_CHECKING:
     from mypy_boto3_lambda import LambdaClient
@@ -108,6 +118,12 @@ class Stage2Topology:
             target = variables.get(TABLE, "")
             if package.binding:
                 self._require_rehearsal_function(package.binding, function, name in names)
+            if name in workers and (
+                package.pilot_issuer or PILOT_ISSUER in variables or PILOT_STREAM in variables
+            ):
+                _require_pilot_route(
+                    variables, package.pilot_issuer, name == self.prefix + PUBLISHER, inventory
+                )
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
@@ -168,6 +184,19 @@ class Stage2Topology:
         ]
         if matches != [(stream, publisher, "Enabled", True)]:
             raise ValueError("Unexpected live stream mapping")
+
+
+def _require_pilot_route(
+    variables: Mapping[str, str], issuer: str | None, publisher: bool, inventory: SwitchInventory
+) -> None:
+    if (
+        not issuer
+        or variables.get(PILOT_ISSUER) != issuer
+        or WORKER_GENERATION in variables
+        or not BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
+        or (publisher and variables.get(PILOT_STREAM) != inventory.streams[0][0])
+    ):
+        raise ValueError("Unexpected pilot recovery route")
 
 
 def _failure_destination(entry: "EventSourceMappingConfigurationTypeDef") -> str:

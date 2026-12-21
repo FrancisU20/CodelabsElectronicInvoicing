@@ -550,3 +550,11 @@
 | §4.1, §9 | Activar una admisión pendiente desde una consulta o aceptar un token con escritura | [Pruebas de acceso del piloto](../../tests/acceptance/test_m2m_security.py) |
 | §1.1, §8, §9, §10.2 | Consumir mensajes ajenos, desviar correo o perder el diseño durante la contingencia | [Orígenes, consumidores y envío](../../tests/unit/composition/test_pilot_bindings.py) |
 | §8, §11 | Perder la asignación del lote o reabrir el escritor anterior al restaurar | [Recuperación con tablas ficticias](../../tests/unit/adapters/test_pilot_recovery.py) |
+
+## #259 · Corte del piloto y custodia de Codelabs
+
+| Sección | Comprobación | Evidencia local |
+|---|---|---|
+| §7.4, §17 P-12 | Validar la ruta del publicador y el grupo aprobado en el cambio y la evaluación del retorno | `test_pilot_topology_verifies_the_approved_route`, `test_completed_switch_rejects_changed_writer_on_resume_and_return` |
+| §8, §11, ADR 015 | Rechazar la pérdida o el desplazamiento del grupo antes de operar | `test_pilot_requires_its_original_recovery_group_before_io` |
+| §10.2, §10.4, §17 P-13 | Control de pausa en las tres funciones de correo. Bloqueo de reactivación de otro emisor | `test_preflight_rejects_missing_operating_controls`, `test_mail_reactivation_rejects_another_issuer_before_reputation_access` |

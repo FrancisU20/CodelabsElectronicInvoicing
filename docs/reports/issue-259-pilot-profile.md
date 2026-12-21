@@ -2,11 +2,13 @@
 
 ## Resumen
 
+Este informe registra la preparación anterior a la integración. Consultar el [dictamen de los nueve controles](issue-259-pilot-gates.md) para el estado actualizado del piloto.
+
 **Preparación local aprobada. Emisión en ambiente 2 bloqueada.** Las pruebas se hicieron con datos ficticios en la rama de dev. No se consultaron cuentas, enviaron correos, emitieron comprobantes fiscales ni crearon claves o recursos. La prueba funcional de volumen está cerrada. La capacidad real del firmante y la recuperación física requieren evidencia independiente.
 
 | Control | Estado | Evidencia y acción que falta |
 |---|---|---|
-| C005 · Integración | Pendiente | Comprobar la misma revisión en la rama, el PR y Quality. Integrar y verificar el paquete en dev antes de promoverlo |
+| C005 · Integración | Verificado | PR #263 integrado en `bb1d412`. Quality aprobado y 17 funciones verificadas en dev |
 | C082 · P-15 | Parcial | Dos ensayos de 520 documentos. Queda medir arranques en frío, cuotas y consumo técnico atribuible en aislamiento |
 | C087 · T5.15 | Pendiente | Ejecutar dos restauraciones físicas del mismo corte con destinos e identificadores independientes |
 | C088 · Cambio y retorno | Parcial | Se corrigió el mapa del piloto y se demostró el bloqueo del escritor anterior en memoria. Falta cambiar y retornar físicamente |

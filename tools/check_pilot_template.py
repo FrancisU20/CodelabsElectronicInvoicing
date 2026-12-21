@@ -23,6 +23,7 @@ from invoicing.composition.production_pilot import (
 from invoicing.handlers.custody_handler import ADMIN, ROUTES
 from invoicing.handlers.m2m_route import FEED, READ
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 DEPLOYMENT = "production"
 WORKER_PREFIX = f"invoicing-{DEPLOYMENT}-"
@@ -137,16 +138,22 @@ def _same_issuer(template: Template) -> bool:
     workers = (*WORKERS, CUSTODY, TEMPLATE_PUBLISHER)
     functions = template.find_resources(FUNCTION)
     identifiers = [_worker(template, spec.component) for spec in workers]
-    issuers = [
-        functions[name]["Properties"]["Environment"]["Variables"].get(PILOT_ISSUER)
+    settings = [
+        functions[name]["Properties"]["Environment"]["Variables"]
         for name in identifiers
         if name is not None
     ]
+    if len(settings) != len(workers):
+        return False
+    issuer = settings[0].get(PILOT_ISSUER)
     return (
-        len(issuers) == len(workers)
-        and isinstance(issuers[0], str)
-        and bool(issuers[0])
-        and all(issuer == issuers[0] for issuer in issuers)
+        isinstance(issuer, str)
+        and bool(issuer)
+        and all(
+            variables.get(PILOT_ISSUER) == issuer
+            and BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
+            for variables in settings
+        )
     )
 
 
@@ -273,6 +280,17 @@ def _ses_events(template: Template, configuration: object) -> bool:
     )
 
 
+def _has_mail_control(template: Template) -> bool:
+    consumers = ("delivery-worker", "email-events-ingress", "reconciler")
+    functions = template.find_resources(FUNCTION)
+    return all(
+        (worker := _worker(template, component)) is not None
+        and functions[worker]["Properties"]["Environment"]["Variables"].get("EMAIL_CONTROL")
+        == "/invoicing/production/email/control"
+        for component in consumers
+    )
+
+
 def _has_contingency(template: Template) -> bool:
     delivery = _worker(template, "delivery-worker")
     balance = _worker(template, "brevo-reconciler")
@@ -286,6 +304,7 @@ def _has_contingency(template: Template) -> bool:
         and credits.isascii()
         and credits.isdecimal()
         and int(credits) > 0
+        and _has_mail_control(template)
         and settings.get(BREVO_SEND_KEY) == SEND_PARAMETER
         and API_KEY_SETTING not in settings
         and reader.get(API_KEY_SETTING) == "/invoicing/production/email/brevo-api-key"

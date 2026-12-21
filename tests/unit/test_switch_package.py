@@ -1,3 +1,4 @@
+from hashlib import sha256
 from json import dumps
 from unittest.mock import Mock
 
@@ -5,10 +6,15 @@ import pytest
 
 from invoicing.adapters.recovery.stage2_package import FUNCTION, MAPPING, TABLE, read_package
 from invoicing.adapters.recovery.stage2_topology import Stage2Topology
+from invoicing.application.restore.rehearsal_binding import WORKER_GENERATION
 from invoicing.application.restore.switch_inventory import SwitchInventory
+from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
+from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM
 from invoicing.ports.services.ingress_mode import IngressMode
 
 pytestmark = pytest.mark.arch("§7.4 §17 P-12")
+ISSUER = "pilot"
+GROUPS = dumps([sha256(ISSUER.encode()).hexdigest(), None, None, None])
 PREFIX = "synthetic-"
 PUBLISHER = "outbox-publisher"
 WORKERS = ("admission-sweeper", "api", PUBLISHER)
@@ -32,13 +38,23 @@ INVENTORY = SwitchInventory(
 )
 
 
-def _template(consumer: str = PUBLISHER) -> bytes:
+def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
+    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS} if pilot else {}
+    stream = {"Fn::ImportValue": "SourceStreamArn"}
     functions = {
         name: {
             "Type": FUNCTION,
             "Properties": {
                 "FunctionName": PREFIX + name,
-                "Environment": {"Variables": {TABLE: DESTINATION} if name in WORKERS else {}},
+                "Environment": {
+                    "Variables": {
+                        TABLE: DESTINATION,
+                        **settings,
+                        **({PILOT_STREAM: stream} if pilot and name == PUBLISHER else {}),
+                    }
+                    if name in WORKERS
+                    else {}
+                },
             },
         }
         for name in NAMES
@@ -47,7 +63,7 @@ def _template(consumer: str = PUBLISHER) -> bytes:
         "Type": MAPPING,
         "Properties": {
             "FunctionName": {"Ref": consumer},
-            "EventSourceArn": {"Fn::ImportValue": "SourceStreamArn"},
+            "EventSourceArn": stream,
         },
     }
     return dumps({"Resources": {**functions, "mapping": mapping}}).encode()
@@ -204,3 +220,39 @@ def test_stateless_published_version_requires_qualified_read() -> None:
     topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
     listing.assert_called_once_with(FunctionVersion="ALL")
     client.get_function_configuration.assert_called_with(FunctionName=name, Qualifier="2")
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        {},
+        {PILOT_STREAM: "old-stream"},
+        {PILOT_STREAM: None},
+        {PILOT_ISSUER: None},
+        {BULK_RECOVERY_GROUPS: None},
+        {WORKER_GENERATION: "8"},
+    ],
+)
+def test_pilot_topology_verifies_the_approved_route(drift: dict[str, str | None]) -> None:
+    client = _functions(FUNCTIONS, STREAM)
+    workers = list(client.get_function_configuration.side_effect)
+    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS}
+    workers = [
+        {**worker, "Environment": {"Variables": worker["Environment"]["Variables"] | settings}}
+        if worker["FunctionName"] in FUNCTIONS[:-1]
+        else worker
+        for worker in workers
+    ]
+    publisher = workers[WORKERS.index(PUBLISHER)]["Environment"]
+    current = publisher["Variables"] | {PILOT_STREAM: STREAM}
+    publisher["Variables"] = {
+        key: value for key, value in (current | drift).items() if value is not None
+    }
+    client.get_function_configuration.side_effect = workers
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    package = read_package(_template(pilot=True), PREFIX)
+    if not drift:
+        topology.verify(package, SOURCE, INVENTORY, GENERATION)
+        return
+    with pytest.raises(ValueError, match="pilot"):
+        topology.verify(package, SOURCE, INVENTORY, GENERATION)

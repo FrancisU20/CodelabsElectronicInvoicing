@@ -9,6 +9,7 @@ from invoicing.adapters.email.brevo_email_sender import BrevoEmailSender
 from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER
+from invoicing.composition import reactivate_issuer_mail
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.mail import _mail_senders
@@ -178,3 +179,27 @@ def test_pilot_retries_foreign_intent_without_blocking_its_neighbor() -> None:
     assert failures == {"batchItemFailures": [{"itemIdentifier": "other"}]}
     process.assert_called_once()
     assert process.call_args.args[0].message.issuer_id == ISSUER
+
+
+@pytest.mark.parametrize("group", [None, 1])
+def test_pilot_requires_its_original_recovery_group_before_io(group: int | None) -> None:
+    settings = _bindings("delivery-worker")
+    slots = loads(settings.pop(BULK_RECOVERY_GROUPS))
+    if group is not None:
+        slots[0], slots[group] = slots[group], slots[0]
+        settings[BULK_RECOVERY_GROUPS] = dumps(slots)
+    with patch("invoicing.composition.runtime.Session") as session, pytest.raises(ValueError):
+        Runtime(settings)
+    session.assert_not_called()
+
+
+def test_mail_reactivation_rejects_another_issuer_before_reputation_access() -> None:
+    with patch("invoicing.composition.runtime.Session"):
+        runtime = Runtime(_bindings("reactivate-issuer-mail"))
+    with (
+        patch.object(reactivate_issuer_mail, "Runtime", return_value=runtime),
+        patch.object(reactivate_issuer_mail, "MailReputation") as reputation,
+        pytest.raises(ValueError, match="Unexpected pilot issuer"),
+    ):
+        reactivate_issuer_mail.handler({"issuerId": "other", "reason": "verified"}, None)
+    reputation.assert_not_called()

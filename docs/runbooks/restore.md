@@ -6,7 +6,7 @@ Procedimiento de Operaciones para [R3](../reviews/stage-5-plan.md#r3--orden-de-r
 
 ## Abrir el registro
 
-Operaciones nombra al responsable del corte y al custodio de las aprobaciones. El responsable ERP fija el último envío acreditado por serie. El operador de correo acredita las listas de supresión. Mantener una sola autoridad para cambiar el control de ingreso. Registrar por paso en el expediente restringido los siguientes campos.
+Para el primer piloto, Operaciones de Codelabs designa al responsable del corte y conserva las aprobaciones por ejecución bajo [custodia exclusiva de Codelabs](../architecture/decisions/production_pilot.md). El custodio independiente del ensayo anterior queda fuera del piloto. El responsable ERP fija el último envío acreditado por serie. El operador de correo acredita las listas de supresión. Mantener una sola autoridad para cambiar el control de ingreso. Registrar por paso en el expediente restringido los siguientes campos.
 
 | Campo | Evidencia |
 |---|---|
@@ -58,6 +58,14 @@ Entregar a Operaciones la relación de exclusiones. Un cierre parcial mantiene l
 
 Construir DynamoTableRecovery con la propiedad evidence de RestoreOrchestrator. Conservar table/provenance.json bajo el prefijo inmutable de la ejecución. El adaptador vincula la identidad física de ambas tablas, el instante y la generación mientras el servicio proporciona el resumen. Reanudar TABLE con idénticos parámetros hasta que el destino quede activo. Verificar de nuevo todas las condiciones de VALIDATE. Ante ausencia simultánea de resumen y constancia, identidad distinta o contradicción, mantener el bloqueo. No rellenar manualmente la evidencia. Conservar los recursos y solicitar una nueva ejecución autorizada si no puede acreditarse el origen.
 
+### Primer piloto de Codelabs
+
+1. Fijar el emisor del paquete aprobado. Comprobar que las 18 funciones con tabla del perfil vigente conservan el mismo emisor y exactamente el mapa de `BulkRecoveryGroups.for_pilot(issuer)`. Pasar ese mapa como `bulk_groups` a `DynamoTableRecovery`. Cotejar `bulkRecoveryDigest` en la solicitud con la huella SHA-256 del JSON canónico de la lista de grupos. Una omisión o diferencia detiene la recuperación antes de crear la tabla.
+2. Leer el ARN actual del destino mediante `require_stream`. Compararlo con el inventario, el único mapeo habilitado y `PRODUCTION_PILOT_STREAM` de la versión actual del publicador. Volver a leerlos al reanudar y antes de decidir el retorno. Tras el retorno autorizado, comprobar de nuevo la ruta del origen y el aislamiento de la copia.
+3. Mantener detenida la conmutación si falta la generación operativa aprobada. `WORKER_GENERATION` activa el perfil de ensayo. Confirmar por separado que ningún escritor anterior sigue activo y que no quedan eventos sin publicar.
+4. Verificar `EMAIL_CONTROL` en entrega, ingreso de eventos y conciliación. Comprobar que se aplicaron las barreras de supresión y que las cuotas y permisos de los proveedores permiten reabrir. La reactivación solo se permite para el emisor del piloto.
+5. Para la réplica, cotejar en el ensamblado de la fundación ambas reglas con la clave del ambiente obtenida desde la cuenta de evidencia de Codelabs. Verificar que el rol, la región y los contextos correspondan al diario y a la evidencia fiscal. Comprobar políticas y vencimientos antes de habilitar la réplica. Sin autorización para leer versiones y restaurar, registrar únicamente la configuración observada.
+
 ### Lectura de trabajadores de Stage 2
 
 Vincular a SwitchPlan mediante generation_key el nombre del atributo de generación de trabajadores definido y revisado para el despliegue. Registrar ese nombre en el expediente y conservarlo al reanudar. Si no existe, detener el procedimiento. No sustituirlo por la generación de correo, de feed, una variable numérica arbitraria ni la revisión de la función. Usar Stage2Topology.verify en SwitchPlan. Un expediente previo sin generationKey requiere revisión y permanece bloqueado. El orquestador proporciona la tabla de origen y el inventario aprobado también para evaluar el retorno.
@@ -71,6 +79,10 @@ En cada reanudación con tabla vinculada, construir de nuevo la restauración y 
 Fijar el conjunto de exclusiones en TableRestore.excluded antes de validar. Exigir igualdad de contadores por serie en origen y destino. Conservar las excluidas congeladas en ambos. Entregar un diario ERP por cada serie restante. El expediente vincula por huellas las series incluidas, las excluidas y el contenido ordenado de los diarios. Verificar la marca de esta ejecución en los contadores conciliados antes de continuar. Ante faltantes o discrepancias, detener el ensayo. No reconstruir retrospectivamente las huellas.
 
 La protección transaccional RehearsalWriter se limita a participantes del ensayo a los que se proporciona expresamente esa identidad. El control de la tabla debe pertenecer al destino físico y a la ejecución, estar habilitado y conservar la generación del trabajador. El operador custodia el control, sin reutilizar generaciones. Reservar una acción de cada transacción para comprobarlo. El verificador de configuración no activa esta barrera. No abrir el tráfico por el mero éxito de una escritura protegida.
+
+## Referencia histórica del ensayo retirado
+
+Todas las secciones siguientes pertenecen al ensayo retirado. Sus procedimientos de despliegue, simuladores y alta del custodio externo quedan fuera del piloto. No ejecutarlos en AWS dev. Para el primer emisor rigen los pasos anteriores y el ADR 015.
 
 ### Preparación del ensayo aislado en dev
 

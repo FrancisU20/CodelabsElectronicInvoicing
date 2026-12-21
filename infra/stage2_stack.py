@@ -1,5 +1,4 @@
 from collections.abc import Mapping
-from hashlib import sha256
 from json import dumps
 
 from aws_cdk import (
@@ -58,7 +57,7 @@ from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_CLIENT,
     INVOICE_MAPPER_ISSUER,
 )
-from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT
+from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 
 
 class Stage2Stack(Stack):
@@ -437,8 +436,9 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         raise ValueError("Invalid bulk reconciliation fan-out")
     routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
     if target.production_pilot:
-        digest = sha256(target.production_pilot.issuer.encode()).hexdigest()
-        routing[BULK_RECOVERY_GROUPS] = dumps([digest, *([None] * (GROUP_COUNT - 1))])
+        routing[BULK_RECOVERY_GROUPS] = dumps(
+            BulkRecoveryGroups.for_pilot(target.production_pilot.issuer).slots
+        )
     return {
         **routing,
         **({PILOT_ISSUER: target.production_pilot.issuer} if target.production_pilot else {}),

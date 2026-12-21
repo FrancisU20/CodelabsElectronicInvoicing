@@ -9,18 +9,20 @@ from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import CONSUMER_QUEUES, queue_url
 from invoicing.ports.services.certificate_scope import DEV_CELCER as DEV_CELCER
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS as BULK_RECOVERY_GROUPS
 from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 
 TABLE = f"invoicing-{DEV_CELCER}"
 PREFIX = f"{TABLE}-"
 READER_NAME = PREFIX + "certificate-reader"
 CELCER_STREAM = "CELCER_STREAM"
-BULK_RECOVERY_GROUPS = "BULK_RECOVERY_GROUPS"
 DISPATCHERS = frozenset({"issue-interactive", "issue-bulk", "authorization-poller"})
 
 
 def recovery_groups(settings: Mapping[str, str]) -> BulkRecoveryGroups:
     if BULK_RECOVERY_GROUPS not in settings:
+        if PILOT_ISSUER in settings:
+            raise ValueError("Missing pilot recovery group")
         return BulkRecoveryGroups()
     prefix = PRODUCTION_PREFIX if PILOT_ISSUER in settings else PREFIX
     if settings["DEPLOYMENT_ENVIRONMENT"] != DEV_CELCER and PILOT_ISSUER not in settings:
@@ -30,8 +32,8 @@ def recovery_groups(settings: Mapping[str, str]) -> BulkRecoveryGroups:
     ) != str(GROUP_COUNT):
         raise ValueError("Invalid Celcer reconciliation fan-out")
     groups = BulkRecoveryGroups.read(loads(settings[BULK_RECOVERY_GROUPS]))
-    if PILOT_ISSUER in settings and groups.group(settings[PILOT_ISSUER]) is None:
-        raise ValueError("Missing pilot recovery group")
+    if PILOT_ISSUER in settings and groups != BulkRecoveryGroups.for_pilot(settings[PILOT_ISSUER]):
+        raise ValueError("Invalid pilot recovery group")
     return groups
 
 

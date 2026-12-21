@@ -129,3 +129,25 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
     else:
         del resources[selected]
     assert blocker in blockers(Template.from_json(template))
+
+
+@pytest.mark.parametrize(
+    "component,setting,blocker",
+    [
+        ("delivery-worker", "EMAIL_CONTROL", "mail-contingency"),
+        ("email-events-ingress", "EMAIL_CONTROL", "mail-contingency"),
+        ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
+        ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),
+    ],
+)
+def test_preflight_rejects_missing_operating_controls(
+    pilot_targets: Targets, component: str, setting: str, blocker: str
+) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
+    function = next(
+        entry["Properties"]
+        for entry in template["Resources"].values()
+        if entry.get("Properties", {}).get("FunctionName") == f"invoicing-production-{component}"
+    )
+    del function["Environment"]["Variables"][setting]
+    assert blocker in blockers(Template.from_json(template))

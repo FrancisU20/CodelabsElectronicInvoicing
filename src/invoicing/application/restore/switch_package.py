@@ -9,6 +9,8 @@ from invoicing.application.restore.rehearsal_binding import (
 from invoicing.application.restore.switch_inventory import SWEEPER, SwitchInventory
 
 PUBLISHER = "outbox-publisher"
+PILOT_ISSUER = "PRODUCTION_PILOT_ISSUER"
+PILOT_STREAM = "PRODUCTION_PILOT_STREAM"
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,12 +19,15 @@ class SwitchPackage:
     workers: frozenset[str]
     stateless: frozenset[str]
     binding: RehearsalBinding | None = None
+    pilot_issuer: str | None = None
 
     @property
     def identity(self) -> str | None:
         return self.binding.identity if self.binding else None
 
     def require_source(self, source: str, generation_key: str) -> None:
+        if self.pilot_issuer and generation_key == WORKER_GENERATION:
+            raise ValueError("Unexpected rehearsal generation for pilot")
         if self.binding is None:
             if source.startswith(REHEARSAL_PREFIX):
                 raise ValueError("Missing rehearsal binding")
@@ -31,6 +36,10 @@ class SwitchPackage:
             raise ValueError("Unexpected rehearsal source or generation key")
 
     def __post_init__(self) -> None:
+        if self.pilot_issuer is not None and (
+            self.binding or not fullmatch("[A-Za-z0-9_-]{1,80}", self.pilot_issuer)
+        ):
+            raise ValueError("Invalid pilot package")
         if (
             not fullmatch("[0-9a-f]{64}", self.digest)
             or not {SWEEPER, PUBLISHER, "api"}.issubset(self.workers)

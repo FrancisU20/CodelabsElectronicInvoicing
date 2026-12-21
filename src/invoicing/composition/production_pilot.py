@@ -5,11 +5,11 @@ from invoicing.application.delivery.dev_ses_settings import (
     DEV_SES_CONFIGURATION_SET,
     DEV_SES_PROFILE,
 )
+from invoicing.application.restore.switch_package import PILOT_ISSUER as PILOT_ISSUER
+from invoicing.application.restore.switch_package import PILOT_STREAM as PILOT_STREAM
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 PRODUCTION = "production"
-PILOT_ISSUER = "PRODUCTION_PILOT_ISSUER"
-PILOT_STREAM = "PRODUCTION_PILOT_STREAM"
 PUBLISHER_TENANT = "PUBLISHER_TENANT"
 SES_SENDER = "PILOT_SES_SENDER"
 SES_CONFIGURATION = "PILOT_SES_CONFIGURATION_SET"

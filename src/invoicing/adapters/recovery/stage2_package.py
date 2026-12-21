@@ -2,8 +2,14 @@ from hashlib import sha256
 from json import loads
 
 from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
-from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
+from invoicing.application.restore.switch_package import (
+    PILOT_ISSUER,
+    PILOT_STREAM,
+    PUBLISHER,
+    SwitchPackage,
+)
 from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 FUNCTION = "AWS::Lambda::Function"
 MAPPING = "AWS::Lambda::EventSourceMapping"
@@ -17,9 +23,10 @@ def read_package(
     template: bytes, prefix: str, *, binding: RehearsalBinding | None = None
 ) -> SwitchPackage:
     resources = _mapping(_mapping(loads(template, object_pairs_hook=json_object))["Resources"])
+    definitions = _resources(resources, FUNCTION)
     functions = {
         logical: _function(properties, prefix, binding)
-        for logical, properties in _resources(resources, FUNCTION).items()
+        for logical, properties in definitions.items()
     }
     stateful = frozenset(name for name, bound in functions.values() if bound)
     unbound = frozenset(name for name, bound in functions.values() if not bound)
@@ -36,17 +43,48 @@ def read_package(
             raise ValueError("Unexpected rehearsal inventory")
         if len(mappings) != 1:
             raise ValueError("Unexpected rehearsal mappings")
-    publishers = [
-        mapping.get("FunctionName") for mapping in mappings.values() if _stream(mapping, binding)
-    ]
-    if len(publishers) != 1 or not any(
-        name == PUBLISHER and publishers[0] == {"Ref": logical}
-        for logical, (name, _) in functions.items()
+    streams = [entry for entry in mappings.values() if _stream(entry, binding)]
+    if len(streams) != 1:
+        raise ValueError("Unexpected package stream mapping")
+    reference = _mapping(streams[0].get("FunctionName"))
+    publisher = reference.get("Ref")
+    if (
+        len(reference) != 1
+        or not isinstance(publisher, str)
+        or functions.get(publisher) != (PUBLISHER, True)
     ):
         raise ValueError("Unexpected package stream mapping")
     if prefix == REHEARSAL_PREFIX and binding is None:
         raise ValueError("Missing rehearsal binding")
-    return SwitchPackage(sha256(template).hexdigest(), stateful, unbound, binding)
+    issuer = _pilot_issuer(definitions, publisher, streams[0]["EventSourceArn"])
+    return SwitchPackage(sha256(template).hexdigest(), stateful, unbound, binding, issuer)
+
+
+def _pilot_issuer(
+    definitions: dict[str, dict[str, JsonValue]], publisher_name: str, stream: JsonValue
+) -> str | None:
+    environments = {
+        logical: _mapping(_mapping(properties.get("Environment", {})).get("Variables", {}))
+        for logical, properties in definitions.items()
+    }
+    if not any(
+        PILOT_ISSUER in settings or PILOT_STREAM in settings for settings in environments.values()
+    ):
+        return None
+    publisher = environments[publisher_name]
+    issuer = publisher.get(PILOT_ISSUER)
+    if (
+        not isinstance(issuer, str)
+        or publisher.get(PILOT_STREAM) != stream
+        or any(
+            settings.get(PILOT_ISSUER) != issuer
+            or not BulkRecoveryGroups.matches_pilot(issuer, settings.get(BULK_RECOVERY_GROUPS))
+            for settings in environments.values()
+            if settings.get(TABLE)
+        )
+    ):
+        raise ValueError("Invalid pilot recovery package")
+    return issuer
 
 
 def _resources(resources: dict[str, JsonValue], kind: str) -> dict[str, dict[str, JsonValue]]:
