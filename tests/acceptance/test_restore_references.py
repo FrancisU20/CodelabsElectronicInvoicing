@@ -6,8 +6,14 @@ from json import loads
 import pytest
 
 from invoicing.adapters.sri_soap.authorization_classifier import AuthorizationClassifier
+from invoicing.application.admission.admission_error import AdmissionError
 from invoicing.application.admission.admission_records import document_header_key
 from invoicing.application.admission.admission_target import AdmissionTarget
+from invoicing.application.document_actions.cancellation_rules import CANCELLATION_RESULT_CONFLICT
+from invoicing.application.document_actions.cancellation_state import (
+    CANCELLATION_STATE,
+    CancellationState,
+)
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.restore.admission_discovery import AdmissionDiscovery
 from invoicing.application.restore.erp_entry import ErpEntry
@@ -25,7 +31,13 @@ from invoicing.ports.state.state_delete import StateDelete
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_put import StatePut
 from tests.acceptance.test_batch_replay import _content
-from tests.acceptance.test_document_actions import CANCEL, REDELIVER, _invoice, _post
+from tests.acceptance.test_document_actions import (
+    CANCEL,
+    REDELIVER,
+    _authorized_note,
+    _invoice,
+    _post,
+)
 from tests.acceptance.test_granted_series_turn import PREVIOUS, REVISION
 from tests.acceptance.test_invoice_admission import SCOPE
 from tests.acceptance.test_invoice_correction import _correct, _returned
@@ -164,6 +176,85 @@ def test_document_references_replay_at_day_thirty_and_after_restore(
         assert (
             rejected.status_code == 409 and loads(rejected.body)["code"] == "BUSINESS_KEY_CONFLICT"
         )
+
+
+def _cancellation_batch(rig: SigningTestRig) -> ManifestRig:
+    assert isinstance(rig.series.objects, MemoryObjectStore)
+    assert isinstance(rig.series.state, MemoryStateStore)
+    batch = ManifestRig(objects=rig.series.objects)
+    batch.store = rig.series.state
+    batch.clock = rig.series.clock
+    return batch
+
+
+def _request_cancellation(rig: SigningTestRig, document: str, missing_request: bool) -> None:
+    objects = rig.series.objects
+    assert isinstance(objects, MemoryObjectStore)
+    existing = set(objects.created)
+    assert _post(rig, document, CANCELLATIONS, CANCEL, transport="requested-0").status_code == 202
+    if missing_request:
+        (decision,) = (
+            ref.key
+            for ref in objects.created.keys() - existing
+            if ref.key.endswith("/decision.json")
+        )
+        objects.mark_deleted(decision)
+
+
+@pytest.mark.parametrize(
+    ("skew", "missing_request"),
+    [(0, False), (-1, False), (0, True)],
+    ids=["same-time", "earlier-result", "orphan-result"],
+)
+def test_restore_cancellation_result_requires_its_request(
+    rig: SigningTestRig, skew: int, missing_request: bool
+) -> None:
+    document = _invoice(rig)
+    batch = _cancellation_batch(rig)
+    before = batch.store.snapshot()
+    _request_cancellation(rig, document, missing_request)
+    batch.clock.advance(timedelta(seconds=skew))
+    confirmed = {**CANCEL, "outcome": CancellationState.CONFIRMED, "evidenceRef": "portal-0001"}
+    assert _post(rig, document, CANCELLATIONS, confirmed, transport="result-0").status_code == 202
+    batch.clock.advance(timedelta(days=30))
+    if missing_request:
+        with pytest.raises(AdmissionError, match=CANCELLATION_RESULT_CONFLICT):
+            _recover(batch, before)
+        return
+    _recover(batch, before)
+    assert (
+        rig.series.attributes(document_header_key(document))[CANCELLATION_STATE]
+        == CancellationState.CONFIRMED
+    )
+    replay = _post(rig, document, CANCELLATIONS, confirmed, transport="fresh")
+    assert replay.status_code == 202 and replay.headers["Idempotent-Replay"] == "true"
+    changed = {**confirmed, "evidenceRef": "portal-0002"}
+    rejected = _post(rig, document, CANCELLATIONS, changed, transport="changed")
+    assert rejected.status_code == 409 and loads(rejected.body)["code"] == "BUSINESS_KEY_CONFLICT"
+
+
+@pytest.mark.parametrize(("result_offset", "invoice_delay"), [(-1, 3), (0, 0)])
+def test_restore_note_cancellation_releases_balance_before_invoice_cancellation(
+    rig: SigningTestRig,
+    result_offset: int,
+    invoice_delay: int,
+) -> None:
+    invoice = _invoice(rig)
+    note = _authorized_note(rig, invoice)
+    batch = _cancellation_batch(rig)
+    before = batch.store.snapshot()
+    _request_cancellation(rig, note, missing_request=False)
+    batch.clock.advance(timedelta(seconds=result_offset))
+    confirmed = {**CANCEL, "outcome": CancellationState.CONFIRMED, "evidenceRef": "portal-0001"}
+    assert _post(rig, note, CANCELLATIONS, confirmed, transport="result-0").status_code == 202
+    batch.clock.advance(timedelta(seconds=invoice_delay))
+    assert _post(rig, invoice, CANCELLATIONS, CANCEL, transport="cancel-invoice").status_code == 202
+    batch.clock.advance(timedelta(days=30))
+    _recover(batch, before)
+    assert (
+        rig.series.attributes(document_header_key(invoice))[CANCELLATION_STATE]
+        == CancellationState.REQUESTED
+    )
 
 
 @pytest.mark.parametrize("manifest", [False, True], ids=["inline", "manifest"])
