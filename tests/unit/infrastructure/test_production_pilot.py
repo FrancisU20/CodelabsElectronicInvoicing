@@ -8,7 +8,7 @@ from aws_cdk.assertions import Template
 from infra.app import create_app
 from infra.settings import SETTINGS_VARIABLE, Targets
 from invoicing.adapters.recovery.stage2_package import read_package
-from invoicing.composition.production_pilot import BREVO_SEND_KEY, SEND_PARAMETER
+from invoicing.composition.production_pilot import BREVO_PARAMETER, BREVO_SEND_KEY
 from tests.unit.infrastructure.test_stage2 import _template
 from tools.check_pilot_template import WORKER_PREFIX, blockers
 
@@ -72,16 +72,15 @@ def test_pilot_prepares_consumers_and_separates_access_without_opening_admission
     assert "RECONCILE#PRODUCTION" in _policy(template, "reconciler")
     delivery = _policy(template, "delivery-worker")
     balance = _policy(template, "brevo-reconciler")
-    assert (
-        "ses:SendEmail" in delivery
-        and SEND_PARAMETER in delivery
-        and "brevo-api-key" not in delivery
-    )
-    assert "brevo-api-key" in balance and SEND_PARAMETER not in balance
+    assert BREVO_PARAMETER == "/invoicing/production/email/brevo-api-key"
+    assert "ses:SendEmail" in delivery and BREVO_PARAMETER in delivery
+    assert BREVO_PARAMETER in balance
+    assert "brevo-send-key" not in dumps(template.to_json())
+    assert BREVO_PARAMETER not in _policy(template, "email-events-ingress")
     assert "ses:SendEmail" not in balance
 
 
-def test_preflight_rejects_shared_credentials_and_mixed_scopes(pilot_targets: Targets) -> None:
+def test_preflight_rejects_split_credentials_and_mixed_scopes(pilot_targets: Targets) -> None:
     template = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
     resources = template["Resources"].values()
     delivery = next(
@@ -90,7 +89,7 @@ def test_preflight_rejects_shared_credentials_and_mixed_scopes(pilot_targets: Ta
         if entry.get("Properties", {}).get("FunctionName") == "invoicing-production-delivery-worker"
     )
     delivery["Environment"]["Variables"][BREVO_SEND_KEY] = (
-        "/invoicing/production/email/brevo-api-key"
+        "/invoicing/production/email/brevo-send-key"
     )
     client = next(
         entry["Properties"]
@@ -99,6 +98,37 @@ def test_preflight_rejects_shared_credentials_and_mixed_scopes(pilot_targets: Ta
     )
     client["AllowedOAuthScopes"].append("invoicing/documents.write")
     assert {"erp-audience", "mail-contingency"} <= set(blockers(Template.from_json(template)))
+
+
+@pytest.mark.parametrize("fault", ["additional-reader", "missing-service", "wildcard"])
+def test_preflight_rejects_unsafe_brevo_access(pilot_targets: Targets, fault: str) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production")
+    policies = template.find_resources("AWS::IAM::Policy")
+    reader = next(name for name, policy in policies.items() if BREVO_PARAMETER in dumps(policy))
+    modified = template.to_json()
+    policy = modified["Resources"][reader]["Properties"]
+    if fault == "additional-reader":
+        role = template.get_resource_id(
+            "AWS::IAM::Role", {"Properties": {"RoleName": WORKER_PREFIX + "email-events-ingress"}}
+        )
+        policy["Roles"].append({"Ref": role})
+    elif fault == "wildcard":
+        ingress = next(name for name, entry in policies.items() if "brevo-webhook" in dumps(entry))
+        statements = modified["Resources"][ingress]["Properties"]["PolicyDocument"]["Statement"]
+        statements.extend(
+            [
+                {"Effect": "Allow", "Action": "ssm:GetParameter", "Resource": "*"},
+                {"Effect": "Allow", "Action": "kms:Decrypt", "Resource": "*"},
+            ]
+        )
+    else:
+        grant = next(
+            rule
+            for rule in policy["PolicyDocument"]["Statement"]
+            if rule["Action"] == "kms:Decrypt" and BREVO_PARAMETER in dumps(rule)
+        )
+        del grant["Condition"]["StringEquals"]["kms:ViaService"]
+    assert "mail-contingency" in blockers(Template.from_json(modified))
 
 
 def test_pilot_forbids_targeting_celcer(pilot_targets: Targets) -> None:
@@ -140,6 +170,8 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
     "component,setting,blocker",
     [
         ("delivery-worker", "EMAIL_CONTROL", "mail-contingency"),
+        ("delivery-worker", BREVO_SEND_KEY, "mail-contingency"),
+        ("brevo-reconciler", "BREVO_API_KEY", "mail-contingency"),
         ("email-events-ingress", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),
