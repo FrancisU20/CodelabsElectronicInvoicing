@@ -1,5 +1,7 @@
 # Revisión del bloque 4c · Aceptación y costo (T4.13–T4.17)
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 **Dictamen:** Cambios requeridos. El desarrollo local está aprobado; las correcciones afectan solo a los arneses de `dev` y a la trazabilidad.
 **Commit revisado:** `5ccda9018889216b1650cf3d6aadc3411877ba4f` (`origin/dev`)
 **Base:** `69e9dd2` (#110, cierre de 4b)
@@ -280,7 +282,7 @@ P1, D4, P-02(d)(e), P-03 secuencia 1, P-05 y P-09 con PITR, el ensayo de restaur
 - Base `69e9dd2`, objetivo `origin/dev@5ccda9018889216b1650cf3d6aadc3411877ba4f`. Verificado con `git fetch origin dev`, `git rev-parse origin/dev` y `git diff --stat 69e9dd2...5ccda90`. Son 19 archivos, 1.747 altas en pruebas, trazabilidad y reportes. Sin cambios de producto. Para excluir el trabajo parcial de otra rama utilicé el checkout limpio del padre `c865115`, con el mismo árbol Git que el merge, `33475557dd4efca337723a85445fc5413e948dad`. `git diff --exit-code 5ccda90 HEAD` salió vacío.
 - `uv run ruff check .` sin hallazgos. `uv run ruff format --check .` dio 727 archivos conformes. `uv run mypy --strict src infra simulators tests` verificó 600 archivos sin errores. `uv run pytest -m "not integration"` dio **1.075 aprobadas, 36 excluidas** en 26,57 s. `fab guard --target origin/dev` terminó con código 0 y una advertencia por falta de ficha activa con alcance en la rama ya integrada. No acredita la ficha de cada PR.
 - `cdk synth --app 'python -m infra.app' --no-lookups` con `infra/targets.example.json`, sin credenciales, en ambas revisiones. Diez plantillas de stages, mismos identificadores, tipos e índices. Las únicas diferencias encontradas entre los recursos fueron metadatos de las dos funciones de simulación. Sin nueva capacidad fija atribuible a 4c. Esta comparación no mide consumos ni facturas.
-- Se revisaron el plan, los anexos 01 y 02, §4.1, §6–8, §13, §16–17, la trazabilidad y los [lineamientos de 4b](block-4b.md#lineamientos-para-4c). Para el presupuesto se aplican la [respuesta 6 corregida](stage-4-plan.md#respuesta-6-corregida-sustituye-a-la-anterior) y H5 de [4a](block-4a.md). No se usaron credenciales, servicios reales ni pruebas de integración.
+- Se revisaron el plan, los anexos 01 y 02, §4.1, §6–8, §13, §16–17, la trazabilidad y los [lineamientos de 4b](block-4b.md#lineamientos-para-4c-t413t417). Para el presupuesto se aplican la [respuesta 6 corregida](stage-4-plan.md#respuesta-6-corregida-sustituye-a-la-anterior) y H5 de [4a](block-4a.md). No se usaron credenciales, servicios reales ni pruebas de integración.
 
 ### Resultado por tarea y matriz de cierre
 

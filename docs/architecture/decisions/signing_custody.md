@@ -4,7 +4,7 @@ Decisión para #215 que precisa los ADR 007 y 011. El ERP envía comprobantes po
 
 ## Administración
 
-El contexto CDK `invoicing:signingCustody=dev` habilita la administración en dev con material sintético. Para material real en dev rige el [ADR 013](dev_celcer.md). El permiso de emisión es independiente del permiso administrativo. Cada operación exige HTTPS, token de máquina con `invoicing/custody.manage`, perfil vigente y concesión activa para el emisor y ambiente. La concesión usa `CLIENT#{clientId}`, `CUSTODY#{environment}#{issuerId}`, `permission` y ausencia de `disabledAt`.
+El contexto histórico `invoicing:signingCustody=dev` queda fuera del despliegue. El material sintético se reserva a pruebas aisladas. En AWS dev rige el [ADR 013](dev_celcer.md). El permiso de emisión es independiente del permiso administrativo. Cada operación exige HTTPS, token de máquina con `invoicing/custody.manage`, perfil vigente y concesión activa para el emisor y ambiente. La concesión usa `CLIENT#{clientId}`, `CUSTODY#{environment}#{issuerId}`, `permission` y ausencia de `disabledAt`.
 
 Para el [primer piloto](production_pilot.md), Codelabs conserva la custodia exclusiva y asigna la acreditación a un rol interno separado de la función de alta. La autoridad de aprobación acredita representación, vigencia y cadena mediante `APPROVAL#{environment}#{issuerId}` y `CERT#{sha256Der}`. La constancia incluye el RUC del perfil, `mode=CODELABS_MANAGED`, `approved=true` y `validUntil` en segundos Unix. Se comprueba al preparar y al activar. La función administrativa carece de autorización para emitir esa constancia.
 

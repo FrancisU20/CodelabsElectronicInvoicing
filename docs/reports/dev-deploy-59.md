@@ -1,5 +1,7 @@
 # Verificación de #59 en dev
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 ## Revisión y alcance
 
 - Base `origin/dev@64464ed9b19fb873ecfd32262c561b4e30d978f3`, con #58 y #60 fusionados. El ensamblado se generó desde un worktree limpio.

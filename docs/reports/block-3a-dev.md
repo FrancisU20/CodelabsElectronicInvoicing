@@ -1,5 +1,7 @@
 # Bloque 3a · Despliegue en dev
 
+> **Entorno retirado.** Las referencias al despliegue anterior de dev se conservan como evidencia. Para operaciones actuales aplicar el [ADR 013](../architecture/decisions/dev_celcer.md#mapa-operativo).
+
 El 14 de diciembre de 2026 se desplegó el bloque 3a desde `origin/dev@3d85463`. `aws sso login` y `aws sts get-caller-identity` con el perfil `codelabs-invoicing-dev` confirmaron la cuenta terminada en **8156**, en `us-east-1`. El worktree de despliegue estaba limpio. La [revisión del bloque](../reviews/block-3a.md#diff-de-stage-2-en-dev--cambios-fuera-de-la-lista-esperada) aprobó los cambios adicionales y la eliminación de la versión Lambda anterior en dev.
 
 ## Fase A · Verificaciones previas

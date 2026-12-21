@@ -1,10 +1,12 @@
 # #77 · Preparación de la API para Celcer
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Alcance y estado
 
 Piloto funcional de T3.12 sobre la base `12387bc`. Pendiente de publicación, despliegue y aceptación fiscal. Ningún comprobante enviado en esta preparación. No se ha modificado AWS ni se han usado certificados.
 
-La [guía operativa](../runbooks/deploy_prod.md#piloto-interactivo-en-celcer) describe la activación explícita y el cierre. El cliente de certificación pertenece a su propio pool y solo obtiene lectura y escritura de documentos. Se exponen ocho rutas JWT para seis familias, consulta y corrección. La API requiere además la autorización del cliente para el emisor. La configuración desactivada deja cero rutas, incluido el webhook.
+La [guía de producción](../runbooks/deploy_prod.md#piloto-interactivo-en-celcer) remite hoy a dev. La descripción siguiente corresponde a la pila retirada. El cliente de certificación pertenece a su propio pool y solo obtiene lectura y escritura de documentos. Se exponen ocho rutas JWT para seis familias, consulta y corrección. La API requiere además la autorización del cliente para el emisor. La configuración desactivada deja cero rutas, incluido el webhook.
 
 El stream de salida, el despacho interactivo, la consulta de autorización, la entrega física y la conciliación atienden el piloto. La firma crea trabajo de entrega que debe terminar aunque el comprobante carezca de destinatario. Se excluyen el importador, el despacho masivo y los proveedores de correo. El monitor regional de tokens de dev permanece limitado a dev.
 

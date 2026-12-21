@@ -1,5 +1,7 @@
 # Cierre de la etapa 2 por alcance entregado
 
+La campaña en dev con proveedores simulados se cerró antes del [ADR 013](dev_celcer.md). Conservar su evidencia. Repetir los casos de fallo solo en local o CI aislada.
+
 ## Decisión
 
 La etapa 2 se acepta con evidencia de factura individual en `dev`. El cierre incluye el efecto único ante pérdida del mensaje de cola y la barrera de supresión antes del envío. Los casos de §17 que dependen de etapas posteriores se mantienen como criterios de esas entregas.

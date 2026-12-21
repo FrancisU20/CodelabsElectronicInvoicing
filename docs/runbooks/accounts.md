@@ -1,6 +1,6 @@
 # Preparación de cuentas AWS para facturación electrónica
 
-La cuenta de administración existente gestiona AWS Organizations, IAM Identity Center y facturación. Las otras tres cuentas se aprovisionan como miembros, según la [arquitectura §1.1](../architecture/ARCHITECTURE_v3_4.md#11-cuentas-y-ambientes-fiscales).
+La cuenta de administración existente gestiona AWS Organizations, IAM Identity Center y facturación. Las otras tres cuentas son miembros, según la [arquitectura §1.1](../architecture/ARCHITECTURE_v3_4.md#11-cuentas-y-ambientes-fiscales).
 
 | Cuenta lógica | Nombre en Organizations | Finalidad | Recursos de esta solución |
 |---|---|---|---|
@@ -24,19 +24,23 @@ La cuenta de administración existente gestiona AWS Organizations, IAM Identity 
 
 ## Preparar los despliegues
 
-1. Verificar cuenta y región tanto al sintetizar como al desplegar. Limitar el bootstrap de CDK a los destinos que reciban stacks y usar la política de ejecución del apartado siguiente. [Bootstrap de AWS CDK](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
-2. Provisionar los destinos de réplica y sus claves en `evidence` antes de conectar los orígenes. Verificar el versionado y Object Lock en origen y destino, así como el acceso entre cuentas al bucket y a la clave KMS administrada por el cliente. [Requisitos de réplica de S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html) · [Réplica cifrada con KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-config-for-kms-objects.html)
+1. Consultar primero el [mapa operativo](../architecture/decisions/dev_celcer.md#mapa-operativo) e inventariar las pilas, el bootstrap, la auditoría y los destinos existentes. Si existen, omitir el alta. Si hay deriva o falta un recurso, detenerse y conciliar antes de proponer cambios. Verificar cuenta y región tanto al sintetizar como al desplegar. Limitar el bootstrap de CDK a los destinos que reciban stacks y usar la política de ejecución del apartado siguiente. [Bootstrap de AWS CDK](https://docs.aws.amazon.com/cdk/v2/guide/bootstrapping-env.html)
+2. Comprobar los destinos de réplica y sus claves en `evidence` antes de conectar los orígenes. Verificar el versionado y Object Lock en origen y destino, así como el acceso entre cuentas al bucket y a la clave KMS administrada por el cliente. [Requisitos de réplica de S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-requirements.html) · [Réplica cifrada con KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/replication-config-for-kms-objects.html)
 3. Comprobar que el rol de `dev` carece de acceso a `prod` y `evidence`. Francisco despliega las stacks fiscales de `prod` mediante el [procedimiento manual con SSO](deploy_prod.md#despliegue-manual-con-sso).
 
 ## Ejecutar el bootstrap con permisos acotados
 
-Entrar con el perfil SSO autorizado y verificar el ID de cuenta. Usar `invoicing_kind` igual a `dev`, `prod` o `evidence` según el destino. El generador local imprime la política de CloudFormation y no requiere credenciales.
+Entrar con el perfil SSO autorizado y verificar el ID de cuenta. Reservar este ejemplo exclusivamente para el alta inicial autorizada de evidencia sin bootstrap existente. No aplicar la política generada para `dev`. Sus recursos de almacenamiento y restauración pertenecen al entorno retirado. Si falta el bootstrap de dev, detenerse y revisar permisos específicos de `dev-celcer` antes de cualquier alta. La base de producción requiere su [ejecutor exclusivo](production_foundation.md). No volver a adjuntar permisos al ejecutor compartido. El generador local imprime la política de CloudFormation y no requiere credenciales.
 
 ```bash
 set -euo pipefail
 
 test "$(aws sts get-caller-identity --profile "$invoicing_profile" \
   --query Account --output text)" = "$invoicing_account"
+case "$invoicing_kind:$invoicing_profile:$invoicing_region" in
+  evidence:codelabs-invoicing-evidence:us-east-1) ;;
+  *) exit 1 ;;
+esac
 invoicing_policy_file=$(mktemp)
 uv run --locked python -m infra.bootstrap_policy \
   "$invoicing_account" "$invoicing_region" "$invoicing_kind" > "$invoicing_policy_file"
@@ -51,15 +55,15 @@ Si `InvoicingCdkExecution` ya existe, revisar el JSON con su versión vigente y 
 
 ## Crear el control de correo
 
-Antes de habilitar workers o ingreso de eventos, ejecutar una vez para `dev`, `dev-celcer` y `production`. Usar el perfil de la cuenta correspondiente y su región escritora. El comando de creación falla si el parámetro ya existe. En ese caso, verificar el existente sin volver a inicializar su modo ni su generación.
+Solo en el alta inicial autorizada de `dev-celcer` o `production`, verificar primero la ausencia del parámetro. El prefijo histórico `/invoicing/dev/` está retirado. Usar el perfil de la cuenta correspondiente y su región escritora. El comando de creación falla si el parámetro ya existe. En ese caso, verificar el existente sin volver a inicializar su modo ni su generación.
 
 ```bash
 set -euo pipefail
 
 test "$(aws sts get-caller-identity --profile "$invoicing_profile" \
   --query Account --output text)" = "$invoicing_account"
-case "$invoicing_environment" in
-  dev|dev-celcer|production) ;;
+case "$invoicing_environment:$invoicing_profile:$invoicing_region" in
+  dev-celcer:codelabs-invoicing-dev:us-east-1|production:codelabs-invoicing-prod:us-east-1) ;;
   *) exit 1 ;;
 esac
 
@@ -75,7 +79,7 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 
 - IDs y regiones cotejados con la cuenta e inventario correctos.
 - Acceso humano verificado por perfil y roles de CI con sus permisos por cuenta.
-- Buckets de destino identificados para cada origen y réplica comprobada con un objeto sintético.
+- Buckets de destino identificados para los orígenes productivos y réplica comprobada con la evidencia disponible. Una prueba nueva requiere aprobación independiente.
 - Resultado de la prueba negativa del rol de `dev` guardado junto al registro del despliegue.
 
 ## Orden de aprovisionamiento de T0.4
@@ -83,12 +87,12 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 La operación de producción se realiza mediante SSO. El [despachador](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc) únicamente verifica identidad y builds.
 
 1. Comprobar la [barrera de producción](github_settings.md) y confirmar que solo Francisco tiene escritura en el repositorio.
-2. Ejecutar el [bootstrap con permisos acotados](#ejecutar-el-bootstrap-con-permisos-acotados) en cada cuenta y región. Las stacks base usan el qualifier `hnb659fds`. La [fundación productiva por SSO](production_foundation.md) exige su propio ejecutor. Las demás pilas conservan el ejecutor del bootstrap que les corresponda. No combinar las políticas de certificación con las de producción ni instalar la política genérica de ambos ambientes en el ejecutor compartido.
-3. Sintetizar con el inventario de cuentas y regiones y aprovisionar solo `EvidenceStage/invoicing-evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack evita desplegar un origen con valores provisionales.
-4. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en `INVOICING_CDK_TARGETS`. Generar el build de `master` con los valores definitivos.
+2. Verificar el [bootstrap existente](#ejecutar-el-bootstrap-con-permisos-acotados). Las stacks base usan el qualifier `hnb659fds`. La [fundación productiva por SSO](production_foundation.md) exige su propio ejecutor. Stage 2 requiere su propia autorización y diferencial. No combinar las políticas de certificación con las de producción ni instalar la política genérica de ambos ambientes en el ejecutor compartido.
+3. Verificar los destinos existentes de `EvidenceStage/invoicing-evidence`. Conservar las claves y políticas de las réplicas históricas. No crear otros destinos ni reactivar orígenes retirados.
+4. Contrastar los ARN definitivos de `ReplicaKeyArn` con el inventario. El esquema conserva la referencia de certificación por compatibilidad. Solo el origen de producción se conecta a la réplica. Rechazar identificadores provisionales.
 5. Verificar los claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol) si corresponde.
 6. Mantener sin aprovisionar el rol OIDC de producción. No instalar políticas históricas de certificación.
-7. [Crear y verificar el control de correo](#crear-y-verificar-el-control-de-correo) para `dev-celcer` y `production`.
+7. [Verificar el control de correo](#crear-el-control-de-correo) para `dev-celcer` y `production`.
 8. Comprobar el ensamblado. ProdStage solo admite la base y el servicio de ambiente 2 y la definición de identidad de GitHub. No ejecutar pilas de certificación.
 
-Las stacks de `dev` pueden desplegarse después de su propio bootstrap, con el acceso humano de esa cuenta. `DevStage` opera sin destino de réplica. Usar exclusivamente el [procedimiento de Celcer](dev_celcer.md). Los simuladores se limitan a pruebas locales y CI.
+En dev, verificar los permisos efectivos para las pilas de Celcer y utilizar el acceso SSO autorizado. `DevStage` opera sin destino de réplica. Usar exclusivamente el [procedimiento de Celcer](dev_celcer.md). Los simuladores se limitan a pruebas locales y CI.

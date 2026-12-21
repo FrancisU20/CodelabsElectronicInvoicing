@@ -12,14 +12,14 @@ GitHub Free privado no impide pushes directos ni forzados. La evidencia de PR ac
 
 `deploy-prod-dispatch.yml` se ejecuta mediante `workflow_dispatch` y llama a `deploy-prod.yml`. El workflow reutilizable comprueba el evento manual, `refs/heads/master` y la ruta exacta del despachador antes de verificar el token o el build.
 
-| Condición de `GithubDeployProd` | Valor exacto con `StringEquals` |
+| Condición de la plantilla sin instalar de `GithubDeployProd` | Valor exacto con `StringEquals` |
 |---|---|
 | `token.actions.githubusercontent.com:aud` | `sts.amazonaws.com` |
 | `token.actions.githubusercontent.com:sub` | `repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780:ref:refs/heads/master` |
 | `token.actions.githubusercontent.com:job_workflow_ref` | `FrancisU20/CodelabsElectronicInvoicing/.github/workflows/deploy-prod.yml@refs/heads/master` |
 | `token.actions.githubusercontent.com:workflow` | `Deploy prod dispatch` |
 
-CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. Antes de aprovisionar el rol OIDC, Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
+CI normal carece de acceso al rol de producción. La cuenta `evidence` queda sin OIDC. El sujeto conserva los IDs inmutables y el workflow reutilizable usa `job_workflow_ref` como condición independiente. El rol OIDC de producción permanece sin aprovisionar. Francisco comprueba los claims con el modo de verificación del despachador. [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html) · [OIDC en workflows reutilizables](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)
 
 El despachador OIDC recibe el ID del build de `master`. El workflow y el procedimiento SSO usan el mismo verificador de ejecución, HEAD, fusión del PR y digest de `cdk.out`. El workflow termina al verificar la vigencia del build. No asume roles de AWS ni despliega.
 

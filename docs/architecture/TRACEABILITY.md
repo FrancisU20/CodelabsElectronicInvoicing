@@ -1,5 +1,7 @@
 # Trazabilidad de arquitectura
 
+El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta cada prueba. Las referencias a dev con simuladores, al ensayo de recuperación y al piloto de certificación en producción acreditan cobertura histórica. No son destinos de despliegue.
+
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
 | §1.1 · ADR 013 · A6 | `create_app`, `deployment_policy`, `deploy-prod.yml` | `test_certification_pilot_isolates_interactive_issuance`, `test_production_role_can_only_read_bootstrap_version`, `test_production_workflows_verify_claims_and_build_without_deploying` | [#259 · Retiro](../reports/issue-259-retire-certification.md) |
@@ -157,7 +159,7 @@
 | §8, §10.5 | Margen de tiempo para reintentos y permiso de consulta histórica del publicador | `test_ride_invocation_leaves_the_delivery_time_to_retry`, `test_template_publisher_can_query_only_its_issuer_partition` | T2.15 · auditoría |
 | §7.1, §9, §10.2 | Permisos de estado por acción y familia de claves | `test_table_access_scopes_workers_by_action_and_partition`, `test_delivery_role_can_record_the_first_deferral_in_one_transaction` | T2.10, T2.15 |
 | §4.1, §6.2, §10.5, §17 P-03 y P-09 | Reentrega, expediente de anulación y exclusión con notas | `test_document_action_replays_after_thirty_days_with_same_and_new_transport_keys`, `test_redelivery_uses_the_pinned_authorized_revision_and_sends_once`, `test_cancellation_keeps_authorization_and_records_the_confirmed_result`, `test_cancellation_rejects_a_final_consumer_invoice`, `test_cancellation_reconciler_activates_committed_or_unlocks_abandoned_request`, `test_credit_note_and_cancellation_cannot_reserve_the_same_invoice`, `test_confirmed_credit_note_cancellation_releases_the_invoice_balance_once`, `test_second_cancellation_reference_is_rejected_when_a_case_is_already_recorded` | T3.3 · N3, N4 y escenario 10 |
-| §4.1, §6.1, §7.1, §9, §10.4, §17 | Factura individual y contrato AWS de recuperación | Suite de integración en dev y [resultado de T2.12](../reports/T2.12.md) | T2.12 |
+| §4.1, §6.1, §7.1, §9, §10.4, §17 | Factura individual y contrato AWS de recuperación | Suite histórica de integración en dev y [resultado de T2.12](../reports/T2.12.md) | T2.12 |
 
 ### T3.6 · Guía de remisión
 
@@ -378,7 +380,7 @@
 | §7.2, §8, §13, §17 P-15 | Margen tras lectura, fuentes por segundo y concurrencia real | `test_import_stops_when_read_consumes_checkpoint_margin`, `test_load_telemetry_builds_metrics_from_window_sources`, `test_load_rejects_stalled_cashier_window_wrong_series_or_extra_reception` |
 | §3, §9, §17 P-02 | Actualizar la API preserva los once identificadores desplegados y evita rutas duplicadas | `test_stage_two_upgrade_preserves_existing_route_identities` |
 | §3, §4.1, §7.1 | T5.1. La admisión y los componentes compartidos no importan workers de lotes | `test_admission_and_shared_operations_do_not_depend_on_batch_workers`, `test_domain_and_application_imports_respect_the_infrastructure_boundary` |
-| §3, §7.1, §8, §17 P-15 | Corte tras checkpoint exclusivo de la corrida de certificación en dev | `test_import_halt_requires_a_selected_dev_certification_run`, `test_import_halt_ignores_another_batch_with_matching_rows`, `test_load_restart_switch_exists_only_in_dev_with_context`, `test_load_resumes_halfway_with_exact_counters_and_row_links` |
+| §3, §7.1, §8, §17 P-15 | Reinicio tras checkpoint en el montaje sintético aislado | `test_import_halt_requires_a_selected_dev_certification_run`, `test_import_halt_ignores_another_batch_with_matching_rows`, `test_load_restart_switch_exists_only_in_dev_with_context`, `test_load_resumes_halfway_with_exact_counters_and_row_links` |
 | §7.4, §10.4, §17 P-12(a,b) | T5.10. Sellado del ingreso con correo pausado, drenaje y corte C1 por evento | `test_cutover_applies_lower_ulid_persisted_after_seal_and_prior_generations`, `test_complaint_after_sealed_count_blocks_both_providers_in_restored_table`, `test_cutover_rejects_unverified_target_and_partial_suppression_replay`, `test_ssm_transition_rechecks_current_value_and_requires_fresh_confirmation` |
 | §7.4, §10.4, §10.5, §17 P-12(c,d) | T5.11. Corte C2, barrera posterior al corte, listas y reapertura por proveedor | `test_c2_repairs_an_interrupted_suppression_before_a_clean_pass`, `test_barrier_after_c2_blocks_ready_worker_until_reconciled`, `test_provider_requires_its_complete_list_and_merges_global_suppressions`, `test_only_the_provider_with_an_unresolved_attempt_stays_paused` |
 | §7.4, §10.4 | Congelación, compuertas y reanudación del ensayo | `test_freeze_requires_pause_cache_drain_and_manual_evidence`, `test_restore_freeze_rejects_an_unsafe_ingress`, `test_restore_resumes_after_an_interruption_without_repeating_completed_steps` |
@@ -497,7 +499,7 @@
 
 §7.4 · `test_custodian_enrollment.py` verifica la huella independiente, la vigencia, el rechazo de archivos inseguros, la publicación única de firmantes y constancia y la reproducción del instalador. La prueba de posesión no acredita permisos de operación.
 
-§1.1, §7.1 y §7.4 · `test_rehearsal_routes.py` contrasta dos ejecuciones con inventarios separados, compara las plantillas sin las variables adicionales y rechaza configuraciones cruzadas de productores, consumidores y fallos. `test_rehearsal_events.py` verifica las colas de publicación y el origen de todo el lote antes del primer efecto sobre intenciones o eventos. Véase el [procedimiento de inventario](../runbooks/restore.md#inventario-de-rutas-antes-del-cambio-de-copia).
+§1.1, §7.1 y §7.4 · `test_rehearsal_routes.py` contrasta dos ejecuciones con inventarios separados, compara las plantillas sin las variables adicionales y rechaza configuraciones cruzadas de productores, consumidores y fallos. `test_rehearsal_events.py` verifica las colas de publicación y el origen de todo el lote antes del primer efecto sobre intenciones o eventos. Véase el [procedimiento de inventario](../runbooks/restore.md#referencia-histórica-del-ensayo-retirado).
 
 ## #259 · Aislamiento multiempresa en dev Celcer
 

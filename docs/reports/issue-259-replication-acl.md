@@ -1,5 +1,7 @@
 # T5.17 · C090. Lectura de ACL por versión
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 Los dos objetos sintéticos de la base se conservaron en el origen con estado FAILED y sin copia en evidencia. El simulador de permisos de IAM confirmó una denegación implícita de `s3:GetObjectVersionAcl` en el rol de réplica y en su límite. [Amazon S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/setting-repl-config-perm-overview.html) incluye la lectura de ACL en los permisos de origen. El diagnóstico por sí solo no acredita que el cambio resuelva el fallo.

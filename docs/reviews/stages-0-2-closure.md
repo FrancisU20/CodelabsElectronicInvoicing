@@ -1,5 +1,7 @@
 # Revisión de cierre · Etapas 0 y 2 e inicio de la etapa 3
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 **Dictamen:** Etapa 0 cerrada completamente. Etapa 2 cerrada completamente. Inicio de la etapa 3 autorizado.
 **Commit revisado:** `2e83472` (`origin/master`, merge del PR #42). Base de `dev`: `27b7f17`.
 

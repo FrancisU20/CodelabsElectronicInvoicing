@@ -1,5 +1,7 @@
 # T0 · Verificación operativa de la etapa 0
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Estado
 
 **Etapa 0 cerrada.** Pasaron las siete pruebas negativas sobre `dev` desplegado y se obtuvo una factura con estado `AUTORIZADO` en `CERTIFICATION`. Los despliegues de `dev` y `evidence` quedaron verificados en `us-east-1`.

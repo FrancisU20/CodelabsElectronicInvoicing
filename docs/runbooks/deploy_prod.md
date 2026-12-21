@@ -34,7 +34,7 @@ invoicing_assembly="$invoicing_release/cdk.out"
 
 El procedimiento aplica el mismo verificador de build, HEAD actual, commit de fusión del PR, pertenencia del artefacto y SHA-256 del ZIP antes de extraerlo. Tras aprobar el diff y antes de ejecutar CDK, cotejar que el SHA que informó el verificador siga siendo el HEAD de `master`. [API de ejecuciones de GitHub Actions](https://docs.github.com/en/rest/actions/workflow-runs) · [API de artefactos de GitHub Actions](https://docs.github.com/en/rest/actions/artifacts)
 
-Configurar `invoicing_profile`, `invoicing_prod_account`, `invoicing_prod_region` y `invoicing_stack` desde el inventario privado. Usar el ID de una stack fiscal de `prod` y comprobar cuenta y región en la salida de `cdk list --long`.
+Configurar `invoicing_profile`, `invoicing_prod_account`, `invoicing_prod_region` y `invoicing_stack` desde el inventario privado. Usar exclusivamente `ProdStage/invoicing-production-foundation` para esta operación y comprobar cuenta y región en la salida de `cdk list --long`.
 
 ```bash
 : "${invoicing_profile:?Define el perfil SSO de producción}"
@@ -42,6 +42,9 @@ Configurar `invoicing_profile`, `invoicing_prod_account`, `invoicing_prod_region
 : "${invoicing_prod_region:?Define la región autorizada}"
 : "${invoicing_stack:?Define el ID exacto de la stack autorizada}"
 
+test "$invoicing_stack" = "ProdStage/invoicing-production-foundation"
+test "$invoicing_profile" = "codelabs-invoicing-prod"
+test "$invoicing_prod_region" = "us-east-1"
 aws sso login --profile "$invoicing_profile"
 test "$(aws sts get-caller-identity --profile "$invoicing_profile" \
   --region "$invoicing_prod_region" --query Account --output text)" = "$invoicing_prod_account"
@@ -50,7 +53,7 @@ cdk diff --app "$invoicing_assembly" --exclusively --profile "$invoicing_profile
   --method template "$invoicing_stack" 2>&1 | tee "$invoicing_workdir/cdk-diff.txt"
 ```
 
-Conservar el diff con el ID del build, el commit y el digest. Para la base productiva, completar primero la [importación de claves y comprobación del ejecutor exclusivo](production_foundation.md). Repetir el diferencial tras la importación y aprobar únicamente las once altas restantes sobre el mismo paquete. El siguiente selector admite solo identificadores completos. Stage 2 productivo sigue fuera de este procedimiento.
+Conservar el diff con el ID del build, el commit y el digest. Las instrucciones que siguen cubren exclusivamente el alta inicial. Si la base ya está instalada, detenerse aquí. No repetir la importación ni las once altas. Para una modificación, exigir un diferencial y una autorización específicos. En una instalación inicial, completar primero la [importación de claves y comprobación del ejecutor exclusivo](production_foundation.md). Repetir el diferencial tras la importación y aprobar únicamente las once altas restantes sobre el mismo paquete. El siguiente selector admite solo identificadores completos. Stage 2 productivo sigue fuera de este procedimiento. No sustituir el [perfil privado del piloto](../architecture/decisions/production_pilot.md) por el ensamblado general. La excepción de instalación no autoriza una actualización ni la emisión.
 
 ```bash
 case "$invoicing_stack" in

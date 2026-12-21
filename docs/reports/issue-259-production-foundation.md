@@ -1,5 +1,7 @@
 # T5.17 · Aislamiento de la base productiva de #259
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 La promoción #267 se integró con [Quality aprobado](https://github.com/FrancisU20/CodelabsElectronicInvoicing/actions/runs/50816742941). El ensamblado de master de ese build antecede a esta corrección. Su diferencial de solo lectura comprendió 13 altas y ninguna baja. Las dos pilas de certificación comparten un ejecutor sin permisos de alta para los recursos productivos. La revisión detectó que faltaban las etiquetas de ambas claves y el límite externo de réplica.

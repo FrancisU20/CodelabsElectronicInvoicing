@@ -1,5 +1,7 @@
 # #259 · Preparación del primer piloto
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 **No habilitar la emisión en ambiente 2.** El 20 de diciembre de 2026 se contrastó el candidato local `e814207` con la operación de dev `e3222ad`. El candidato incorpora correcciones que todavía no están desplegadas. Se identificaron componentes esenciales inactivos en la plantilla sintetizada con valores de ejemplo. No se consultó ni modificó la cuenta productiva.
