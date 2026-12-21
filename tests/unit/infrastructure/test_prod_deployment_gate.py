@@ -1,6 +1,7 @@
 import json
 from hashlib import sha256
 from pathlib import Path
+from re import findall
 from subprocess import run
 from zipfile import ZipFile
 
@@ -51,6 +52,18 @@ def test_production_workflows_verify_claims_and_build_without_deploying() -> Non
             "certification",
         )
     )
+
+
+def test_only_quality_can_leave_the_hosted_runner() -> None:
+    runners = {
+        path.name: set(findall(r"runs-on: (.+)", path.read_text()))
+        for path in WORKFLOWS.glob("*.yml")
+    }
+    assert runners == {
+        "deploy-prod-dispatch.yml": set(),
+        "deploy-prod.yml": {"ubuntu-24.04"},
+        "quality.yml": {"${{ vars.QUALITY_RUNNER || 'ubuntu-24.04' }}"},
+    }
 
 
 @pytest.mark.parametrize(

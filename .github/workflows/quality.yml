@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   quality:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.QUALITY_RUNNER || 'ubuntu-24.04' }}
     env:
       CDK_CLI_VERSION: "2.1149.0"
     steps:
