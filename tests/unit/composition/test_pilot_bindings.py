@@ -21,6 +21,7 @@ from invoicing.composition.production_pilot import (
     BREVO_PARAMETER,
     BREVO_SEND_KEY,
     PILOT_ISSUER,
+    PILOT_READER,
     PILOT_STREAM,
     PREFIX,
     PRODUCTION,
@@ -275,3 +276,18 @@ def test_pilot_write_checks_the_approved_table_and_generation_atomically(restore
         "enabled": {"BOOL": True},
         "applicationTable": {"S": settings["STATE_TABLE"]},
     }
+
+
+def test_pilot_signer_accepts_truncated_reader_only_with_matching_arn() -> None:
+    reader = "invoicing-production-stag-ScopedCertificateReaderCD-ABC123456789"
+    settings = _bindings("signer") | {
+        "CERTIFICATE_BUCKET": f"{PREFIX}certs-{ACCOUNT}-{REGION}",
+        PILOT_READER: reader,
+        "CERTIFICATE_ROLE": f"arn:aws:iam::{ACCOUNT}:role/{reader}",
+    }
+    with patch("invoicing.composition.runtime.Session"):
+        Runtime(settings)
+        with pytest.raises(ValueError, match="Invalid pilot resources"):
+            Runtime(settings | {PILOT_READER: reader[:-1] + "X"})
+        with pytest.raises(ValueError, match="Invalid pilot resources"):
+            Runtime(settings | {"CERTIFICATE_ROLE": f"arn:aws:iam::111111111111:role/{reader}"})

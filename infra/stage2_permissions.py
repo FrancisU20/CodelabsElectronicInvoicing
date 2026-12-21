@@ -29,6 +29,7 @@ from infra.storage_kind import StorageKind
 from invoicing.application.delivery.brevo_watch import partition as report_partition
 from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.composition.production_pilot import PILOT_READER
 from invoicing.ports.services.certificate_scope import password_path
 
 GET_OBJECT = (
@@ -100,6 +101,7 @@ def _signing_access(
         ),
     )
     if preparing:
+        signer.add_environment(PILOT_READER, certificate_access.role_name)
         signer.add_to_role_policy(
             iam.PolicyStatement(
                 effect=iam.Effect.DENY,
