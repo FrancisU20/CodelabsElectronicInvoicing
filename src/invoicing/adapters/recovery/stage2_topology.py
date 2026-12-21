@@ -90,6 +90,9 @@ class Stage2Topology:
             or not function.get("FunctionArn")
         ):
             raise ValueError("Unreadable Lambda configuration")
+        identifier = function["FunctionArn"]
+        if version == LATEST and identifier.endswith(f":function:{name}:{LATEST}"):
+            return {**function, "FunctionArn": identifier.removesuffix(f":{LATEST}")}
         return function
 
     def _require_stopped(self, name: str, version: str) -> None:

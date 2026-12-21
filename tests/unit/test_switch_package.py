@@ -244,6 +244,21 @@ def test_topology_requires_stable_function_revisions(field: str, value: str) -> 
         topology.verify(read_package(_template(), PREFIX), SOURCE, INVENTORY, GENERATION)
 
 
+@pytest.mark.parametrize("qualifier", [LATEST, "prior", "3"])
+def test_pilot_topology_accepts_only_latest_configuration_qualifier(qualifier: str) -> None:
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
+    workers = list(client.get_function_configuration.side_effect)
+    workers[WORKERS.index(PUBLISHER)]["FunctionArn"] += f":{qualifier}"
+    client.get_function_configuration.side_effect = workers
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    package = read_package(_template(pilot=True), PREFIX)
+    if qualifier == LATEST:
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)
+        return
+    with pytest.raises(ValueError, match="pilot recovery route"):
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)
+
+
 def test_topology_detects_old_stream_using_qualified_publisher() -> None:
     client = _functions(FUNCTIONS, STREAM)
     pages = client.get_paginator("list_event_source_mappings").paginate.return_value

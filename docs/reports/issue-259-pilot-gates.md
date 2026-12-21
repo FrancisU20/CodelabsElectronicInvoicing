@@ -4,16 +4,16 @@
 
 **Dictamen de T5.16 desfavorable para abrir la emisión.** El candidato derivado de `bb1d412` corrige los fallos de verificación descritos a continuación y mantiene cerrada la escritura del ERP. Codelabs asume la custodia completa del piloto según [ADR 015](../architecture/decisions/production_pilot.md). La apertura fiscal sigue siendo una decisión separada del titular.
 
-La ampliación sobre `b0ea98b` prepara la generación operativa y corrige la restauración del piloto en local con datos ficticios. Se corrigió la configuración en la cuenta de evidencia por SSO y se contaron versiones y marcadores sin leer objetos. En dev se realizaron dos ensayos separados con tablas temporales, uno de restauración y otro de exclusión de escritores de recuperación. Sin cambios en la aplicación activa de dev, accesos a la cuenta productiva, emisiones ni correos. El código requiere integración y comprobación del paquete correspondiente.
+Codelabs verificó en la cuenta de evidencia la configuración y los conteos de versiones sin leer objetos. En dev se realizaron los ensayos de restauración de tablas y exclusión de escritores y, después, dos recuperaciones de la API privada desde el mismo corte. No hubo cambios en el servicio activo de Celcer, accesos a producción, emisiones ni correos. De los nueve controles, tres quedaron verificados en el alcance aprobado, cinco siguen parciales y uno requiere autorización del titular.
 
 ## Controles y responsables
 
 | Control | Estado | Resultado y condición de cierre |
 |---|---|---|
 | C082 | Parcial | Desarrollo verificó la carga funcional y los accesos con caché fría en memoria. Operaciones debe medir recursos, cuotas y costo atribuible en aislamiento. La conciliación de la factura de AWS continúa después del lanzamiento. |
-| C087 | Parcial | Dos copias físicas íntegras y dos reconstrucciones locales del mismo corte con resultados equivalentes. Falta completar T5.15 con conciliación y reversión del servicio desplegado. Se mantiene el [ADR 013](../architecture/decisions/dev_celcer.md). |
-| C088 | Parcial | DynamoDB rechazó siete escrituras del ensayo de recuperación en dev. El piloto protegió 64 solicitudes en local y rechazó 81 permisos desviados. El cambio y la evaluación del retorno pasaron con las 18 funciones en local. Faltan drenaje, conciliación, cambio y retorno de la API desplegada. |
-| C089 | Parcial | Medidos los tiempos de restauración y la pérdida al corte en DynamoDB. Faltan RPO y RTO del servicio con efectos conciliados. |
+| C087 | Verificado | T5.15 bajo excepción temporal en dev. Dos PITR desde el mismo segundo, con 28 registros lógicos equivalentes y dos barreras conciliadas en cada ejecución. |
+| C088 | Verificado | Dos conmutaciones de la API privada. Retorno seguro sin escrituras de negocio y rechazo tras una escritura nueva. Ocho lecturas HTTP 200. |
+| C089 | Verificado | RPO observado de 0 s en las dos pasadas. Recuperación de consultas y publicación en 720,96 y 508,77 s. El alcance excluye proveedores reales. |
 | C090 | Parcial | Destinos corregidos y verificados. Faltan las reglas efectivas en origen, una versión replicada y su recuperación. |
 | C103 | Parcial | Los tres consumidores requieren la ruta de pausa en la plantilla. Falta verificar en el canal del piloto remitente, cuotas, permisos, credenciales de contingencia, eventos y entrega. |
 | C104 | Parcial | Se revisaron los quince escenarios y el cambio local. El dictamen requiere las mediciones físicas y la revisión de la versión integrada. |
@@ -73,7 +73,7 @@ Tras cotejar identidades y etiquetas, se comprobó PITR desactivado antes de cad
 
 El **costo modelado del ensayo completo** fue de aproximadamente USD 0,00367. DynamoDB informó 1041 unidades de escritura y 96,0 de lectura en las operaciones instrumentadas. Se mantienen los supuestos conservadores de 0,01 GB por tabla, dos restauraciones, almacenamiento para las tres tablas durante todo el ensayo y PITR en el origen. Se usan las [tarifas de Virginia del Norte](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonDynamoDB/current/us-east-1/index.json) referenciadas abajo. Este cálculo excluye impuestos y gastos compartidos. No se consultó facturación.
 
-**Alcance pendiente.** C087 y C089 pasan a parciales. La pérdida observada fue cero para el corte verificado con el origen congelado. Se midió la recuperación de tablas. Para T5.15 falta reconstruir efectos, conciliar y comprobar el regreso al servicio. El ensayo no acredita el RPO ni el RTO de la API, la réplica en otra cuenta, la conmutación de trabajadores ni el retorno. La autorización excepcional termina con la retirada de las tres tablas.
+**Alcance del primer ensayo.** La pérdida observada fue cero al corte de las tablas con el origen congelado. Estos tiempos solo describen DynamoDB. La medición del servicio con consultas y publicación figura en el ensayo de la API privada.
 
 ## Procedimiento y presupuesto aprobados para esta ejecución
 
@@ -144,7 +144,7 @@ En `d97d002`, modificar solo `STATE_TABLE` en las 18 funciones dejaba las polít
 | Cambio y evaluación de retorno | Con las 18 funciones y sus roles, el orquestador aceptó ambos casos válidos. Rechazó en ambas operaciones las 13 desviaciones individuales. Siete afectaban al publicador, al filtro, al inicio, a la respuesta parcial, al ambiente, al consumidor residual o al rol. Seis afectaban a la pausa de admisión o barrido, a los escritores anteriores o a los eventos sin publicar, con un valor positivo o desconocido para estos dos contadores. |
 | Paquete de vuelta | El origen de generación 7 y la copia de generación 8 tenían identidades y ejecuciones distintas. La plantilla de vuelta conservó la identidad y ejecución del origen con generación 9. El acceso de escritura del ERP siguió cerrado. |
 
-**Pendiente para C088.** Operaciones debe aplicar el [procedimiento](../runbooks/restore.md) bajo pausa autorizada, acreditar el inventario y los permisos efectivos, medir el drenaje de las funciones, verificar las rutas desplegadas y conciliar colas, publicaciones y efectos antes de reabrir. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y no corresponde al piloto. Quedan sin medir el tiempo de recuperación y la pérdida del servicio completo.
+**Alcance de la síntesis.** La plantilla local por sí sola no acredita el drenaje, los permisos efectivos ni la conciliación. El ejecutor de `tools/recovery/gate_execution.py` requiere el ensayo retirado y queda excluido del piloto.
 
 ### C087–C089 · Recuperación con una corrección pendiente en local
 
@@ -162,7 +162,51 @@ El consumidor fiscal cierra el turno anterior solo cuando la lectura fuerte acre
 
 En cada pasada la revisión vigente conservó la clave de acceso y el secuencial. Se firmó en local y alcanzó `AUTHORIZED` con una sola recepción SOAP simulada. Repetir la corrección con otra clave de idempotencia devolvió `202` e `Idempotent-Replay: true` sin otra recepción.
 
-**Límite de la prueba.** Este ejercicio usa procesos y colas locales. Es independiente del ensayo físico de tablas y de la síntesis de las 18 funciones. Siguen pendientes la medición de pérdida y tiempo de recuperación de la API desplegada, el drenaje, la conciliación de efectos y el cambio y retorno del servicio en un entorno aislado autorizado.
+**Límite de la prueba.** Este ejercicio usa procesos y colas locales. El ensayo de la API privada mide por separado la recuperación en AWS.
+
+### C088 · Verificación del publicador en AWS
+
+Al consultar [GetFunctionConfiguration](https://docs.aws.amazon.com/lambda/latest/api/API_GetFunctionConfiguration.html) con `Qualifier=$LATEST`, AWS devolvió el ARN de la función con el sufijo `:$LATEST`. El stream apuntaba al ARN base. La consulta sin calificador coincidió en versión, revisión, código, rol, entorno y nombre. El verificador rechazó la primera conmutación antes de reabrir el servicio.
+
+[Stage2Topology](../../src/invoicing/adapters/recovery/stage2_topology.py) valida el nombre y la versión solicitada antes de retirar ese sufijo exacto del ARN de configuración. Mantiene intactas las asignaciones del stream y las versiones numeradas. El piloto exige el ARN y rol esperados. En el ensayo temporal se cotejaron por separado los 20 roles de las funciones, sus políticas en línea y la ausencia de políticas adjuntas. Esta última comprobación sigue siendo una responsabilidad del procedimiento de ensayo.
+
+La regresión de [test_switch_package.py](../../tests/unit/test_switch_package.py) reprodujo el rechazo de `$LATEST` con el código anterior. Tras el ajuste pasaron los 50 casos del módulo, incluidos el rechazo de alias y versión numérica. Guard se ejecutó contra `origin/dev`. Ruff, formato, mypy sobre 778 archivos y síntesis CDK con cuentas ficticias pasaron. El perfil genérico seleccionó también 27 casos que exigen una cuenta de integración explícita y fallaron por falta de configuración. Con el selector del proyecto pasaron 1.876 pruebas y se excluyeron 37 de integración.
+
+### C087–C089 · Servicio privado en AWS dev
+
+Codelabs autorizó una excepción temporal al ADR 013 para dos recuperaciones desde el mismo segundo. La base de software fue `5eeaa43` con el ajuste del verificador local descrito arriba. Las funciones mantuvieron el mismo paquete durante toda la prueba. Se invocó la API por IAM con eventos de lectura, sin abrir rutas públicas, admisión fiscal ni salidas a proveedores. Se utilizaron DynamoDB, Lambda, IAM, Streams y SQS reales. El diario de objetos, el ERP y la evidencia de SRI, SES y Brevo fueron sintéticos y locales. La réplica entre cuentas sigue en C090 y la capacidad de entrega del piloto en C103.
+
+| Medición en UTC del 21 de diciembre de 2026 | A | B |
+|---|---:|---:|
+| Corte PITR | 03:46:57 | 03:46:57 |
+| Inicio de la pausa | 03:52:08,539 | 04:07:10,640 |
+| Desde solicitud de PITR hasta observar ACTIVE | 245,2 s | 154,0 s |
+| Generación del origen y del destino | 1 → 3 | 4 → 6 |
+| API operativa con colas conciliadas | 04:04:09,501 | 04:15:39,408 |
+| Último efecto de negocio acreditado y recuperado | 03:46:59,874 | 03:46:59,874 |
+| Pérdida observada del escenario, RPO | 0 s | 0 s |
+| Recuperación observada, RTO | 720,96 s | 508,77 s |
+
+Se midió desde la orden de pausa, incluyendo drenaje, restauración, conciliación, intervenciones y verificación de disponibilidad. El primer tiempo incluye el diagnóstico del calificador de Lambda y una segunda lectura de SQS. La primera conmutación verificó ambas respuestas de configuración de AWS. El retorno y la segunda conmutación usaron el adaptador corregido directamente. Estas mediciones cubren consultas y publicación con un emisor. El RTO contractual y la disponibilidad del flujo fiscal completo requieren validación propia.
+
+**Repetibilidad.** Cada recuperación partió de siete filas, verificó la procedencia física, índice, stream, TTL y PITR, y completó los doce pasos. Se compararon 28 registros lógicos antes de publicar. Se excluyó el control de identidad propio de cada tabla y se normalizaron los identificadores de ejecución, eventos del feed y tareas de factura con su partición calculada. Las dos copias coincidieron. Once registros de negocio coincidieron también con el origen, incluidas dos admisiones con sus dueños, las referencias, el secuencial y el permiso de corrección. Se conservó la misma clave de la revisión 2 devuelta. La entrega incierta quedó conciliada como entregada sin repetir el envío. Las dos supresiones quedaron activas incluso tras interrumpir el ingreso entre diario y tabla.
+
+**Consultas y colas.** Las ocho lecturas privadas de `changes` y `snapshot` respondieron HTTP 200. El origen y el retorno coincidieron por huella en seis eventos. El feed cambió de generación al restaurar, con dos eventos consecutivos y el mismo estado final que el snapshot. El RPO mide los efectos reconstruidos, no la reproducción literal de los seis eventos. En cada copia se publicaron tres tareas mediante el publicador de recuperación y se confirmaron por identificador en SQS. Una lectura parcial de SQS se resolvió reuniendo varias respuestas sin republicar. Las colas de errores quedaron vacías.
+
+**Cambio y retorno.** Bajo pausa se comprobaron 20 funciones con concurrencia cero, 18 rutas con tabla, roles, políticas y un único stream activo. Se rechazaron los escritores obsoletos. En A el stream confirmó cero escrituras de negocio después de la apertura y se retornó a la generación 4. En B se añadió un único trabajo sintético después de cotejar las dos copias. La función desplegada lo publicó y el retorno quedó bloqueado por la escritura aun después de conciliar el mensaje. La simulación IAM aislada de `ConditionCheckItem` indicó denegación implícita para `dynamodb:EnclosingOperation`. Se mantuvo la restricción y se verificaron publicaciones transaccionales reales con el rol del publicador en el origen y B.
+
+**Uso y costo.** CloudWatch hasta las 04:17:03 UTC registró 1.482 unidades de lectura y 452 de escritura en las tres tablas. La API tuvo ocho invocaciones y el publicador seis, sin errores, con 7,885 segundos acumulados y 512 MiB por función. Se midieron 6.642 bytes de ingestión en sus grupos de logs. Se conciliaron nueve mensajes en total, dos en origen, tres por reconstrucción y uno adicional en B.
+
+| Partida de us-east-1 | Cálculo sin capa gratuita | USD aproximados |
+|---|---|---:|
+| [DynamoDB](https://aws.amazon.com/dynamodb/pricing/on-demand/) | Consumo observado de tablas a 0,125 y 0,625 por millón | 0,000468 |
+| [Lambda](https://aws.amazon.com/lambda/pricing/) | 3,942 GB-s ARM y 14 solicitudes | 0,000055 |
+| [CloudWatch Logs](https://aws.amazon.com/cloudwatch/pricing/) | Ingestión observada a 0,50 por GB | 0,000003 |
+| Resto modelado | 0,02 GB restaurados, 0,03 GB con PITR por tres horas, hasta 10.000 operaciones [SQS](https://aws.amazon.com/sqs/pricing/), diez métricas por tres horas y margen de [S3](https://aws.amazon.com/s3/pricing/) de 200 escrituras y 1.000 lecturas | 0,0218 |
+
+El subtotal de uso medido a tarifa pública es de unos USD 0,00053. Con los márgenes del resto, la proyección es de unos USD 0,022. El presupuesto inicial de USD 0,07 y el umbral operativo de USD 0,50 son referencias. Las métricas pueden llegar con retraso y la duración de Lambda no incluye todo el tiempo facturable. La conciliación contable queda separada.
+
+**Retirada.** Las 30 colas estaban vacías, incluidas las de errores. Se retiraron las cinco pilas y se comprobaron por separado funciones, roles, asignaciones, grupos de logs, colas, parámetro, depósito y tablas. Se desactivó PITR solo en las tres tablas efímeras antes de eliminarlas para evitar [copias automáticas al borrar](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/PointInTimeRecovery_Howitworks.html). El inventario final registró cero recursos activos del ensayo y cero copias de esas tablas. Duración total de la excepción con recursos, 40,4 minutos. Se conserva la auditoría de AWS.
 
 ## Pruebas y aceptación
 
@@ -198,9 +242,9 @@ El despacho registró una recepción por clave y 499 esperas de turno. Se verifi
 |---|---|
 | P-01, P-04, P-06, P-07, P-08, P-13, P-14 | Regresiones locales de repetición, incertidumbre, ambiente, custodia, conflicto, correo y orden. Conservar los antecedentes de la [matriz](T5.16.md). |
 | P-10 y P-11 | Comprobaciones locales. En la base desplegada, ambos enlaces pasaron de HTTP 200 a 403 tras expirar. La lectura produjo 509 documentos únicos en seis páginas y permitió continuar desde el corte. |
-| P-02, P-03, P-05, P-09, P-12 | Recuperación lógica local. El corte físico doble quedó verificado con datos sintéticos. Faltan las barreras en destino, la conciliación y el retorno verificable. |
+| P-02, P-03, P-05, P-09, P-12 | Dos restauraciones con revisión pendiente, propietarios, referencias, turno, entrega incierta, C1 y C2. En T5.16 cotejar las variantes restantes de colisión, DLQ, expiración y replay de las cuatro vías con el candidato integrado. |
 | P-15 | Volumen funcional local verificado. La prueba técnica aislada sigue abierta. Celcer queda excluido de las pruebas masivas. |
 
 ## Preguntas para el arquitecto
 
-El [ADR 015](../architecture/decisions/production_pilot.md) recoge la custodia exclusiva de Codelabs y el contrato de generación. Quedan pendientes el ensayo integral y la exclusión de escritores. La revisión del código no autoriza la emisión.
+El [ADR 015](../architecture/decisions/production_pilot.md) recoge la custodia exclusiva de Codelabs y el contrato de generación. Las pruebas aisladas no autorizan la emisión. Quedan abiertos C082, C090, C103, C104, C105 y C106.
