@@ -80,15 +80,15 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
 
 ## Orden de aprovisionamiento de T0.4
 
-El repositorio sigue en GitHub Free. Francisco usa su perfil SSO para el despliegue manual de producción mientras OIDC siga deshabilitado. Los pasos 5, 6 y 8 corresponden a la habilitación autorizada de [A6](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc).
+La operación de producción se realiza mediante SSO. El [despachador](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc) únicamente verifica identidad y builds.
 
 1. Comprobar la [barrera de producción](github_settings.md) y confirmar que solo Francisco tiene escritura en el repositorio.
 2. Ejecutar el [bootstrap con permisos acotados](#ejecutar-el-bootstrap-con-permisos-acotados) en cada cuenta y región. Las stacks base usan el qualifier `hnb659fds`. La [fundación productiva por SSO](production_foundation.md) exige su propio ejecutor. Las demás pilas conservan el ejecutor del bootstrap que les corresponda. No combinar las políticas de certificación con las de producción ni instalar la política genérica de ambos ambientes en el ejecutor compartido.
 3. Sintetizar con el inventario de cuentas y regiones y aprovisionar solo `EvidenceStage/invoicing-evidence`. Para ese primer synth, los dos ARN de réplica pueden tener IDs provisionales con la cuenta y región correctas. El stack de destino genera sus propias claves y no consume esos ARN. La selección de la stack evita desplegar un origen con valores provisionales.
 4. Sustituir los ARN provisionales por los resultados `ReplicaKeyArn` de ambos ambientes fiscales en `INVOICING_CDK_TARGETS`. Generar el build de `master` con los valores definitivos.
-5. Para habilitar OIDC, verificar los cuatro claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol).
-6. Solo con autorización de producción y claims verificados, aprovisionar `ProdStage/invoicing-prod-oidc`.
-7. [Crear y verificar el control de correo](#crear-el-control-de-correo) para `dev`, `dev-celcer` y `production`.
-8. Con autorización de producción y los pasos de OIDC verificados, definir `INVOICING_PROD_DEPLOY_ENABLED=true`. Hasta entonces el interruptor queda sin definir.
+5. Verificar los claims con el [despachador](deploy_prod.md#verificar-los-claims-antes-de-aprovisionar-el-rol) si corresponde.
+6. Mantener sin aprovisionar el rol OIDC de producción. No instalar políticas históricas de certificación.
+7. [Crear y verificar el control de correo](#crear-y-verificar-el-control-de-correo) para `dev-celcer` y `production`.
+8. Comprobar el ensamblado. ProdStage solo admite la base y el servicio de ambiente 2 y la definición de identidad de GitHub. No ejecutar pilas de certificación.
 
 Las stacks de `dev` pueden desplegarse después de su propio bootstrap, con el acceso humano de esa cuenta. `DevStage` opera sin destino de réplica. Usar exclusivamente el [procedimiento de Celcer](dev_celcer.md). Los simuladores se limitan a pruebas locales y CI.

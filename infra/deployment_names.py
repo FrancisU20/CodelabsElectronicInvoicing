@@ -1,5 +1,3 @@
-from aws_cdk import Stack
-
 CDK_BOOTSTRAP_QUALIFIER = "hnb659fds"
 DEV_CELCER_FOUNDATION = "invoicing-dev-celcer-foundation"
 DEV_FOUNDATION = "invoicing-dev-foundation"
@@ -9,12 +7,7 @@ DEV_EMAIL_SIMULATOR = "invoicing-dev-email-simulator"
 DEV_SIMULATOR_FUNCTIONS = (DEV_SRI_SIMULATOR, DEV_EMAIL_SIMULATOR)
 CERTIFICATION_FOUNDATION = "invoicing-certification-foundation"
 PRODUCTION_FOUNDATION = "invoicing-production-foundation"
-PROD_FOUNDATIONS = (CERTIFICATION_FOUNDATION, PRODUCTION_FOUNDATION)
-
-
-def execution_role_arn(stack: Stack) -> str:
-    role_name = f"cdk-{CDK_BOOTSTRAP_QUALIFIER}-cfn-exec-role-{stack.account}-{stack.region}"
-    return f"arn:{stack.partition}:iam::{stack.account}:role/{role_name}"
+PROD_FOUNDATIONS = (PRODUCTION_FOUNDATION,)
 
 
 def storage_name(environment: str, purpose: str, account: str, region: str) -> str:

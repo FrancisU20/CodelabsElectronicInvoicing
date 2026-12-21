@@ -31,18 +31,26 @@ source "$@"
 """
 
 
-def test_production_workflows_call_the_gate_before_assuming_aws_role() -> None:
+def test_production_workflows_verify_claims_and_build_without_deploying() -> None:
     deploy = (WORKFLOWS / "deploy-prod.yml").read_text()
     dispatch = (WORKFLOWS / "deploy-prod-dispatch.yml").read_text()
 
     assert "rules/branches" not in deploy
-    assert 'test "$DEPLOY_ENABLED" = true' in deploy
-    verify = 'bash infra/deployment/fetch_prod_assembly.sh "$BUILD_RUN_ID"'
-    assert deploy.index(verify) < deploy.index("Assume the production role")
+    assert "github/actions-oidc-debugger@" in deploy
+    assert "refs/heads/master" in deploy
+    assert "bash infra/deployment/fetch_prod_assembly.sh" in deploy
     assert '"$assembly_directory" "$GITHUB_SHA"' in deploy
     assert 'test "$current_master" = "$GITHUB_SHA"' in deploy
-    assert deploy.index('test "$current_master"') < deploy.index("cdk deploy")
     assert "pull-requests: read" in deploy and "pull-requests: read" in dispatch
+    assert all(
+        forbidden not in deploy
+        for forbidden in (
+            "configure-aws-credentials",
+            "role-to-assume",
+            "cdk deploy",
+            "certification",
+        )
+    )
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from aws_cdk.assertions import Template
 
+from infra.app import create_app
 from infra.pilot_api import API_ROUTES, CERTIFICATION_ROUTES
 from infra.settings import Targets
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
@@ -38,6 +39,14 @@ def test_certification_pilot_isolates_interactive_issuance(monkeypatch: pytest.M
     monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
     targets = Targets.from_environment()
     settings = replace(targets.stage2, certification_audiences=(MANAGED_CERTIFICATION_CLIENT,))
+    with pytest.raises(ValueError, match="dev-celcer"):
+        create_app(replace(targets, stage2=settings))
+    production = create_app(targets).node.find_child("ProdStage")
+    assert {child.node.id for child in production.node.children} == {
+        "invoicing-production-foundation",
+        "invoicing-production-stage2",
+        "invoicing-prod-oidc",
+    }
     pilot = create_simulation_app(replace(targets, stage2=settings))
     baseline = create_simulation_app(targets)
     _template(baseline, "ProdStage", "certification").resource_count_is(

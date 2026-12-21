@@ -1,10 +1,10 @@
 # Despliegue de producción
 
-El repositorio sigue en GitHub Free. Francisco usa el [despliegue manual con SSO](#despliegue-manual-con-sso). El despachador OIDC requiere su aprovisionamiento y habilitación explícitos. [Configuración de GitHub](github_settings.md)
+El repositorio sigue en GitHub Free. Francisco usa el [despliegue manual con SSO](#despliegue-manual-con-sso). El despachador de GitHub solo verifica identidad o build. [Configuración de GitHub](github_settings.md)
 
 ## Verificar los claims antes de aprovisionar el rol
 
-Ejecutar el despachador en modo de verificación desde `master`. El job ejecuta el depurador de OIDC fijado por SHA y muestra los claims decodificados. En ese modo el job de despliegue no se inicia.
+Ejecutar el despachador en modo de verificación desde `master`. El job ejecuta el depurador de OIDC fijado por SHA y muestra los claims decodificados. No se solicitan credenciales de AWS.
 
 ```sh
 gh workflow run deploy-prod-dispatch.yml \
@@ -16,7 +16,7 @@ Comparar `aud`, `sub`, `job_workflow_ref` y `workflow` con la tabla de [A6](../a
 
 ## Despachar un build
 
-Seleccionar una ejecución exitosa de `Quality` por push al HEAD actual de `master`, que debe ser el commit de fusión del PR aprobado. Verificar que publicó `cdk.out`. Con OIDC habilitado, iniciar **Deploy prod dispatch** desde `master` con ese ID y el modo de verificación desactivado. El job coteja el SHA con la revisión del dispatcher, el HEAD y el PR, valida el digest y los destinos, y publica el diff. Antes de desplegar el mismo ensamblado vuelve a consultar el HEAD. Si `master` avanzó, elegir el nuevo build aprobado y despachar de nuevo.
+Seleccionar una ejecución exitosa de Quality por push al HEAD actual de master. Con el ID de ese build y `verify_oidc=false`, el despachador comprueba la procedencia, el digest, la fusión y la vigencia del SHA. El despliegue requiere la operación manual independiente descrita a continuación.
 
 ## Despliegue manual con SSO
 
@@ -58,8 +58,11 @@ case "$invoicing_stack" in
     execution_role="arn:aws:iam::$invoicing_prod_account:role/InvoicingProductionFoundationExecution"
     production_stage="$invoicing_assembly/assembly-ProdStage"
     template_file=$(jq -er '
-      [.artifacts[] | select(.type == "aws:cloudformation:stack"
-        and .properties.stackName == "invoicing-production-foundation")]
+      [.artifacts[] | select(.type == "aws:cloudformation:stack")]
+      | select(map(.properties.stackName) | sort == [
+          "invoicing-prod-oidc", "invoicing-production-foundation", "invoicing-production-stage2"
+        ])
+      | map(select(.properties.stackName == "invoicing-production-foundation"))
       | select(length == 1) | .[0].properties.templateFile
       | select(test("^ProdStageinvoicingproductionfoundation[A-F0-9]{8}[.]template[.]json$"))
     ' "$production_stage/manifest.json")
@@ -71,18 +74,13 @@ case "$invoicing_stack" in
       --role-arn "$execution_role" --capabilities CAPABILITY_NAMED_IAM \
       --template-body "file://$template_path"
     ;;
-  ProdStage/invoicing-certification-foundation|ProdStage/invoicing-certification-stage2)
-    execution_role="arn:aws:iam::$invoicing_prod_account:role/cdk-hnb659fds-cfn-exec-role-$invoicing_prod_account-$invoicing_prod_region"
-    cdk deploy --app "$invoicing_assembly" --exclusively --profile "$invoicing_profile" \
-      --role-arn "$execution_role" --require-approval any-change "$invoicing_stack"
-    ;;
   *) exit 1 ;;
 esac
 ```
 
 Para la base productiva el comando solo prepara el conjunto UPDATE. Esperar CREATE_COMPLETE y verificar mediante DescribeChangeSet el ARN, la pila y las once altas exactas. Comprobar el rol que consta en la solicitud autorizada y en DescribeStacks. Cotejar la plantilla original del conjunto con la del paquete. Antes de autorizar y ejecutar ese ARN concreto, reconfirmar HEAD, digest, identidad y protección contra eliminación. Si la plantilla supera los [51.200 bytes de TemplateBody](https://docs.aws.amazon.com/AWSCloudFormation/latest/APIReference/API_CreateChangeSet.html), detener la maniobra sin publicar en el depósito compartido.
 
-Registrar el resultado de CloudFormation junto con el registro de aprobación. `--app` conserva el ensamblado verificado y `--exclusively` limita la operación a la stack elegida. [CDK diff](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-diff.html) · [CDK deploy](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html)
+Registrar el resultado de CloudFormation junto con el registro de aprobación. Rechazar paquetes que incluyan pilas de certificación en ProdStage. [CDK diff](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-diff.html) · [CDK deploy](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html)
 
 ## Piloto interactivo en Celcer
 

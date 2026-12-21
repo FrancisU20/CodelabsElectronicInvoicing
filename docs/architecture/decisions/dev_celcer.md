@@ -22,6 +22,8 @@ El [catálogo](template_catalog.md) opera por emisor y ambiente. El permiso para
 
 ## Consecuencias y reversión
 
-Conservar CERTIFICATION como valor fiscal. El piloto adicional en la cuenta de producción duplicaría clientes, alarmas, claves y limitadores independientes frente al mismo SRI. Se retira del procedimiento operativo. No desplegar ni operar ambos en paralelo. La evaluación de recursos preexistentes y su eventual baja requieren otra intervención autorizada, preservando la evidencia. Este cambio no interviene esa cuenta.
+El valor fiscal `CERTIFICATION` corresponde exclusivamente a `dev-celcer`. El ensamblado de producción excluye las pilas `invoicing-certification-foundation` e `invoicing-certification-stage2` y rechaza la audiencia del piloto retirado. La certificación histórica solo se reconstruye con cuentas ficticias en las pruebas. La cuenta de evidencia conserva sus destinos, políticas y claves. Su presencia no habilita un origen en producción.
+
+Operaciones de Codelabs retira la instalación anterior por identidad física tras comprobar dependencias, actividad, colas, tabla, versiones, réplicas y permisos. Conservar los registros de auditoría según su retención. No recrear el destino con paquetes anteriores ni redirigir pendientes al otro ambiente. OIDC solo comprueba identidad o procedencia del ensamblado. La operación autorizada en producción sigue la ruta SSO.
 
 El costo actual de dev incluye Celcer y los controles compartidos. La baja del histórico de simulación es irreversible. Ante falla cerrar la concesión de ingreso, conservar intentos y consultar por la misma clave. No revertir cambiando el destino de pendientes. El [procedimiento](../../runbooks/dev_celcer.md) detalla los controles de operación.
