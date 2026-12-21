@@ -77,6 +77,15 @@ def test_pilot_prepares_consumers_and_separates_access_without_opening_admission
     assert "brevo-send-key" not in dumps(template.to_json())
     assert BREVO_PARAMETER not in _policy(template, "email-events-ingress")
     assert "ses:SendEmail" not in balance
+    assert (
+        "BREVO_REPORT#PRODUCTION#issuer-one" in delivery
+        and "BREVO_REPORT#PRODUCTION#issuer-one" in balance
+    )
+    assert "deliveries/PRODUCTION/*/*/*.result.json" in balance and "suppressions/*" in balance
+    assert "signed/*" not in balance and "kms:EncryptionContext:deliveryRequest" not in balance
+    assert "BrevoEventsOverdue" in dumps(template.to_json())
+    assert "s3:PutObjectTagging" not in balance and "EMAIL_SUSPENSION#*" not in balance
+    assert "REPUTATION#PRODUCTION#issuer-one" in balance
 
 
 def test_preflight_rejects_split_credentials_and_mixed_scopes(pilot_targets: Targets) -> None:
@@ -171,6 +180,8 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
         ("delivery-worker", "EMAIL_CONTROL", "mail-contingency"),
         ("delivery-worker", BREVO_SEND_KEY, "mail-contingency"),
         ("brevo-reconciler", "BREVO_API_KEY", "mail-contingency"),
+        ("brevo-reconciler", "MAIL_DATA_KEY", "mail-contingency"),
+        ("brevo-reconciler", "RECIPIENT_HMAC_KEY", "mail-contingency"),
         ("email-events-ingress", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
         ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),

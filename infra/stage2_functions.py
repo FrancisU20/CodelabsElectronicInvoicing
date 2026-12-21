@@ -158,7 +158,11 @@ def _function(
         runtime=lambda_.Runtime.PYTHON_3_12,
         architecture=lambda_.Architecture.ARM_64,
         role=role,
-        timeout=Duration.seconds(spec.timeout),
+        timeout=Duration.seconds(
+            55
+            if spec.component == "brevo-reconciler" and PILOT_ISSUER in variables
+            else spec.timeout
+        ),
         memory_size=512,
         log_group=log,
         reserved_concurrent_executions=0 if deployment == "rehearsal" else spec.reserved,

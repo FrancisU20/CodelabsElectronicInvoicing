@@ -14,6 +14,7 @@ from infra.foundation_stack import FoundationStack
 from infra.production_pilot import ProductionPilot
 from infra.stage2_permissions import parameter
 from infra.stage2_target import Stage2Target
+from invoicing.application.delivery.brevo_poll import POLL_EVENT
 from invoicing.application.delivery.dev_ses_settings import (
     DEV_SES_CONFIGURATION_SET,
     DEV_SES_PROFILE,
@@ -147,6 +148,8 @@ def _mail_role(function: lambda_.Function, foundation: FoundationStack, prefix: 
         function, foundation, "RECIPIENT_HMAC_KEY", f"{prefix}/email/recipient-hmac", secret=True
     )
     parameter(function, foundation, "EMAIL_CONTROL", f"{prefix}/email/control", secret=False)
+    if function.node.id == "brevo-reconciler":
+        return
     actions = (
         ["kms:Decrypt"] if "reconciler" in function.node.id else ["kms:Decrypt", "kms:Encrypt"]
     )
@@ -171,6 +174,22 @@ def wire_brevo_reconciliation(
         else f"/invoicing/{target.name}/email/brevo-api-key",
         secret=True,
     )
+    if target.production_pilot:
+        _mail_role(function, target.foundation, f"/invoicing/{target.name}")
+        events.Rule(
+            scope,
+            "ReconcileBrevoEvents",
+            rule_name=target.rule_name("reconcile-brevo-events"),
+            schedule=events.Schedule.rate(Duration.minutes(1)),
+            targets=[
+                targets.LambdaFunction(
+                    function,
+                    event=events.RuleTargetInput.from_object(POLL_EVENT),
+                    retry_attempts=0,
+                    max_event_age=Duration.minutes(1),
+                )
+            ],
+        )
     function.configure_async_invoke(retry_attempts=0, max_event_age=Duration.minutes(15))
     events.Rule(
         scope,

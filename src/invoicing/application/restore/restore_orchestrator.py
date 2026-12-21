@@ -140,7 +140,7 @@ class RestoreOrchestrator:
         def apply() -> int:
             current = mail.require_control(self._controls)
             self._check_enabled(current)
-            total = mail.clean_pass(self._objects)
+            total = mail.clean_pass(self._objects, self._controls, self._clock)
             if not self._objects.get(f"{self.run.prefix}{step}/c2.json"):
                 self.evidence.bind(f"{step}/c2", {"enumerated": total, "applied": total})
             ready = mail.ready(self._objects, self._controls, self._clock)

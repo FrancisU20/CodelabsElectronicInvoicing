@@ -9,6 +9,7 @@ from constructs import Construct
 
 from infra.stage2_functions import ADMISSION_SWEEPER
 from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
+from invoicing.application.delivery.brevo_poll import FAILED, HEALTHY
 from invoicing.application.delivery.brevo_reconciliation import BREVO_RECONCILE_SUCCEEDED
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.application.reconcile_failure import FAILURE_METRIC, SWEEP_FAILURE
@@ -45,6 +46,7 @@ def create_alarms(
     alarm_topic: sns.ITopic,
     *,
     brevo_capacity: int,
+    pilot: bool,
 ) -> None:
     celcer_mail = deployment == DEV_CELCER and "email-events-ingress" in functions
     alarms = (
@@ -70,6 +72,14 @@ def create_alarms(
             1,
         ),
         *_email_alarms(scope, deployment, brevo_capacity),
+        *(
+            (
+                _freshness(scope, deployment, "BrevoEventsOverdue", HEALTHY, Duration.minutes(5)),
+                _alarm(scope, FAILED, _metric(deployment, FAILED), 1),
+            )
+            if pilot and "brevo-reconciler" in functions
+            else ()
+        ),
         *(
             (
                 _alarm(scope, metric, _metric(deployment, metric), 1)
