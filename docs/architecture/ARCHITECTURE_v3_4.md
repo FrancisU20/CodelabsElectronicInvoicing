@@ -97,7 +97,7 @@ El contrato separa tres hechos independientes:
 | Certificados | Sintéticos | Reales del emisor | Reales del emisor |
 | Colas, roles, destinos, series | Dobles de prueba | Propios del ambiente fiscal | Propios del ambiente fiscal |
 | Correo | `SimulatedEmailSender` sin envío externo | Entrega física por defecto o [SES controlado](../runbooks/dev_ses.md) | SES (plan A) y Brevo (plan B) |
-| Webhooks de correo | Eventos sintéticos | SNS solo con el perfil SES | SES por SNS. Webhook Brevo cerrado hasta acreditar aislamiento |
+| Webhooks de correo | Eventos sintéticos | SNS solo con el perfil SES | SES por SNS. Brevo por consulta del identificador de cada intento, con webhook cerrado |
 
 **Reglas:**
 - En dev, solo dev-celcer admite material real. Ningún trabajo histórico puede entrar a Celcer.
@@ -180,7 +180,7 @@ Fuentes: [RO suplemento 335](https://www.registroficial.gob.ec/quinto-suplemento
 | `batch-importer` | Filas del manifiesto o del anchor; **solo lotes activados** | Lectura de `manifests/` y `admissions/` |
 | `ride-generator` | Valida la referencia firmada, genera el RIDE y archiva la variante de la revisión | Lectura de `signed/` y escritura condicional en `delivered/` |
 | `delivery-worker` | Solicita el RIDE por referencia, aplica `GuardedEmailSender` y mantiene el **diario de entregas en S3 (§10.5)** | Envío SES/Brevo, invocación privada del generador y escritura en `deliveries/` |
-| `email-events-ingress` | Eventos SES y webhook Brevo; verificación del ambiente; custodia en S3 antes del acuse | Sin permiso de envío; escritura en `email-events/` y `suppressions/` |
+| `email-events-ingress` | Eventos SES del piloto, validación de ambiente y custodia en S3 antes del acuse | Sin permiso de envío; escritura en `email-events/` y `suppressions/` |
 | `reconciler` | Intenciones vencidas, documentos y entregas inciertos, decisiones `ABANDONED`, huecos de serie | Lectura y escritura de estado; decisión `ABANDONED` en `admissions/` |
 | `restore-orchestrator` | Procedimiento de §7.4 con compuertas manuales | Solo durante una restauración |
 
@@ -634,7 +634,7 @@ Operaciones reactiva el emisor mediante una invocación directa de Lambda con `i
   - las entregas pasan a `DEFERRED_QUOTA`;
   - el feed emite `DELIVERY_DEFERRED`, para que el ERP imprima o entregue el RIDE si el receptor lo necesita;
   - al recargar, se envían en orden de antigüedad.
-- **Conciliación.** El [ADR 015](decisions/production_pilot.md) permite al primer piloto compartir la cuenta de Brevo con la web. Facturación usa su propia clave de acceso completo, almacenada una sola vez en SSM como SecureString. El trabajador de entrega y el conciliador horario leen el mismo parámetro. La autenticación de eventos conserva su propio secreto. Fuera de esa excepción se mantiene la exclusividad del plan por servicio y ambiente. Celcer permanece sin Brevo conforme al ADR 013. La reserva incrementa `version` en la misma transacción que decrementa `remaining` y escribe el marcador idempotente y el índice temporal `CREDIT_RESERVATIONS#BREVO/AT#<reservedAt>#<attemptId>`. Ambos ítems expiran a los dos días. El TTL solo limpia ítems.
+- **Conciliación.** El [ADR 015](decisions/production_pilot.md) permite al primer piloto compartir la cuenta de Brevo con la web. Facturación usa su propia clave de acceso completo, almacenada una sola vez en SSM como SecureString. El trabajador de entrega y el conciliador de saldo y eventos leen el mismo parámetro. El saldo se consulta cada hora y el calendario independiente de eventos revisa cada minuto las referencias vencidas según el ADR 015. La autenticación de eventos conserva su propio secreto. Fuera de esa excepción se mantiene la exclusividad del plan por servicio y ambiente. Celcer permanece sin Brevo conforme al ADR 013. La reserva incrementa `version` en la misma transacción que decrementa `remaining` y escribe el marcador idempotente y el índice temporal `CREDIT_RESERVATIONS#BREVO/AT#<reservedAt>#<attemptId>`. Ambos ítems expiran a los dos días. El TTL solo limpia ítems.
 - El saldo es global y las reservas locales solo contabilizan facturación. `brevoCreditCapacity` sirve para las bandas de capacidad y las alarmas. El saldo disponible puede cambiar por consumo de la web entre consultas. Medir el margen frente al pico de ambos servicios y comprobar el diferimiento al alcanzar la cuota.
 - El conciliador lee la versión y consulta `GET /v3/account`. De `plan[]` obtiene la parte entera inferior de la suma de créditos de correo `sendLimit` con tipo `free`, `subscription` o `payAsYouGo`. La previsión operativa usa el plan gratuito. Con lectura fuerte del índice resta las reservas de los últimos 15 min `[MED]` a ese saldo y aplica un mínimo de cero. Guarda `remaining`, `providerCredits`, `reconciledAt` y la siguiente versión con condición sobre la versión leída. Un conflicto se descarta y la próxima ejecución programada vuelve a consultar. Una clave ausente o respuesta no válida deja el libro intacto y emite su métrica.
 - **Capacidad en banda:** `GET /v1/issuers/{issuerId}/delivery-capacity` exige `invoicing/documents.read` y el permiso del emisor. Un emisor sin permiso recibe el mismo 404 que uno inexistente. La respuesta contiene exactamente `capacity`, `basis=BREVO_CREDITS` y `reconciledAt` (ISO-8601 UTC o `null`). La precedencia es `SUSPENDED` si hay suspensión, `UNKNOWN` si la capacidad configurada es cero, falta una conciliación exitosa o tiene más de 26 h, `EXHAUSTED` si el saldo dividido entre destinatarios y avisos no alcanza un documento, `LOW` por debajo del 20 % de `brevoCreditCapacity`, y `SUFFICIENT` en los demás casos. Los factores configurables empiezan en un destinatario y dos avisos. El saldo compartido y el porcentaje no se exponen. La banda informativa no cambia la elegibilidad de envío, que sigue usando `remaining`.
@@ -652,6 +652,8 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 | **Liquidación de compra** | Entrega desde la emisión en `CERTIFICATION` | **Bloqueado** | Asesor tributario | Criterio escrito de entrega y firma del vendedor |
 
 ### 10.4 Supresiones, pausa y reapertura tras restauración (H-13)
+
+El piloto compartido consulta eventos de Brevo por identificador y aplica la misma barrera de ingreso. Drenar esta tarea antes de cambiar la generación. En `S3_ONLY` se conservan las referencias sin avanzar. Reanudar la consulta antes de cerrar C2 y mantener los requisitos de listas bloqueadas por proveedor.
 
 - **Control que sobrevive a la tabla:** el parámetro SSM `/invoicing/<env>/email/control` contiene:
   - `mode`: `OPEN` \| `PAUSED_RESTORE` \| `FORCE_BREVO`;
@@ -699,6 +701,8 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 - **Riesgo residual aceptado:** una queja que el proveedor genera mientras un envío ya está en curso.
 
 ### 10.5 Diario de entregas fuera de PITR (H-07)
+
+En el piloto, el registro de un intento Brevo incorpora de forma atómica una referencia de consulta y un marcador de reconstrucción. La recuperación del diario repone referencias previas al índice sin duplicar las ya procesadas. El identificador del proveedor se lee del resultado inmutable.
 
 | Objeto | Momento | Contenido |
 |---|---|---|

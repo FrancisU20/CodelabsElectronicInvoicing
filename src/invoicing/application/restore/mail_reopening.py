@@ -2,10 +2,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from invoicing.application.delivery.brevo_poll import BrevoPoll
+from invoicing.application.delivery.brevo_watch import PRODUCTION
 from invoicing.application.delivery.delivery_attempt_index import DeliveryAttemptIndex
+from invoicing.application.delivery.delivery_journal import DeliveryJournal
 from invoicing.application.delivery.email_event import EmailEvent
 from invoicing.application.delivery.email_ingress import EmailIngress
 from invoicing.application.delivery.email_provider import EmailProvider
+from invoicing.application.delivery.mail_reputation import MailReputation
 from invoicing.application.delivery.suppression_replay import SuppressionReplay
 from invoicing.application.delivery.suppression_store import SuppressionStore
 from invoicing.application.restore.delivery_evidence import DeliveryEvidence
@@ -15,11 +19,13 @@ from invoicing.domain.states.delivery_status import DeliveryStatus
 from invoicing.domain.states.transition_observer import TransitionObserver
 from invoicing.domain.ulid import derive_ulid
 from invoicing.ports.objects.object_store import ObjectStore
+from invoicing.ports.services.brevo_event_report import BrevoEventReport
 from invoicing.ports.services.clock import Clock
 from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.fault_injector import FaultInjector
 from invoicing.ports.services.restore_control import RestoreControl
+from invoicing.ports.state.state_key import StateKey
 
 LIST_OVERLAP = timedelta(hours=1)
 PROVIDERS = (EmailProvider.SES, EmailProvider.BREVO)
@@ -31,6 +37,7 @@ class MailReopening:
     changes: Callable[[EmailProvider, datetime], ProviderList | None]
     observer: TransitionObserver
     faults: FaultInjector
+    brevo: tuple[str, BrevoEventReport] | None = None
 
     def require_control(self, controls: RestoreControl) -> EmailControl:
         self.cut.require_destination()
@@ -46,7 +53,62 @@ class MailReopening:
             raise ValueError("Invalid recovery provider control")
         return current
 
-    def clean_pass(self, objects: ObjectStore) -> int:
+    def _catch_up(self, objects: ObjectStore, controls: RestoreControl, clock: Clock) -> None:
+        recovery = self.cut.recovery
+        if recovery.run.environment != PRODUCTION:
+            return
+        tracking = tuple(
+            key
+            for key, expires in recovery.tables.inventory(recovery.destination)
+            if key.partition_key.startswith(f"BREVO_REPORT#{PRODUCTION}#")
+            and key.sort_key.startswith("AT#")
+        )
+        if not tracking:
+            return
+        poll = self._recovery_poll(objects, controls, clock)
+
+        def reconcile(key: StateKey) -> None:
+            reference = poll.store.get_strong(key)
+            if reference is None:
+                raise ValueError("Brevo recovery reference changed")
+            poll.recover(reference, self.cut.target.ingress_generation)
+
+        tuple(map(reconcile, tracking))
+
+    def _recovery_poll(
+        self, objects: ObjectStore, controls: RestoreControl, clock: Clock
+    ) -> BrevoPoll:
+        recovery = self.cut.recovery
+        if self.brevo is None:
+            raise ValueError("Brevo recovery binding required")
+        issuer, provider = self.brevo
+        store = recovery.tables.state(recovery.destination)
+        attempts = DeliveryAttemptIndex(store, self.cut.cipher, self.observer)
+        ingress = EmailIngress(
+            PRODUCTION,
+            controls,
+            objects,
+            SuppressionStore(store, self.cut.cipher),
+            self.faults,
+            clock=clock,
+            reputation=MailReputation(
+                store, PRODUCTION, clock, self.observer.increment, self.faults
+            ),
+        )
+        return BrevoPoll(
+            issuer=issuer,
+            store=store,
+            clock=clock,
+            control=controls,
+            metric=self.observer.increment,
+            attempts=attempts,
+            ingress=ingress,
+            journal=DeliveryJournal(objects, self.cut.cipher),
+            reports=provider,
+        )
+
+    def clean_pass(self, objects: ObjectStore, controls: RestoreControl, clock: Clock) -> int:
+        self._catch_up(objects, controls, clock)
         recovery = self.cut.recovery
         store = recovery.tables.state(recovery.destination)
         replay = SuppressionReplay(

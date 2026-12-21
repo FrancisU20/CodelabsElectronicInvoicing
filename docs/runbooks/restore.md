@@ -96,3 +96,9 @@ La protección transaccional de `RehearsalWriter` también se aplica a las escri
 ## Referencia histórica del ensayo retirado
 
 La [decisión de retiro](../architecture/decisions/rehearsal_foundation.md) conserva los criterios de aislamiento. Las autorizaciones anteriores de ensayo caducaron. No instalar simuladores, crear tablas de ensayo ni dar de alta un custodio externo para este piloto.
+
+## Consultas de Brevo en el primer piloto
+
+Drenar la regla de eventos y confirmar que no quedan invocaciones activas antes de sellar la generación. Mantener los envíos cerrados. Restaurar intentos desde el diario. En S3_THEN_TABLE proporcionar a MailReopening el emisor y el adaptador de consulta. El escritor de recuperación consulta todas las referencias activas, incluidas las futuras, antes de C2. El calendario de aplicación permanece drenado hasta la transferencia de escritura. La conciliación debe procesar el intervalo de interrupción antes de acreditar C2. Revisar BrevoReportFailed y BrevoEventsOverdue. Investigar sin reenviar los resultados sin identificador, vencidos o con conflicto. Acreditar por separado los pendientes y las listas bloqueadas de §10.4 sin importar tráfico de la web. Si no hay una fuente aislada, mantener cerrado el proveedor afectado.
+
+Ante `Unconfirmed Brevo outcome`, mantener ambos proveedores en pausa. Operaciones debe cotejar el intento con el registro del proveedor y dejar constancia restringida de la identificación inequívoca y de los eventos o del rechazo confirmado. Mientras falte un procedimiento aprobado para vincular esa evidencia al intento sin cambiar el diario, C2 sigue bloqueado. No completar por tiempo, editar el resultado original ni reenviar para resolver la duda.

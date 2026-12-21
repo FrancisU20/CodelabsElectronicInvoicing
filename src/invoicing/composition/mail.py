@@ -2,6 +2,7 @@ from collections.abc import Callable
 from contextvars import ContextVar
 from functools import cache
 from json import loads
+from os import environ
 
 from aws_lambda_powertools.utilities.typing import LambdaContext
 from botocore.config import Config
@@ -250,20 +251,26 @@ def delivery_handler(event: JsonValue, context: LambdaContext) -> dict[str, Json
         DELIVERY_TIME_REMAINING.reset(token)
 
 
-@cache
-def _events() -> EmailEventHandler:
-    runtime = Runtime()
-    cipher = recipient_cipher(runtime)
+def event_services(
+    runtime: Runtime, cipher: RecipientCipher, control: SsmEmailControl
+) -> tuple[EmailIngress, DeliveryAttemptIndex]:
     attempts = DeliveryAttemptIndex(runtime.store, cipher, runtime.observer)
     ingress = EmailIngress(
         runtime.environment,
-        email_control(runtime),
+        control,
         runtime.objects(),
         SuppressionStore(runtime.store, cipher),
         runtime.faults,
         clock=runtime.clock,
         reputation=_reputation(runtime),
     )
+    return ingress, attempts
+
+
+@cache
+def _events() -> EmailEventHandler:
+    runtime = Runtime()
+    ingress, attempts = event_services(runtime, recipient_cipher(runtime), email_control(runtime))
     return EmailEventHandler(
         ingress,
         attempts,
@@ -292,6 +299,8 @@ def events_handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
         return {}
     match event:
         case {"body": str(body), "headers": dict(headers)}:
+            if PILOT_ISSUER in environ:
+                return {"statusCode": 403}
             supplied = headers.get("x-invoicing-webhook-key")
             if not isinstance(supplied, str):
                 return {"statusCode": 403}
