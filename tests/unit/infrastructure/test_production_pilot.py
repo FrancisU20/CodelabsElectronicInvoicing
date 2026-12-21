@@ -330,3 +330,65 @@ def test_pilot_rejects_reader_redirected_to_another_stack_role(
     if redirect_name:
         variables[PILOT_READER] = {"Ref": signer["Role"]["Fn::GetAtt"][0]}
     assert "certificate-reader" in blockers(Template.from_json(document))
+
+
+@pytest.mark.parametrize("restored", [False, True])
+def test_invoice_pilot_limits_writes_on_source_and_restored_table(
+    pilot_targets: Targets,
+    monkeypatch: pytest.MonkeyPatch,
+    restored: bool,
+) -> None:
+    configuration = loads(environ[SETTINGS_VARIABLE])
+    configuration["stage2"]["productionPilot"].update(
+        issuer="codelabs", tenant="codelabs", invoiceSeries="001-001"
+    )
+    monkeypatch.setenv(SETTINGS_VARIABLE, dumps(configuration))
+    template = (
+        _restored_template(monkeypatch, _table_arn(pilot_targets))
+        if restored
+        else _template(create_app(Targets.from_environment()), "ProdStage", "production")
+    )
+    assert blockers(template) == ()
+    policy = _policy(template, "api")
+    assert "admissions/PRODUCTION/codelabs/*" in policy
+    assert "SERIES#PRODUCTION#?????????????#001#001#01" in policy
+    assert not any(
+        forbidden in policy
+        for forbidden in ("claim/", "staging", "dynamodb:DeleteItem", "manifests/")
+    )
+    broadened = dumps(template.to_json()).replace(
+        "admissions/PRODUCTION/codelabs/*", "admissions/*"
+    )
+    assert "pilot-route" in blockers(Template.from_json(loads(broadened)))
+    batch = dumps(template.to_json()).replace(
+        "SERIES#PRODUCTION#?????????????#001#001#01", "BATCH#*"
+    )
+    missing_profile = dumps(template.to_json()).replace("CLIENT#*", "DOC#*")
+    with pytest.raises(ValueError, match="invoice read partitions"):
+        read_package(missing_profile.encode(), WORKER_PREFIX)
+    missing_key = dumps(template.to_json()).replace("kms:GenerateDataKey", "kms:DescribeKey")
+    with pytest.raises(ValueError, match="Incomplete pilot"):
+        read_package(missing_key.encode(), WORKER_PREFIX)
+    with pytest.raises(ValueError, match="invoice partitions"):
+        read_package(batch.encode(), WORKER_PREFIX)
+    package = template.to_json()
+    api = next(
+        entry["Properties"]
+        for entry in package["Resources"].values()
+        if entry.get("Properties", {}).get("FunctionName") == "invoicing-production-api"
+    )
+    api["Environment"]["Variables"]["PRODUCTION_PILOT_INVOICE_CLIENT"] = {"Ref": "OtherClient"}
+    assert {"pilot-route", "erp-audience"} <= set(blockers(Template.from_json(package)))
+
+
+@pytest.mark.parametrize("series", ["001-002", None])
+def test_invoice_pilot_rejects_an_unapproved_series(
+    pilot_targets: Targets, monkeypatch: pytest.MonkeyPatch, series: str | None
+) -> None:
+    configuration = loads(environ[SETTINGS_VARIABLE])
+    configuration["stage2"]["productionPilot"].update(
+        issuer="codelabs", tenant="codelabs", invoiceSeries=series
+    )
+    monkeypatch.setenv(SETTINGS_VARIABLE, dumps(configuration))
+    with pytest.raises(ValueError):
+        Targets.from_environment()

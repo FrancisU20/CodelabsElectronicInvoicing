@@ -49,6 +49,7 @@ from invoicing.application.admission.prepare_correction import correction_reques
 from invoicing.application.document_actions.cancellation_state import (
     MODIFIED_DOCUMENT_CANCELLATION_PENDING,
 )
+from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, json_object
@@ -115,10 +116,13 @@ class InvoiceHandler:
         service: AdmissionService,
         validate_invoice: Callable[[PayloadValue], dict[str, PayloadValue]],
         prepare_invoice: Callable[[AdmissionScope, str], str] | None = None,
+        *,
+        pilot_series: str | None = None,
     ) -> None:
         self._service = service
         self._validate_invoice = validate_invoice
         self._prepare_invoice = prepare_invoice
+        self.pilot_series = pilot_series
 
     def handle(self, scope: AdmissionScope, request: HttpRequest) -> HttpResponse:
         issuer_path = f"/v1/issuers/{quote(scope.issuer_id, safe='')}"
@@ -173,6 +177,12 @@ class InvoiceHandler:
             payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             validated = self._validate_invoice(payload)
             request = InvoiceRequest.from_payload(scope, idempotency_key, validated, family)
+            series = request.number.series
+            if self.pilot_series is not None and (
+                request.family is not DocumentFamily.INVOICE
+                or f"{series.establishment}-{series.point}" != self.pilot_series
+            ):
+                return json_response(403, {"code": AccessErrorCode.INSUFFICIENT_SCOPE})
         except AdmissionError as error:
             return _error(error)
         except (ValueError, RecursionError):

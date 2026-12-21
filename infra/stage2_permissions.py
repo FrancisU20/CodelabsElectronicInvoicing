@@ -26,6 +26,7 @@ from infra.state_access import (
     worker_access,
 )
 from infra.storage_kind import StorageKind
+from invoicing.adapters.recovery.pilot_permissions import PILOT_ADMISSIONS
 from invoicing.application.delivery.brevo_watch import partition as report_partition
 from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.templates.template_scope import TemplateScope
@@ -49,8 +50,9 @@ def permit_data(
 ) -> None:
     foundation, fiscal = target.foundation, target.fiscal
     preparing = target.production_pilot
+    api_role = "invoice-api" if preparing and preparing.invoice_series else "read-api"
     grants = {
-        ("read-api" if preparing and name == "api" else name): function
+        (api_role if preparing and name == "api" else name): function
         for name, function in functions.items()
     }
     tuple(map(lambda pair: _table(pair[1], target, pair[0]), grants.items()))
@@ -232,6 +234,7 @@ def _evidence(
     _batch_storage(function, foundation, name)
     read_fiscal = {
         "read-api": ("signed/*", "authorized/*", "delivered/*"),
+        "invoice-api": ("signed/*", "authorized/*", "delivered/*"),
         "api": ("signed/*", "authorized/*", "delivered/*", "claim/*"),
         "issue-interactive": ("claim/*", "signed/*", "attempts/*"),
         "issue-bulk": ("claim/*", "signed/*", "attempts/*"),
@@ -270,6 +273,8 @@ def _evidence(
         "reconciler": ("admissions/*",),
         "email-events-ingress": ("suppressions/*", "email-events/*"),
     }.get(name, ())
+    if name == "invoice-api":
+        read_journal = write_journal = (PILOT_ADMISSIONS,)
     if polling:
         read_fiscal = tuple(
             f"deliveries/PRODUCTION/*/*/{suffix}"
@@ -290,8 +295,10 @@ def _evidence(
         else PUT_OBJECT,
         [*map(fiscal.arn_for_objects, write_fiscal), *map(journal.arn_for_objects, write_journal)],
     )
-    admissions = journal.arn_for_objects("admissions/*")
-    if name in {"api", "reconciler", ADMISSION_SWEEPER}:
+    admissions = journal.arn_for_objects(
+        PILOT_ADMISSIONS if name == "invoice-api" else "admissions/*"
+    )
+    if name in {"api", "invoice-api", "reconciler", ADMISSION_SWEEPER}:
         _allow(function, ("s3:PutObjectRetention",), [admissions])
     if name in {"reconciler", ADMISSION_SWEEPER}:
         _allow(function, ("s3:GetObjectRetention",), [admissions])

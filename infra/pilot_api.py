@@ -15,6 +15,7 @@ from infra.stage2_settings import (
     MANAGED_DEV_CLIENT,
 )
 from infra.stage2_target import Stage2Target
+from invoicing.application.restore.switch_package import INVOICE_CLIENT, INVOICE_SERIES
 from invoicing.handlers.custody_handler import ADMIN, ROUTES
 from invoicing.handlers.m2m_route import (
     BATCH_UPLOADS,
@@ -26,8 +27,9 @@ from invoicing.handlers.m2m_route import (
     WRITE,
 )
 
+INVOICE_ROUTE = "PilotRoute0"
 ROUTE_BINDINGS = {
-    "PilotRoute0": ("POST /v1/issuers/{issuerId}/invoices", WRITE),
+    INVOICE_ROUTE: ("POST /v1/issuers/{issuerId}/invoices", WRITE),
     "PilotRoute1": ("GET /v1/documents/{documentId}", READ),
     "PilotRoute2": ("POST /v1/documents/{documentId}/download-urls", READ),
     "PilotRoute3": (f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}", READ),
@@ -92,6 +94,10 @@ def create_pilot_api(
         ),
     )
     _default_stage(scope, api)
+    series = target.production_pilot.invoice_series if target.production_pilot else None
+    if series and managed_client:
+        function.add_environment(INVOICE_SERIES, series)
+        function.add_environment(INVOICE_CLIENT, managed_client)
     _routes(
         api,
         authorizer,
@@ -100,7 +106,11 @@ def create_pilot_api(
             name: binding
             for name, binding in ROUTE_BINDINGS.items()
             if (not target.pilot or binding[0] in CERTIFICATION_ROUTES)
-            and (not target.production_pilot or binding[1] in (READ, FEED))
+            and (
+                not target.production_pilot
+                or binding[1] in (READ, FEED)
+                or (series and name == INVOICE_ROUTE)
+            )
         },
     )
     if custody is not None:
@@ -154,9 +164,11 @@ def _identity(
 ) -> tuple[cognito.UserPool, tuple[str, ...], str | None]:
     environment, settings = target.name, target.settings
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
-    permissions = (READ, WRITE) if target.pilot else (READ, WRITE, FEED, SERIES)
+    permissions: tuple[str, ...] = (READ, WRITE) if target.pilot else (READ, WRITE, FEED, SERIES)
     if target.production_pilot:
-        permissions = (READ, FEED)
+        permissions = (
+            (READ, FEED, WRITE) if target.production_pilot.invoice_series else (READ, FEED)
+        )
     scopes = [
         cognito.ResourceServerScope(
             scope_name=scope_name.split("/")[1], scope_description=scope_name

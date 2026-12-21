@@ -15,11 +15,13 @@ from invoicing.application.restore.rehearsal_binding import (
 )
 from invoicing.application.restore.switch_inventory import SwitchInventory
 from invoicing.application.restore.switch_package import (
+    INVOICE_SETTINGS,
     PILOT_ISSUER,
     PILOT_KEYS,
     PILOT_STREAM,
     PUBLISHER,
     SwitchPackage,
+    invoice_binding_matches,
     pilot_worker_binding,
 )
 from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
@@ -226,6 +228,14 @@ def _require_pilot_route(
     if (
         not issuer
         or variables.get(PILOT_ISSUER) != issuer
+        or (
+            bool(INVOICE_SETTINGS.intersection(variables))
+            != (package.invoice_writer and name == "invoicing-production-api")
+        )
+        or (
+            INVOICE_SETTINGS.intersection(variables)
+            and not invoice_binding_matches(variables, name)
+        )
         or pilot_worker_binding(variables) != package.pilot
         or variables.get("DEPLOYMENT_ACCOUNT") != account
         or function.get("Role") != f"arn:aws:iam::{account}:role/{name}"
