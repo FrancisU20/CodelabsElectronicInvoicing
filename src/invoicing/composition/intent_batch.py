@@ -105,6 +105,7 @@ def _apply(
 ) -> tuple[OutboxEffectOutcome, bool]:
     match payload:
         case {"issuerId": str(issuer), "resourceId": str(resource), "intentId": str(intent_id)}:
+            runtime.require_issuer(issuer)
             key = route.key(resource, intent_id)
         case _:
             raise ValueError("Invalid intent message")
