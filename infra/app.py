@@ -38,6 +38,8 @@ def create_app(
     ):
         raise ValueError("Invalid dev SRI destination or fault injection")
     if destination == "celcer":
+        if targets.stage2.production_pilot:
+            raise ValueError("Production preparation cannot target Celcer")
         _create_celcer(dev, targets, asset)
         return app
     if targets.stage2.management_trail is ManagementTrail.CREATE:

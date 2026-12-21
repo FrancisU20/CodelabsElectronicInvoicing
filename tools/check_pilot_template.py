@@ -6,11 +6,22 @@ from re import fullmatch
 from aws_cdk.assertions import Match, Template
 
 from infra.deployment_names import PRODUCTION_FOUNDATION
-from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY
+from infra.pilot_api import BREVO_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
+from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
 from invoicing.application.restore.switch_package import PUBLISHER
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
+from invoicing.composition.production_pilot import (
+    BREVO_SEND_KEY,
+    PILOT_ISSUER,
+    PILOT_STREAM,
+    SEND_PARAMETER,
+    SES_CONFIGURATION,
+    SES_SENDER,
+)
+from invoicing.handlers.custody_handler import ADMIN, ROUTES
+from invoicing.handlers.m2m_route import FEED, READ
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 DEPLOYMENT = "production"
@@ -46,6 +57,11 @@ def _mapped(template: Template, name: str, worker: str) -> bool:
         return False
     origin = properties.get("EventSourceArn")
     if name == PUBLISHER:
+        variables = template.find_resources(FUNCTION)[worker]["Properties"]["Environment"][
+            "Variables"
+        ]
+        if PILOT_ISSUER in variables and variables.get(PILOT_STREAM) != origin:
+            return False
         match origin:
             case {"Fn::ImportValue": str(stream)}:
                 return (
@@ -88,6 +104,8 @@ def _has_audience(template: Template) -> bool:
     audiences = (
         next(iter(authorizers.values()))["Properties"].get("JwtConfiguration", {}).get("Audience")
     )
+    if _prepared(template):
+        return _managed_access(template)
     defaults = Stage2Settings()
     disabled = {
         *defaults.production_audiences,
@@ -108,18 +126,172 @@ def _has_audience(template: Template) -> bool:
     )
 
 
+def _prepared(template: Template) -> bool:
+    variables = {PILOT_ISSUER: Match.any_value()}
+    return bool(
+        template.find_resources(FUNCTION, {"Properties": {"Environment": {"Variables": variables}}})
+    )
+
+
+def _same_issuer(template: Template) -> bool:
+    workers = (*WORKERS, CUSTODY, TEMPLATE_PUBLISHER)
+    functions = template.find_resources(FUNCTION)
+    identifiers = [_worker(template, spec.component) for spec in workers]
+    issuers = [
+        functions[name]["Properties"]["Environment"]["Variables"].get(PILOT_ISSUER)
+        for name in identifiers
+        if name is not None
+    ]
+    return (
+        len(issuers) == len(workers)
+        and isinstance(issuers[0], str)
+        and bool(issuers[0])
+        and all(issuer == issuers[0] for issuer in issuers)
+    )
+
+
+def _managed_access(template: Template) -> bool:
+    pools = template.find_resources("AWS::Cognito::UserPool")
+    if len(pools) != 1:
+        return False
+    pool = next(iter(pools))
+    server = template.find_resources(
+        "AWS::Cognito::UserPoolResourceServer",
+        {"Properties": {"UserPoolId": {"Ref": pool}, "Identifier": RESOURCE_SERVER}},
+    )
+    if len(server) != 1:
+        return False
+    reference = {"Ref": next(iter(server))}
+
+    def client(scopes: tuple[str, ...]) -> str | None:
+        grants = [
+            {"Fn::Join": ["", [reference, scope.removeprefix(RESOURCE_SERVER)]]} for scope in scopes
+        ]
+        properties = {
+            "UserPoolId": {"Ref": pool},
+            "AllowedOAuthFlows": ["client_credentials"],
+            "GenerateSecret": True,
+            "AllowedOAuthScopes": grants,
+        }
+        matches = template.find_resources(
+            "AWS::Cognito::UserPoolClient", {"Properties": properties}
+        )
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    connector, admin = client((READ, FEED)), client((ADMIN,))
+    configuration = {
+        "Audience": [{"Ref": connector}, {"Ref": admin}],
+        "Issuer": {"Fn::GetAtt": [pool, "ProviderURL"]},
+    }
+    authorizers = template.find_resources(
+        AUTHORIZER, {"Properties": {"JwtConfiguration": configuration}}
+    )
+    return bool(
+        connector
+        and admin
+        and connector != admin
+        and len(authorizers) == 1
+        and _closed_routes(template, next(iter(authorizers)))
+    )
+
+
+def _closed_routes(template: Template, authorizer: str) -> bool:
+    expected = {
+        route: scope
+        for route, scope in (*ROUTE_BINDINGS.values(), *ROUTES.values())
+        if scope in (READ, FEED, ADMIN)
+    }
+    routes = template.find_resources("AWS::ApiGatewayV2::Route")
+    expected[BREVO_ROUTE] = ""
+    actual = {entry["Properties"]["RouteKey"]: entry["Properties"] for entry in routes.values()}
+    if len(routes) != len(expected) or actual.keys() != expected.keys():
+        return False
+    return all(
+        actual[key].get("AuthorizationType") == ("JWT" if scope else "NONE")
+        and actual[key].get("AuthorizerId") == ({"Ref": authorizer} if scope else None)
+        and actual[key].get("AuthorizationScopes") == ([scope] if scope else None)
+        and _integrated(template, actual[key].get("Target"), scope)
+        for key, scope in expected.items()
+    )
+
+
+def _integrated(template: Template, target: object, scope: str) -> bool:
+    component = (
+        CUSTODY.component if scope == ADMIN else ("api" if scope else "email-events-ingress")
+    )
+    worker = _worker(template, component)
+    if not worker:
+        return False
+    bindings = template.find_resources(
+        "AWS::ApiGatewayV2::Integration",
+        {
+            "Properties": {
+                "IntegrationUri": {"Fn::GetAtt": [worker, "Arn"]},
+                "IntegrationType": "AWS_PROXY",
+            }
+        },
+    )
+    return len(bindings) == 1 and target == {
+        "Fn::Join": ["", ["integrations/", {"Ref": next(iter(bindings))}]]
+    }
+
+
+def _ses_events(template: Template, configuration: object) -> bool:
+    ingress = _worker(template, "email-events-ingress")
+    if not ingress:
+        return False
+    variables = template.find_resources(FUNCTION)[ingress]["Properties"]["Environment"]["Variables"]
+    topic = variables.get("SES_TOPIC_ARN")
+    subscriptions = template.find_resources(
+        "AWS::SNS::Subscription",
+        {
+            "Properties": {
+                "Endpoint": {"Fn::GetAtt": [ingress, "Arn"]},
+                "Protocol": "lambda",
+                "TopicArn": topic,
+            }
+        },
+    )
+    destinations = template.find_resources(
+        "AWS::SES::ConfigurationSetEventDestination",
+        {
+            "Properties": {
+                "ConfigurationSetName": configuration,
+                "EventDestination": {
+                    "Enabled": True,
+                    "SnsDestination": {"TopicARN": topic},
+                    "MatchingEventTypes": ["DELIVERY", "BOUNCE", "COMPLAINT", "DELIVERY_DELAY"],
+                },
+            }
+        },
+    )
+    return bool(
+        topic
+        and configuration
+        and len(destinations) == len(subscriptions) == 1
+        and variables.get("BREVO_WEBHOOK_KEY") == "/invoicing/production/email/brevo-webhook"
+    )
+
+
 def _has_contingency(template: Template) -> bool:
     delivery = _worker(template, "delivery-worker")
-    if not delivery:
+    balance = _worker(template, "brevo-reconciler")
+    if not delivery or not balance:
         return False
     settings = template.find_resources(FUNCTION)[delivery]["Properties"]["Environment"]["Variables"]
+    reader = template.find_resources(FUNCTION)[balance]["Properties"]["Environment"]["Variables"]
     credits = settings.get("BREVO_CREDIT_CAPACITY")
     return (
         isinstance(credits, str)
         and credits.isascii()
         and credits.isdecimal()
         and int(credits) > 0
-        and settings.get(API_KEY_SETTING) == "/invoicing/production/email/brevo-api-key"
+        and settings.get(BREVO_SEND_KEY) == SEND_PARAMETER
+        and API_KEY_SETTING not in settings
+        and reader.get(API_KEY_SETTING) == "/invoicing/production/email/brevo-api-key"
+        and BREVO_SEND_KEY not in reader
+        and bool(settings.get(SES_SENDER))
+        and _ses_events(template, settings.get(SES_CONFIGURATION))
     )
 
 
@@ -130,16 +302,31 @@ def blockers(template: Template) -> tuple[str, ...]:
     disconnected = [name for name in (*MAPPINGS, *SCHEDULES) if not _connected(template, name)]
     checks = {
         "erp-audience": _has_audience(template),
+        "pilot-issuer": not _prepared(template) or _same_issuer(template),
         "mail-contingency": _has_contingency(template),
     }
-    return (*missing, *disconnected, *(name for name, ready in checks.items() if not ready))
+    closed = ("erp-write-closed",) if _prepared(template) else ()
+    return (
+        *missing,
+        *disconnected,
+        *(name for name, ready in checks.items() if not ready),
+        *closed,
+    )
 
 
 def main() -> int:
     parser = ArgumentParser(description="Check structural prerequisites in a Stage 2 template.")
     parser.add_argument("template", type=Path)
-    path: Path = parser.parse_args().template
+    parser.add_argument("--prepared", action="store_true")
+    arguments = parser.parse_args()
+    path: Path = arguments.template
     failures = blockers(Template.from_json(loads(path.read_text(encoding="utf-8"))))
+    if arguments.prepared:
+        if failures == ("erp-write-closed",):
+            print("Preparation verified. ERP writes remain closed.")
+            return 0
+        print("Unexpected preparation state", *failures, sep="\n")
+        return 1
     if failures:
         print("Missing or inactive production prerequisites", *failures, sep="\n")
         return 1

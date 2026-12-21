@@ -53,7 +53,7 @@ Con la configuración de ejemplo devolvió código 1 y doce indicadores agrupado
 | Recuperación | Conciliador y barrido de admisiones inactivos | Acreditar ejecución, alarmas, vaciado y recuperación en la versión que se vaya a promover |
 | Correo | Conciliación de créditos desactivada y contingencia sin configurar | Completar la composición de proveedores y plantillas. Verificar remitente, permisos, eventos y capacidad de contingencia antes de abrir el canal |
 
-El [destino actual](../../infra/stage2_target.py) protege contra activaciones implícitas. [La composición de correo](../../src/invoicing/composition/mail.py) carece de proveedores y catálogo activos para producción. [La conciliación de créditos](../../src/invoicing/composition/brevo_reconcile.py) sale sin operar fuera del perfil de pruebas. Estos límites necesitan una implementación específica de T5.17 y una revisión de permisos. El diagnóstico estructural no prueba la capacidad de entrega, la vigencia del certificado, la identidad real, los permisos efectivos ni la procedencia del paquete.
+El diagnóstico anterior corresponde a la configuración predeterminada. El [perfil de preparación](issue-259-pilot-profile.md) incorpora los proveedores, el catálogo y la conciliación horaria bajo activación explícita. La comprobación local mantiene cerrada la escritura del ERP. Faltan las verificaciones físicas y la decisión de apertura.
 
 ## Dictamen de aceptación y pendientes
 

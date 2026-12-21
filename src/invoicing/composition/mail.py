@@ -7,6 +7,7 @@ from aws_lambda_powertools.utilities.typing import LambdaContext
 from botocore.config import Config
 
 from invoicing.adapters.dynamodb.dynamo_state_store import DynamoStateStore
+from invoicing.adapters.email.brevo_email_sender import BrevoEmailSender
 from invoicing.adapters.email.email_event_handler import EmailEventHandler
 from invoicing.adapters.email.kms_recipient_encryption import KmsRecipientEncryption
 from invoicing.adapters.email.ses_email_sender import SesEmailSender
@@ -44,6 +45,14 @@ from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
 from invoicing.composition.intent_batch import consume
 from invoicing.composition.outbox import outbox
+from invoicing.composition.production_pilot import (
+    BREVO_SEND_KEY,
+    PILOT_ISSUER,
+    SEND_PARAMETER,
+    SES_CONFIGURATION,
+    SES_SENDER,
+)
+from invoicing.composition.production_pilot import PREFIX as PRODUCTION_PREFIX
 from invoicing.composition.runtime import SIDE_EFFECT_CONFIG, Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.objects.object_store import ObjectStore
@@ -85,7 +94,11 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
     runtime = Runtime()
     objects, cipher = runtime.objects(), recipient_cipher(runtime)
     journal = DeliveryJournal(objects, cipher)
-    catalog = _template_catalog(runtime) if runtime.dev or _celcer_delivery(runtime) else None
+    catalog = (
+        _template_catalog(runtime)
+        if runtime.dev or _celcer_delivery(runtime) or PILOT_ISSUER in runtime.settings
+        else None
+    )
     source = DeliverySource(
         runtime.store, objects, AdmissionJournal(objects), _ride_generator(runtime), catalog
     )
@@ -115,7 +128,7 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
 
 def _template_catalog(runtime: Runtime) -> TemplateCatalog:
     scope = None
-    if _celcer_delivery(runtime):
+    if _celcer_delivery(runtime) or PILOT_ISSUER in runtime.settings:
         scope = TemplateScope(runtime.environment, runtime.settings[PUBLISHER_ISSUER])
     client = runtime.session.client("dynamodb", config=TEMPLATE_LOOKUP_CONFIG)
     store = DynamoStateStore(client, runtime.state_target, metric=runtime.observer.increment)
@@ -133,6 +146,7 @@ def _delivery_guard(
         factories,
         dev=runtime.dev,
         allowlist=allowlist,
+        pilot_issuer=runtime.settings.get(PILOT_ISSUER),
         environment=runtime.environment,
         clock=runtime.clock,
         faults=runtime.faults,
@@ -167,6 +181,28 @@ def _mail_senders(
     runtime: Runtime, objects: ObjectStore
 ) -> tuple[dict[EmailProvider, Callable[[], EmailSender]], dict[str, frozenset[str]]]:
     factories: dict[EmailProvider, Callable[[], EmailSender]] = {}
+    if PILOT_ISSUER in runtime.settings:
+        settings_map = runtime.settings
+        if (
+            settings_map[SES_CONFIGURATION] != PRODUCTION_PREFIX + "delivery"
+            or settings_map[BREVO_SEND_KEY] != SEND_PARAMETER
+            or settings_map[PUBLISHER_ISSUER] != settings_map[PILOT_ISSUER]
+        ):
+            raise ValueError("Invalid pilot delivery binding")
+        factories[EmailProvider.SES] = lambda: SesEmailSender(
+            runtime.session.client("sesv2", config=SIDE_EFFECT_CONFIG),
+            objects,
+            settings_map[SES_SENDER],
+            configuration_set=settings_map[SES_CONFIGURATION],
+            environment=runtime.environment,
+        )
+        factories[EmailProvider.BREVO] = lambda: BrevoEmailSender(
+            objects,
+            settings_map[SES_SENDER],
+            runtime.environment,
+            runtime.secret(BREVO_SEND_KEY).decode(),
+        )
+        return factories, {}
     if runtime.dev:
         factories[EmailProvider.SIMULATOR] = lambda: SimulatedEmailSender(
             runtime.session.client("lambda", config=SIDE_EFFECT_CONFIG),

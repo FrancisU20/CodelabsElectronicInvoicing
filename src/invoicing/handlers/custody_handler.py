@@ -38,11 +38,13 @@ class CustodyHandler:
         store: StateStore,
         clock: Clock,
         *,
+        pilot_issuer: str | None = None,
         enrollment: CertificateEnrollment,
         validation: SignatureValidation,
         observer: TransitionObserver,
     ) -> None:
         self._environment = environment
+        self._pilot_issuer = pilot_issuer
         self._store = store
         self._clock = clock
         self._access = ClientAccess(store, clock)
@@ -69,7 +71,8 @@ class CustodyHandler:
         key = StateKey(f"CLIENT#{token.client_id}", f"CUSTODY#{self._environment}#{issuer}")
         grant = self._access.read_strong(key)
         if (
-            grant is None
+            (self._pilot_issuer is not None and issuer != self._pilot_issuer)
+            or grant is None
             or grant.attributes.get("permission") != ADMIN
             or "disabledAt" in grant.attributes
         ):

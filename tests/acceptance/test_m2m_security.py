@@ -642,3 +642,39 @@ def test_signed_url_lifetime_includes_authorization_reads(
     reply = handler.handle(rig.event("POST", route))
     assert reply.status_code == 200
     assert [seconds for _, seconds in (*rig.signer.calls, *uploads.calls)] == [293]
+
+
+@pytest.mark.arch("§9")
+@pytest.mark.parametrize(
+    "path", ["invoices", "batch-uploads", "batches", "series/one/gap-resolutions"]
+)
+def test_pilot_blocks_writes_even_with_an_overprivileged_token(path: str) -> None:
+    rig = SecurityRig()
+    handler = _pilot_handler(rig)
+    assert handler.handle(rig.event("GET", FEED)).status_code == 200
+    denied = handler.handle(rig.event("POST", f"/v1/issuers/{SCOPE.issuer_id}/{path}"))
+    assert denied.status_code == 403
+    rig.invoice.handle.assert_not_called()
+
+
+@pytest.mark.arch("§4.1 §9")
+def test_pilot_read_preserves_pending_admission_without_trying_activation() -> None:
+    rig = SecurityRig()
+    rig.header(SCOPE.issuer_id, fiscalStatus=FiscalStatus.ADMISSION_PENDING)
+    pending = _pilot_handler(rig).handle(rig.event("GET", DOC))
+    assert (
+        pending.status_code == 404 and json.loads(pending.body)["code"] == "ADMISSION_NOT_CONFIRMED"
+    )
+    assert not rig.invoice.mock_calls
+
+
+def _pilot_handler(rig: SecurityRig) -> M2mHandler:
+    return M2mHandler(
+        ClientAccess(rig.store, rig.clock),
+        SCOPE.environment,
+        pilot_issuer=SCOPE.issuer_id,
+        invoice=rig.invoice,
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+    )

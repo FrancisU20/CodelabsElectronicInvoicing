@@ -22,9 +22,12 @@ from invoicing.application.templates.template_publication import TemplatePublica
 from invoicing.application.templates.template_revision import TemplateRevision
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import DEV_CELCER, PREFIX
+from invoicing.composition.production_pilot import PILOT_ISSUER, PUBLISHER_TENANT
+from invoicing.composition.production_pilot import PREFIX as PRODUCTION_PREFIX
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.precondition_failed import PreconditionFailed
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 MAX_BODY_BYTES = 180_000
 MAX_LOGO_BYTES = 72_000
@@ -34,7 +37,14 @@ MAX_LOGO_DIMENSION = 1600
 @cache
 def _publisher() -> tuple[TemplateCatalog, TemplateScope]:
     runtime = Runtime()
-    if not runtime.dev and not (
+    if PILOT_ISSUER in runtime.settings:
+        if (
+            runtime.settings["AWS_LAMBDA_FUNCTION_NAME"] != PRODUCTION_PREFIX + "template-publisher"
+            or runtime.settings[PUBLISHER_ISSUER] != runtime.settings[PILOT_ISSUER]
+            or not runtime.settings.get(PUBLISHER_TENANT)
+        ):
+            raise ValueError("Invalid pilot publisher")
+    elif not runtime.dev and not (
         runtime.settings["DEPLOYMENT_ENVIRONMENT"] == DEV_CELCER
         and runtime.settings["AWS_LAMBDA_FUNCTION_NAME"] == PREFIX + "template-publisher"
     ):
@@ -94,13 +104,18 @@ def _publish(actor: str, body: str) -> int:
             channel = TemplateChannel(channel_code)
             publication = TemplatePublication(channel, revision, expected, actor)
             catalog, scope = _publisher()
+            tenant = (
+                environ[PUBLISHER_TENANT]
+                if scope.environment == FiscalEnvironment.PRODUCTION
+                else CODELABS_TENANT
+            )
             definition = parsed.get("template")
             logo = _logo(parsed.get("logo"), channel)
             if definition is not None:
                 draft = _draft(revision, channel, definition)
-                catalog.ensure_owner(scope, CODELABS_TENANT)
-                catalog.save_draft(scope, CODELABS_TENANT, draft)
-            return catalog.publish(scope, CODELABS_TENANT, publication, logo=logo)
+                catalog.ensure_owner(scope, tenant)
+                catalog.save_draft(scope, tenant, draft)
+            return catalog.publish(scope, tenant, publication, logo=logo)
         case _:
             raise ValueError("Invalid template publication")
 

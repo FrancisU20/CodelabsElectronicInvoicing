@@ -541,3 +541,12 @@
 |---|---|---|
 | §1.1, §9, §10.6 | Permitir varios destinos, un emisor sin grupo o perder alarmas SES | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
 | §10.2, §10.4 | Desviar correo, aceptar eventos ajenos o consultar otro catálogo | `test_celcer_ses_closure_defers_only_the_allowed_pair`, `test_ses_only_ingress_rejects_webhook_and_foreign_topic`, `test_celcer_delivery_only_builds_ses_for_matching_catalog`, `test_scoped_catalog_ignores_another_issuer_before_lookup` |
+
+## Preparación de un emisor · ADR 015
+
+| Sección | Riesgo | Prueba |
+|---|---|---|
+| §1.1, §9, §11 | Mezclar ambientes, privilegios o credenciales y abrir admisión prematuramente | [Plantilla y mutaciones de configuración](../../tests/unit/infrastructure/test_production_pilot.py) |
+| §4.1, §9 | Activar una admisión pendiente desde una consulta o aceptar un token con escritura | [Pruebas de acceso del piloto](../../tests/acceptance/test_m2m_security.py) |
+| §1.1, §8, §9, §10.2 | Consumir mensajes ajenos, desviar correo o perder el diseño durante la contingencia | [Orígenes, consumidores y envío](../../tests/unit/composition/test_pilot_bindings.py) |
+| §8, §11 | Perder la asignación del lote o reabrir el escritor anterior al restaurar | [Recuperación con tablas ficticias](../../tests/unit/adapters/test_pilot_recovery.py) |

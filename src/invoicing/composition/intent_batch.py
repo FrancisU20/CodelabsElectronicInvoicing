@@ -147,6 +147,7 @@ def _confirmed_publication(
 def _process(
     runtime: Runtime, intent: OutboxIntent, process: Callable[[OutboxIntent], OutboxEffectOutcome]
 ) -> OutboxEffectOutcome:
+    runtime.require_issuer(intent.message.issuer_id)
     outcome = process(intent)
     if outcome == OutboxEffectOutcome.PUBLICATION_PENDING:
         runtime.observer.increment("IntentPublicationPending")

@@ -6,6 +6,7 @@ from invoicing.adapters.signing.aws_enrollment import AwsEnrollment
 from invoicing.adapters.signing.registered_signature import RegisteredSignature
 from invoicing.application.signing.custody_watch import monitor
 from invoicing.composition.api import proxy_response
+from invoicing.composition.production_pilot import PILOT_ISSUER
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.handlers.custody_handler import CustodyHandler
@@ -21,6 +22,7 @@ def _custody() -> CustodyHandler:
         runtime.environment,
         runtime.store,
         runtime.clock,
+        pilot_issuer=settings.get(PILOT_ISSUER),
         enrollment=AwsEnrollment(
             runtime.session,
             settings["CERTIFICATE_BUCKET"],

@@ -11,6 +11,7 @@ from aws_cdk import aws_sns_subscriptions as subscriptions
 from constructs import Construct
 
 from infra.foundation_stack import FoundationStack
+from infra.production_pilot import ProductionPilot
 from infra.stage2_permissions import parameter
 from infra.stage2_target import Stage2Target
 from invoicing.application.delivery.dev_ses_settings import (
@@ -19,6 +20,12 @@ from invoicing.application.delivery.dev_ses_settings import (
     DevSesSettings,
 )
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
+from invoicing.composition.production_pilot import (
+    BREVO_SEND_KEY,
+    SEND_PARAMETER,
+    SES_CONFIGURATION,
+    SES_SENDER,
+)
 
 DEV_CONFIGURATION_NAME = "invoicing-dev-delivery"
 
@@ -35,6 +42,10 @@ def wire_mail(
     _mail_role(functions["reconciler"], foundation, prefix)
     if target.celcer and target.settings.dev_celcer_delivery is None:
         return
+    if target.production_pilot:
+        parameter(
+            functions["delivery-worker"], foundation, BREVO_SEND_KEY, SEND_PARAMETER, secret=True
+        )
     events = functions["email-events-ingress"]
     topic = _ses_topic(
         scope,
@@ -56,11 +67,11 @@ def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function)
     topic = sns.Topic(
         scope, "SesNotifications", topic_name=f"invoicing-{target.name}-ses", enforce_ssl=True
     )
-    settings = target.settings.dev_ses if target.name == "dev" else None
+    settings = target.settings.dev_ses if target.name == "dev" else target.production_pilot
     source = {"aws:SourceAccount": stack.account}
     configuration_name = DEV_CONFIGURATION_NAME
-    if target.celcer:
-        settings = target.settings.dev_celcer_delivery
+    if target.celcer or target.production_pilot:
+        settings = target.production_pilot or target.settings.dev_celcer_delivery
         configuration_name = f"invoicing-{target.name}-delivery"
     configuration_arn = _ses_arn(stack, "configuration-set", configuration_name)
     if settings is not None:
@@ -74,31 +85,36 @@ def _ses_topic(scope: Construct, target: Stage2Target, worker: lambda_.Function)
         )
     )
     if settings is not None:
-        destination = _wire_dev_ses(topic, worker, settings, configuration_name)
+        destination = _wire_ses(topic, worker, settings, configuration_name)
         if policy.policy_dependable is not None:
             destination.node.add_dependency(policy.policy_dependable)
     return topic
 
 
-def _wire_dev_ses(
+def _wire_ses(
     topic: sns.Topic,
     worker: lambda_.Function,
-    settings: DevSesSettings,
+    settings: DevSesSettings | ProductionPilot,
     configuration_name: str,
 ) -> ses.CfnConfigurationSetEventDestination:
     configuration_arn = _ses_arn(Stack.of(topic), "configuration-set", configuration_name)
     configuration = ses.CfnConfigurationSet(topic, "DevDelivery", name=configuration_name)
-    worker.add_environment(DEV_SES_PROFILE, settings.to_json())
-    worker.add_environment(DEV_SES_CONFIGURATION_SET, configuration.ref)
+    conditions: dict[str, dict[str, str | list[str]]] = {
+        "StringEquals": {"ses:FromAddress": settings.sender}
+    }
+    if isinstance(settings, DevSesSettings):
+        worker.add_environment(DEV_SES_PROFILE, settings.to_json())
+        worker.add_environment(DEV_SES_CONFIGURATION_SET, configuration.ref)
+        conditions["ForAllValues:StringEquals"] = {"ses:Recipients": settings.recipients()}
+        conditions["Null"] = {"ses:Recipients": "false"}
+    else:
+        worker.add_environment(SES_SENDER, settings.sender)
+        worker.add_environment(SES_CONFIGURATION, configuration.ref)
     worker.add_to_role_policy(
         iam.PolicyStatement(
             actions=["ses:SendEmail"],
             resources=[_ses_arn(Stack.of(topic), "identity", settings.sender), configuration_arn],
-            conditions={
-                "StringEquals": {"ses:FromAddress": settings.sender},
-                "ForAllValues:StringEquals": {"ses:Recipients": settings.recipients()},
-                "Null": {"ses:Recipients": "false"},
-            },
+            conditions=conditions,
         )
     )
     return ses.CfnConfigurationSetEventDestination(
@@ -158,7 +174,7 @@ def wire_brevo_reconciliation(
         scope,
         "ReconcileBrevoCredits",
         rule_name=target.rule_name("reconcile-brevo-credits"),
-        enabled=target.name == "dev",
+        enabled=target.name == "dev" or target.production_pilot is not None,
         schedule=events.Schedule.rate(Duration.hours(1)),
         targets=[
             targets.LambdaFunction(function, retry_attempts=0, max_event_age=Duration.minutes(15))

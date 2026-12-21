@@ -9,6 +9,7 @@ from invoicing.application.admission.invoice_size_limits import LAMBDA_SYNC_BYTE
 from invoicing.application.signing.custody_policy import MANAGED, MODE
 from invoicing.application.signing.custody_records import FINGERPRINT, custody_key, number
 from invoicing.application.signing.signing_error_code import SigningErrorCode
+from invoicing.composition.production_pilot import PILOT_ISSUER
 from invoicing.composition.runtime import Runtime
 from invoicing.domain.hashing.canonical_json import JsonValue, canonical_json_bytes
 from invoicing.handlers.signer_handler import SignerHandler
@@ -44,6 +45,16 @@ def _signer() -> tuple[Runtime, SignerHandler]:
 
 def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
     runtime, signer = _signer()
+    if (
+        isinstance(event, dict)
+        and "issuerId" in event
+        and PILOT_ISSUER in runtime.settings
+        and (
+            event["issuerId"] != runtime.settings[PILOT_ISSUER]
+            or event.get("fiscalEnvironment", runtime.environment) != runtime.environment
+        )
+    ):
+        return {"code": SigningErrorCode.INVALID_INVOICE}
     match event:
         case {
             "confirmVersion": str(version),
