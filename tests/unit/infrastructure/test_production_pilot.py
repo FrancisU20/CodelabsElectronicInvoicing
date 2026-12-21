@@ -8,7 +8,7 @@ from aws_cdk.assertions import Template
 from infra.app import create_app
 from infra.settings import SETTINGS_VARIABLE, Targets
 from invoicing.adapters.recovery.stage2_package import read_package
-from invoicing.composition.production_pilot import BREVO_PARAMETER, BREVO_SEND_KEY
+from invoicing.composition.production_pilot import BREVO_PARAMETER, BREVO_SEND_KEY, PILOT_READER
 from tests.unit.infrastructure.test_stage2 import _template
 from tools.check_pilot_template import WORKER_PREFIX, blockers
 
@@ -177,6 +177,8 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
 @pytest.mark.parametrize(
     "component,setting,blocker",
     [
+        ("signer", PILOT_READER, "certificate-reader"),
+        ("signer", "CERTIFICATE_ROLE", "certificate-reader"),
         ("delivery-worker", "EMAIL_CONTROL", "mail-contingency"),
         ("delivery-worker", BREVO_SEND_KEY, "mail-contingency"),
         ("brevo-reconciler", "BREVO_API_KEY", "mail-contingency"),
@@ -311,3 +313,20 @@ def test_pilot_rejects_a_foreign_restored_stream(
     table = RESTORED_TABLE[:-1] + "b" if fault == "run" else RESTORED_TABLE
     with pytest.raises(ValueError, match="pilot"):
         _restored_template(monkeypatch, f"arn:aws:dynamodb:{region}:{account}:table/{table}")
+
+
+@pytest.mark.parametrize("redirect_name", [False, True])
+def test_pilot_rejects_reader_redirected_to_another_stack_role(
+    pilot_targets: Targets, redirect_name: bool
+) -> None:
+    document = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
+    signer = next(
+        entry["Properties"]
+        for entry in document["Resources"].values()
+        if entry.get("Properties", {}).get("FunctionName") == WORKER_PREFIX + "signer"
+    )
+    variables = signer["Environment"]["Variables"]
+    variables["CERTIFICATE_ROLE"] = signer["Role"]
+    if redirect_name:
+        variables[PILOT_READER] = {"Ref": signer["Role"]["Fn::GetAtt"][0]}
+    assert "certificate-reader" in blockers(Template.from_json(document))
