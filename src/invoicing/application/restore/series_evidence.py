@@ -20,6 +20,7 @@ from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.application.signing.sign_invoice import validate_access_key
 from invoicing.application.signing.signed_invoice_archive import SignedInvoiceArchive
 from invoicing.application.signing.signed_revision import SignedRevision
+from invoicing.domain.access_key import AccessKey
 from invoicing.domain.dispatch.dispatch_lane import DispatchLane, lane_for
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.objects.listing_view import ListingView
@@ -70,6 +71,11 @@ class SeriesEvidence:
         ):
             raise ValueError("Missing or incompatible claim")
         validate_access_key(entry.access_key, document)
+        if (
+            document.automatic
+            and claim.get("numericCode") != AccessKey.decode(entry.access_key).numeric_code
+        ):
+            raise ValueError("Automatic claim does not match access key")
         if entry.sent_revision < 1 or not (
             entry.pending or entry.sent_revision == entry.progress.revision
         ):

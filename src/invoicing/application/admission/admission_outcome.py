@@ -10,3 +10,4 @@ class AdmissionOutcome:
     replay: bool = False
     revision: int | None = None
     error_code: str | None = None
+    sequential: int | None = None

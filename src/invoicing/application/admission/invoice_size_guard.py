@@ -1,6 +1,9 @@
+from dataclasses import replace
+
 from invoicing.application.admission.admission_error import DOCUMENT_TOO_LARGE, AdmissionError
 from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.application.admission.invoice_size_limits import UNSIGNED_XML_BYTES
+from invoicing.application.series.series_identity import MAX_SEQUENTIAL
 from invoicing.application.signing.issuer_profile import load_issuer_profile, read_invoice_issuer
 from invoicing.ports.services.invoice_xml import InvoiceXml
 from invoicing.ports.state.state_store import StateStore
@@ -19,5 +22,8 @@ class InvoiceSizeGuard:
 
     def measure(self, request: InvoiceRequest) -> int:
         issuer = read_invoice_issuer(load_issuer_profile(self._state, request.scope.target))
-        key = request.number.access_key(MEASUREMENT_NUMERIC_CODE)
+        number = request.number
+        if number.sequential is None:
+            number = replace(number, sequential=MAX_SEQUENTIAL)
+        key = number.access_key(MEASUREMENT_NUMERIC_CODE)
         return len(self._xml.render(issuer, key, request.payload))

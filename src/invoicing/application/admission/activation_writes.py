@@ -17,6 +17,7 @@ from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.due_index import (
     DUE_ATTRIBUTES,
 )
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -116,6 +117,11 @@ class ActivationWrites:
     def _record_number(
         self, document: DocumentProgress, header: StateItem
     ) -> tuple[StateOperation, ...]:
+        if (
+            header.attributes.get(MODE) == NumberingMode.AUTOMATIC
+            and "sequential" not in header.attributes
+        ):
+            return ()
         match header.attributes:
             case {"seriesKey": str(partition), "sequential": int(sequential)}:
                 series = SeriesIdentity.read(partition)

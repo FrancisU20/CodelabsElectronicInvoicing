@@ -3,7 +3,11 @@ from datetime import datetime, timedelta
 from invoicing.application.admission.abandonment_writes import abandonment_writes
 from invoicing.application.admission.activation_writes import ActivationWrites
 from invoicing.application.admission.admission_anchor import AdmissionAnchor
-from invoicing.application.admission.admission_error import UNAVAILABLE, AdmissionError
+from invoicing.application.admission.admission_error import (
+    INVALID_REQUEST,
+    UNAVAILABLE,
+    AdmissionError,
+)
 from invoicing.application.admission.admission_records import (
     INITIAL_REVISION,
     admission_state_key,
@@ -52,7 +56,9 @@ from invoicing.application.due_index import (
     DUE_TIME,
 )
 from invoicing.application.import_row import ImportRow
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.signing.custody_policy import CustodyPolicy
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -128,6 +134,8 @@ class AdmissionState:
             reference,
             self._reserve_header(request, anchor, credit_limit),
         )
+        if isinstance(request, InvoiceRequest) and not restoring:
+            operations += self._external_marker(request)
         if isinstance(request, BatchRequest) and self._store.isolate_bulk:
             target = request.scope.target
             capacity = (
@@ -159,21 +167,41 @@ class AdmissionState:
                 "payloadHash": request.digest,
             },
         )
-        number = request.number.series.number(request.number.sequential)
-        index = (
-            ()
-            if self._store.get_strong(number)
-            else (create(number, {"documentId": row.document_id}),)
-        )
+        index: tuple[StateOperation, ...] = ()
+        if request.number.sequential is not None:
+            number = request.number.series.number(request.number.sequential)
+            if self._store.get_strong(number) is None:
+                index = (create(number, {"documentId": row.document_id}),)
         guards = (guard_credit_reservation(limit.reserve(scope.target)),) if limit else ()
         return (
             create(document_header_key(row.document_id), fields),
             reference,
             *index,
+            *self._external_marker(request),
             *guards,
             intent,
             *append_feed(self._store, progress, FiscalStatus.ACCEPTED, at),
         )
+
+    def _external_marker(self, request: InvoiceRequest) -> tuple[StatePut, ...]:
+        if (
+            request.family is not DocumentFamily.INVOICE
+            or request.correction
+            or request.number.sequential is None
+        ):
+            return ()
+        series = request.number.series
+        counter = self._store.get_strong(series.counter)
+        if NumberingMode.read(counter) is NumberingMode.AUTOMATIC:
+            raise AdmissionError(INVALID_REQUEST)
+        if counter:
+            return ()
+        marker = self._store.get_strong(series.numbering)
+        if marker:
+            if NumberingMode.read(marker) is not NumberingMode.EXTERNAL:
+                raise AdmissionError(INVALID_REQUEST)
+            return ()
+        return (create(series.numbering, {MODE: NumberingMode.EXTERNAL}),)
 
     def _reserve_header(
         self,

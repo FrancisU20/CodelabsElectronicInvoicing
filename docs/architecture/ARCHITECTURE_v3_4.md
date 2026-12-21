@@ -225,7 +225,7 @@ flowchart TD
 
 ## 4. Recorrido de una venta
 
-1. **ERP.**
+1. **Origen de la venta.** En modalidad automática el operador conserva el cuerpo, `externalId` y la clave de idempotencia para reintentar la misma operación. Consulta el número asignado mediante el identificador devuelto. En modalidad externa se aplica el flujo siguiente.
    - PowerBuilder confirma en una transacción local la venta, la pareja `(fiscalSeries, sequential) ↔ externalId` y el pendiente.
    - El conector publica **en orden de secuencial por serie** y conserva el pendiente hasta recibir `202`.
 2. **Admisión** en cuatro pasos (§4.1). El `202` se responde cuando existe la decisión `COMMITTED`.
@@ -427,11 +427,15 @@ En la reserva se fija `clientId` en `HEADER` con el valor del anchor de admisió
 
 ### 7.2 Numeración y orden por serie (H-09)
 
-**Piloto:** el emisor **conserva su punto de emisión actual** y PowerBuilder sigue siendo el **único numerador**.
+**ADR 014 actualizado.** Cada serie tiene un único numerador. La identidad comprende ambiente, RUC, establecimiento, punto y tipo de comprobante. El operador fija `numberingMode` al inicializar. La ausencia del atributo conserva `EXTERNAL`. El cliente nunca selecciona la modalidad en el POST. Codelabs usará `AUTOMATIC` para facturas 01. El [ADR 015](decisions/production_pilot.md) mantiene el cierre hasta aprobar el cambio del contador ya existente y la apertura independiente.
 
-**Alta y admisión.** El caso de uso administrativo `InitializeSeries` recibe la identidad fiscal de la serie y el corte verificado del ERP. Crea `COUNTER` con condición de ausencia, `nextToDispatch = cutSequential + 1`, `lastDispatchedDate = cutDate`, `turnVersion = 0`, `frozen = false` e `initializedFrom = {cutSequential, cutDate, cutEvidence}`. Las referencias de evidencia son opacas. Una serie nueva usa corte cero y fecha nula. Repetir el mismo corte es idempotente. Un corte distinto devuelve `SERIES_ALREADY_INITIALIZED`. Cada ambiente tiene su propio corte, incluido `CERTIFICATION`. El alta se invoca por operación administrativa, sin endpoint público.
+**Alta y admisión.** El caso de uso administrativo `InitializeSeries` recibe la identidad fiscal de la serie y el corte verificado por el titular. Crea `COUNTER` con condición de ausencia, `nextToDispatch = cutSequential + 1`, `lastDispatchedDate = cutDate`, `turnVersion = 0`, `frozen = false` e `initializedFrom = {cutSequential, cutDate, cutEvidence}`. Las referencias de evidencia son opacas. Una serie nueva usa corte cero y fecha nula. Repetir el mismo corte y modalidad es idempotente. Cambiar el corte o la modalidad devuelve `SERIES_ALREADY_INITIALIZED`. Cada ambiente tiene su propio corte, incluido `CERTIFICATION`. El alta se invoca por operación administrativa, sin endpoint público.
 
-La admisión toma el RUC del contexto autorizado. El validador de factura aporta `estab`, `ptoEmi`, `secuencial` (nueve dígitos) y `fechaEmision` (dd/mm/aaaa). La reserva guarda `seriesKey`, `sequential` e `issueDate` en `HEADER` sin leer `COUNTER`. La activación lee con consistencia fuerte `NUMBER#<seq>` y, si falta, lo crea con condición de ausencia en su transacción. Si existe, la activación conserva el registro. Al adjudicar se respeta el claim existente y, cuando falta, solo el documento indexado puede crearlo. Una activación que pierde la condición se reintenta. Si el worker encuentra la serie sin inicializar, conserva el documento en `ACCEPTED`, guarda `SERIES_NOT_INITIALIZED` en `errorCode`, emite `SeriesNotInitialized` y devuelve `RETRY` con la intención vigente.
+**Automática.** El operador comprueba que la serie esté libre de reservas, índices, admisiones y adjudicaciones anteriores. El alta crea de forma atómica `COUNTER` y `NUMBERING`. Una primera reserva externa anterior al alta fija también el marcador en su propia transacción. No se convierte una serie por repetición del alta.
+
+En una factura nueva individual o fila de lote se omite `secuencial`. Se rechazan valores explícitos, incluso nulos. Tras confirmar la admisión, el trabajador compite por el cursor disponible según el orden de toma de turno. No se promete orden de llegada. La transacción verifica modalidad, versión, cursor, ausencia de hueco y turno libre, vincula `NUMBER#` y cabecera, y deja trabajo reanudable. No incrementa el cursor. El claim inmutable conserva además el código numérico para reconstruir la misma clave tras un fallo. Solo después de persistir la clave puede aparecer `secuencial` de nueve dígitos en `GET /v1/documents/{id}`. Las correcciones habilitadas exigen repetir el número adjudicado. Una serie agotada rechaza nuevas filas con `SERIES_EXHAUSTED`. La fecha debe respetar la última fecha despachada.
+
+**Externa.** La admisión toma el RUC del contexto autorizado. El validador de factura aporta `estab`, `ptoEmi`, `secuencial` (nueve dígitos) y `fechaEmision` (dd/mm/aaaa). La reserva guarda `seriesKey`, `sequential` e `issueDate` en `HEADER` tras verificar la modalidad de factura. La activación lee con consistencia fuerte `NUMBER#<seq>` y, si falta, lo crea con condición de ausencia en su transacción. Si existe, la activación conserva el registro. Al adjudicar se respeta el claim existente y, cuando falta, solo el documento indexado puede crearlo. Una activación que pierde la condición se reintenta. Si el worker encuentra la serie sin inicializar, conserva el documento en `ACCEPTED`, guarda `SERIES_NOT_INITIALIZED` en `errorCode`, emite `SeriesNotInitialized` y devuelve `RETRY` con la intención vigente.
 
 **Despacho serializado por serie con turno único (H-09):**
 - `SERIES#…/COUNTER` guarda `nextToDispatch`, `inFlightSeq`, `inFlightAttemptId`, `turnVersion` y `lastDispatchedDate`.
@@ -518,7 +522,7 @@ La admisión toma el RUC del contexto autorizado. El validador de factura aporta
    - Los lotes se reimportan desde el anchor o desde `manifests/` con IDs de fila determinísticos.
    - Los anchors sin decisión no se recrean: el cliente reintenta y continúa desde el paso 2.
 4. **Claves de negocio:** salen de los mismos anchors (§6.2).
-5. **Identidad fiscal:** desde `claim/`, `signed/` y `attempts/`, contrastada con el diario del ERP y con consultas al SRI. Se recalculan `nextToDispatch` y `lastDispatchedDate`.
+5. **Identidad fiscal:** desde `claim/`, `signed/` y `attempts/`, contrastada con consultas al SRI y, en modalidad externa, con el diario del ERP. En automática, Codelabs forma la relación de documentos, revisiones y claves desde el diario de admisión y la evidencia fiscal. Antes de reconstruir el índice se verifica también el código numérico del claim. Si falta evidencia o hay un resultado incierto, se conserva el bloqueo. Se recalculan `nextToDispatch` y `lastDispatchedDate`.
 6. **Entregas (H-07):** desde `deliveries/` (§10.5):
    - toda solicitud sin estado terminal recibe una intención `PENDING`, **también para comprobantes fiscalmente finales**;
    - un intento sin `result.json` y sin evento del proveedor queda `UNCERTAIN`.
@@ -871,7 +875,7 @@ Los números de la tabla son los del diseño original. Para distinguir las decis
 | 011 | Firmante Python 3.12 con SignXML 5.4.0 y perfil XAdES-BES 1.3.2 enveloped del SRI (RSA-SHA1, SHA-1, C14N inclusiva); conformidad demostrada con `AUTORIZADO` en `CERTIFICATION` para factura 2.1.0 (reporte T0.5); `xades4j` descartado sin ejecución en certificación. |
 | 012 | Una región, sin VPC, réplica a `evidence` |
 | 013 | [Cuatro cuentas y custodia por destino](decisions/dev_celcer.md). Fiscal 1 en dev aislado y 2 en producción, fijado al admitir |
-| 014 | ERP único numerador y un turno por serie hasta el resultado de recepción. El código 70 exclusivo verificado según §7.3 permite liberar el turno y consultar el documento de forma independiente. Un permiso explícito por revisión concede ese mismo turno una vez a un número menor que `nextToDispatch`, con claim vigente y sin retroceder el cursor ni la última fecha. La resolución de huecos sigue a cargo del emisor. `TRANSMIT_OUT_OF_ORDER` sigue deshabilitada en el piloto. Segundo punto opcional. |
+| 014 | Un único numerador por serie (ERP externo o API automática para facturas) y un turno por serie hasta el resultado de recepción. El código 70 exclusivo verificado según §7.3 permite liberar el turno y consultar el documento de forma independiente. Un permiso explícito por revisión concede ese mismo turno una vez a un número menor que `nextToDispatch`, con claim vigente y sin retroceder el cursor ni la última fecha. La resolución de huecos sigue a cargo del emisor. `TRANSMIT_OUT_OF_ORDER` sigue deshabilitada en el piloto. Segundo punto opcional. |
 | 015 | Feed con `SEQ#<20 dígitos>` y lectura desde la última secuencia entregada + 1 |
 | 016 | **Frontera única de confirmación:** anchor → reserva exclusiva por propietario → decisión `COMMITTED` en S3 → activación idempotente de la admisión y la reserva; diarios de admisión, entrega y supresión en S3 fuera de PITR; control de correo e `ingressGeneration` en SSM |
 | 017 | Replay unificado: `202` con el recurso original y `Idempotent-Replay: true`; precedencia transporte → negocio → nuevo |
@@ -887,8 +891,9 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 |---|---|---|---|
 | Firmante XAdES conforme | CodeLabs | Factura 2.1.0 autorizada en `CERTIFICATION` (T0.5). Falta un comprobante autorizado por cada tipo restante | **Bloquea** cada tipo sin evidencia |
 | Leyenda RIMPE negocio popular | Emisor, con asesor tributario; CodeLabs para la prueba en `celcer` | Criterio escrito sobre la leyenda y factura de ese régimen autorizada en `CERTIFICATION` | **Bloquea** solo a emisores de ese régimen |
-| Diario de numeración del ERP | Cliente piloto (ERP) | Pareja `(serie, secuencial) ↔ externalId` persistida y exportable; corte verificable | **Bloquea** la salida |
-| Envío en orden por serie y respuesta de `gap-resolutions` | Cliente piloto (ERP) | Conector que publica en orden y responde `WAIT` o `SKIP_AND_CONTINUE` | **Bloquea** la salida |
+| Diario de numeración del ERP en `EXTERNAL` | Cliente piloto (ERP) | Pareja `(serie, secuencial) ↔ externalId` persistida y exportable; corte verificable | **Bloquea** la salida |
+| Numeración `AUTOMATIC` | Codelabs | Corte confirmado, exclusividad, repetición idempotente y recuperación desde evidencia fiscal | **Bloquea** la apertura automática sin verificación |
+| Envío en orden por serie y respuesta de `gap-resolutions` en `EXTERNAL` | Cliente piloto (ERP) | Conector que publica en orden y responde `WAIT` o `SKIP_AND_CONTINUE` | **Bloquea** la salida |
 | `gapPolicy` del emisor | Emisor, con asesor tributario | Política escrita | Sin política escrita: `WAIT_FOR_ERP` (orden sobre inmediatez) |
 | Tratamiento de huecos | Emisor, con asesor tributario | Política y referencia de anulación en el ERP | El emisor autoriza `SKIP_AND_CONTINUE` al registrar la anulación. CodeLabs registra la evidencia según §7.2. |
 | Causal R2 (códigos `DEVUELTA` que admiten reenvío) | CodeLabs con asesor tributario | Lista cerrada de la ficha 2.34 | No bloquea; sin la lista, solo R1 y R3 |

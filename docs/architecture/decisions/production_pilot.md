@@ -18,7 +18,7 @@ El firmante solo puede asumir la identidad lectora con la etiqueta del emisor de
 
 ### C106 · Candidato de facturación individual
 
-La ausencia de `stage2.productionPilot.invoiceSeries` conserva la preparación cerrada. Solo se acepta el valor explícito `001-001` con emisor y titular de catálogo `codelabs`. El candidato añade al conector gestionado `invoicing/documents.write` y únicamente la ruta fiscal `POST /v1/issuers/{issuerId}/invoices`. Se excluyen lotes, otros tipos, correcciones, anulaciones y administración de series. El ERP conserva la responsabilidad de numerar.
+La ausencia de `stage2.productionPilot.invoiceSeries` conserva la preparación cerrada. Solo se acepta el valor explícito `001-001` con emisor y titular de catálogo `codelabs`. El candidato añade al conector gestionado `invoicing/documents.write` y únicamente la ruta fiscal `POST /v1/issuers/{issuerId}/invoices`. Se excluyen lotes, otros tipos, correcciones, anulaciones y administración de series. Codelabs operará desde Postman con numeración automática según §7.2. La configuración de la ruta por sí sola no cambia la modalidad. Antes de abrir se debe verificar el corte del titular, la ausencia de trabajo y la modalidad del contador. Una serie ya inicializada requiere una transición específica aprobada y comprobada con la escritura cerrada. Conservar el corte y prohibir la reasignación de números.
 
 La API comprueba el cliente de Cognito y lee de nuevo la autorización del cliente y del emisor en cada escritura. Verifica el tipo 01 y la serie antes de admitir o recuperar una respuesta idempotente. Solo escribe en el prefijo de admisiones del emisor en el diario y en las particiones transaccionales necesarias. La adjudicación y el envío siguen en los trabajadores fiscales.
 
