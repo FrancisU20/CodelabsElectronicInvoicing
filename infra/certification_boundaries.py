@@ -11,7 +11,7 @@ from infra.certification_scope import (
 )
 from infra.certification_statement import CertificationStatement
 from infra.foundation_scope import FoundationScope
-from infra.replication import REPLICA_KINDS, REPLICA_WRITES
+from infra.replication import REPLICA_KINDS, REPLICA_WRITES, replica_version_actions
 from infra.storage_kind import StorageKind
 
 OBJECT_ACCESS = (
@@ -97,8 +97,7 @@ def replica_storage(scope: FoundationScope) -> tuple[CertificationStatement, ...
     return (
         allow("s3:GetReplicationConfiguration s3:ListBucket", source),
         allow(
-            "s3:GetObjectVersionForReplication s3:GetObjectVersionTagging "
-            "s3:GetObjectRetention s3:GetObjectLegalHold",
+            " ".join(replica_version_actions(scope.environment)),
             [f"{bucket}/*" for bucket in source],
         ),
         allow("s3:GetBucketVersioning", destination),
