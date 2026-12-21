@@ -15,6 +15,7 @@ from invoicing.application.batches.batch_queries import BatchQueries
 from invoicing.application.delivery.delivery_capacity import DeliveryCapacity
 from invoicing.application.document_actions.action_admission import ActionAdmission
 from invoicing.application.feed.change_feed import ChangeFeed
+from invoicing.application.restore.switch_package import INVOICE_CLIENT, INVOICE_SERIES
 from invoicing.application.security.client_access import ClientAccess
 from invoicing.application.security.download_urls import DownloadUrls
 from invoicing.application.series.resolve_series_gap import ResolveSeriesGap
@@ -55,7 +56,13 @@ def _api() -> tuple[Runtime, M2mHandler]:
         ClientAccess(runtime.store, runtime.clock),
         runtime.environment,
         pilot_issuer=runtime.settings.get(PILOT_ISSUER),
-        invoice=InvoiceHandler(service, _invoice_fields, _invoice_mapper(runtime)),
+        pilot_client=runtime.settings.get(INVOICE_CLIENT),
+        invoice=InvoiceHandler(
+            service,
+            _invoice_fields,
+            _invoice_mapper(runtime),
+            pilot_series=runtime.settings.get(INVOICE_SERIES),
+        ),
         document_actions=DocumentActionHandler(
             ActionAdmission(
                 runtime.store, objects, runtime.clock, runtime.faults, observer=runtime.observer

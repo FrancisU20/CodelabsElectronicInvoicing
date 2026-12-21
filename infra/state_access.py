@@ -1,5 +1,6 @@
 from infra.deployment_names import DEV_CELCER_FOUNDATION, DEV_FOUNDATION
 from infra.stage2_functions import ADMISSION_SWEEPER, BATCH_IMPORTER
+from invoicing.adapters.recovery.pilot_permissions import INVOICE_READS, INVOICE_WRITES
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, RESERVATION_PARTITION
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
@@ -62,6 +63,10 @@ WORKER_ACCESS: dict[str, dict[str, tuple[str, ...]]] = {
         UPDATE: (ISSUER, CUSTODY),
         DELETE: (CUSTODY,),
         CHECK: (ISSUER, CUSTODY, APPROVAL),
+    },
+    "invoice-api": {
+        **INVOICE_READS,
+        **INVOICE_WRITES,
     },
     "api": {
         GET: (DOCUMENT, BATCH, ADMISSION, ISSUER, CLIENT, SERIES, FEED, SUSPENSION, CREDITS),

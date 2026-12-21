@@ -291,3 +291,22 @@ def test_pilot_signer_accepts_truncated_reader_only_with_matching_arn() -> None:
             Runtime(settings | {PILOT_READER: reader[:-1] + "X"})
         with pytest.raises(ValueError, match="Invalid pilot resources"):
             Runtime(settings | {"CERTIFICATE_ROLE": f"arn:aws:iam::111111111111:role/{reader}"})
+
+
+@pytest.mark.parametrize(
+    "component,client", [("api", "connector"), ("api", ""), ("delivery-worker", "connector")]
+)
+def test_invoice_pilot_requires_a_bound_api_before_io(component: str, client: str) -> None:
+    settings = _bindings(component) | {
+        PILOT_ISSUER: "codelabs",
+        BULK_RECOVERY_GROUPS: dumps([sha256(b"codelabs").hexdigest(), None, None, None]),
+        "PRODUCTION_PILOT_INVOICE_CLIENT": client,
+        "PRODUCTION_PILOT_INVOICE_SERIES": "001-001",
+    }
+    with patch("invoicing.composition.runtime.Session") as session:
+        if component == "api" and client:
+            assert Runtime(settings).environment == FiscalEnvironment.PRODUCTION
+            return
+        with pytest.raises(ValueError, match="invoice binding"):
+            Runtime(settings)
+        session.assert_not_called()

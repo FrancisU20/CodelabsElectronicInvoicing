@@ -678,3 +678,49 @@ def _pilot_handler(rig: SecurityRig) -> M2mHandler:
         gaps=Mock(),
         downloads=rig.downloads,
     )
+
+
+@pytest.mark.arch("§4.1 §9 §15")
+def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admission() -> None:
+    rig = SecurityRig()
+    permission = StateKey(PROFILE.partition_key, "ISSUER#codelabs#PRODUCTION")
+    profile = rig.store.get_strong(
+        StateKey(f"ISSUER#{SCOPE.issuer_id}", f"PROFILE#{SCOPE.environment}")
+    )
+    assert profile
+    rig.store.transact(
+        (
+            StatePut(StateItem(permission, {})),
+            StatePut(
+                StateItem(StateKey("ISSUER#codelabs", "PROFILE#PRODUCTION"), profile.attributes)
+            ),
+        )
+    )
+    service = AdmissionService(
+        rig.objects, rig.store, rig.clock, MemoryFaultInjector(frozenset()), observer=rig.observer
+    )
+    handler = M2mHandler(
+        ClientAccess(rig.store, rig.clock),
+        FiscalEnvironment.PRODUCTION,
+        pilot_issuer="codelabs",
+        pilot_client=SCOPE.client_id,
+        invoice=InvoiceHandler(service, _validate_invoice, pilot_series="001-001"),
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+    )
+    event = _mapped_invoice_event(rig, "codelabs")
+    assert handler.handle(event).status_code == 202
+    assert handler.handle(event).headers["Idempotent-Replay"] == "true"
+    crossed = BODY.replace('"ptoEmi":"001"', '"ptoEmi":"002"')
+    assert handler.handle({**event, "body": crossed}).status_code == 403
+    assert handler.handle(_mapped_invoice_event(rig, OTHER)).status_code == 403
+    assert handler.handle(rig.event("POST", "/v1/issuers/codelabs/batches")).status_code == 403
+    assert (
+        handler.handle(
+            rig.event("POST", "/v1/issuers/codelabs/invoices", client_id="other")
+        ).status_code
+        == 403
+    )
+    rig.store.transact((StateDelete(permission),))
+    assert handler.handle(event).status_code == 403

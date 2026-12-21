@@ -7,12 +7,17 @@ from re import fullmatch
 from aws_cdk.assertions import Match, Template
 
 from infra.deployment_names import PRODUCTION_FOUNDATION
-from infra.pilot_api import BREVO_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
+from infra.pilot_api import BREVO_ROUTE, INVOICE_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
 from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
 from invoicing.adapters.recovery.stage2_package import pilot_stream_matches, read_package
-from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_binding
+from invoicing.application.restore.switch_package import (
+    INVOICE_CLIENT,
+    INVOICE_SETTINGS,
+    PUBLISHER,
+    pilot_worker_binding,
+)
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
     BREVO_PARAMETER,
@@ -25,7 +30,7 @@ from invoicing.composition.production_pilot import (
 )
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.handlers.custody_handler import ADMIN, ROUTES
-from invoicing.handlers.m2m_route import FEED, READ
+from invoicing.handlers.m2m_route import FEED, READ, WRITE
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
@@ -178,6 +183,16 @@ def _same_issuer(template: Template) -> bool:
     )
 
 
+def _api_settings(template: Template) -> dict[str, JsonValue]:
+    logical = _worker(template, "api")
+    if not logical:
+        return {}
+    variables: dict[str, JsonValue] = template.find_resources(FUNCTION)[logical]["Properties"][
+        "Environment"
+    ]["Variables"]
+    return variables
+
+
 def _managed_access(template: Template) -> bool:
     pools = template.find_resources("AWS::Cognito::UserPool")
     if len(pools) != 1:
@@ -206,7 +221,13 @@ def _managed_access(template: Template) -> bool:
         )
         return next(iter(matches)) if len(matches) == 1 else None
 
-    connector, admin = client((READ, FEED)), client((ADMIN,))
+    settings = _api_settings(template)
+    writing = bool(INVOICE_SETTINGS.intersection(settings))
+    connector, admin = client((READ, FEED, WRITE) if writing else (READ, FEED)), client((ADMIN,))
+    if len(template.find_resources("AWS::Cognito::UserPoolClient")) != 2 or (
+        writing and settings.get(INVOICE_CLIENT) != {"Ref": connector}
+    ):
+        return False
     configuration = {
         "Audience": [{"Ref": connector}, {"Ref": admin}],
         "Issuer": {"Fn::GetAtt": [pool, "ProviderURL"]},
@@ -219,17 +240,20 @@ def _managed_access(template: Template) -> bool:
         and admin
         and connector != admin
         and len(authorizers) == 1
-        and _closed_routes(template, next(iter(authorizers)))
+        and _pilot_routes(template, next(iter(authorizers)), writing)
     )
 
 
-def _closed_routes(template: Template, authorizer: str) -> bool:
+def _pilot_routes(template: Template, authorizer: str, writing: bool) -> bool:
     expected = {
         route: scope
         for route, scope in (*ROUTE_BINDINGS.values(), *ROUTES.values())
         if scope in (READ, FEED, ADMIN)
     }
     routes = template.find_resources("AWS::ApiGatewayV2::Route")
+    if writing:
+        route, scope = ROUTE_BINDINGS[INVOICE_ROUTE]
+        expected[route] = scope
     expected[BREVO_ROUTE] = ""
     actual = {entry["Properties"]["RouteKey"]: entry["Properties"] for entry in routes.values()}
     if len(routes) != len(expected) or actual.keys() != expected.keys():
@@ -454,7 +478,11 @@ def blockers(template: Template) -> tuple[str, ...]:
         "certificate-reader": not _prepared(template) or _has_certificate_reader(template),
         "mail-contingency": _has_contingency(template),
     }
-    closed = ("erp-write-closed",) if _prepared(template) else ()
+    closed = (
+        ("erp-write-closed",)
+        if _prepared(template) and not INVOICE_SETTINGS.intersection(_api_settings(template))
+        else ()
+    )
     return (
         *missing,
         *disconnected,
