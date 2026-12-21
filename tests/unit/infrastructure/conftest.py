@@ -1,8 +1,12 @@
+from pathlib import Path
+
 import pytest
 from aws_cdk import App, Stack
 from aws_cdk.assertions import Template
 
-from infra.settings import Targets
+from infra.app import create_app
+from infra.deployment_names import DEV_CELCER_FOUNDATION
+from infra.settings import SETTINGS_VARIABLE, Targets
 from tests.unit.infrastructure.simulation_app import create_simulation_app
 
 
@@ -28,6 +32,13 @@ def infrastructure() -> App:
 @pytest.fixture
 def dev_foundation(infrastructure: App) -> Template:
     return Template.from_stack(_stack(infrastructure, "DevStage", "invoicing-dev-foundation"))
+
+
+@pytest.fixture
+def celcer_foundation(monkeypatch: pytest.MonkeyPatch) -> Template:
+    monkeypatch.setenv(SETTINGS_VARIABLE, Path("infra/targets.example.json").read_text())
+    app = create_app(Targets.from_environment(), context={"invoicing:devSri": "celcer"})
+    return Template.from_stack(_stack(app, "DevStage", DEV_CELCER_FOUNDATION))
 
 
 @pytest.fixture

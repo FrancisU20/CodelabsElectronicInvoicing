@@ -7,7 +7,7 @@ Se contrastaron los 209 documentos Markdown versionados al inicio de la revisió
 | Hallazgo | Criterio de operación |
 |---|---|
 | P-15, T4.26 y T4.28 remitían a carga en dev | [Volumen aislado](../architecture/decisions/batch_limit.md). La validación funcional usa [Celcer](../runbooks/dev_celcer.md) |
-| El generador de bootstrap para dev conserva el alcance del entorno retirado | El ejemplo solo admite evidencia. Revisar permisos específicos de Celcer antes de cualquier alta de dev |
+| El generador de bootstrap para dev apuntaba a los recursos retirados | [Corregido para Celcer](issue-259-celcer-bootstrap.md). El ejemplo de instalación solo admite evidencia |
 | El alta de correo admitía el prefijo del simulador | [Cuenta, región y destino vinculados](../runbooks/accounts.md#crear-el-control-de-correo). Conservar los valores existentes |
 | Quedaban recetas de instalación de certificación y de restauración sintética | Se retiraron de las guías. Aplicar la [recuperación del piloto](../runbooks/restore.md) con custodia de Codelabs |
 | La guía de alta podía confundirse con una actualización | [Verificar el inventario](../runbooks/production_foundation.md). Mantener separados base, Stage 2 y autorización fiscal |

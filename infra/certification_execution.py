@@ -18,6 +18,7 @@ from infra.deployment_names import (
     bootstrap_bucket_name,
     bootstrap_version_arn,
 )
+from infra.foundation_actions import BUCKET_ACTIONS, TABLE_ACTIONS
 from infra.storage_kind import StorageKind
 
 ROLE_WRITES = (
@@ -39,27 +40,6 @@ FUNCTION_ACTIONS = (
     "lambda:PutFunctionEventInvokeConfig lambda:UpdateFunctionEventInvokeConfig "
     "lambda:GetFunctionEventInvokeConfig lambda:DeleteFunctionEventInvokeConfig "
     "lambda:AddPermission lambda:RemovePermission lambda:GetPolicy"
-)
-TABLE_ACTIONS = (
-    "dynamodb:CreateTable dynamodb:DescribeTable dynamodb:UpdateTable "
-    "dynamodb:UpdateTimeToLive "
-    "dynamodb:DescribeTimeToLive dynamodb:DescribeContinuousBackups "
-    "dynamodb:UpdateContinuousBackups "
-    "dynamodb:TagResource dynamodb:UntagResource dynamodb:ListTagsOfResource "
-    "dynamodb:DescribeContributorInsights "
-    "dynamodb:DescribeKinesisStreamingDestination dynamodb:DescribeTableReplicaAutoScaling "
-    "dynamodb:GetResourcePolicy"
-)
-BUCKET_ACTIONS = (
-    "s3:CreateBucket s3:GetBucketLocation s3:ListBucket s3:GetBucketAcl s3:GetBucketPolicy "
-    "s3:PutBucketPolicy s3:DeleteBucketPolicy s3:GetBucketVersioning s3:PutBucketVersioning "
-    "s3:GetBucketOwnershipControls s3:PutBucketOwnershipControls s3:GetBucketPublicAccessBlock "
-    "s3:PutBucketPublicAccessBlock s3:GetBucketObjectLockConfiguration "
-    "s3:PutBucketObjectLockConfiguration "
-    "s3:GetBucketTagging s3:PutBucketTagging s3:GetEncryptionConfiguration "
-    "s3:PutEncryptionConfiguration "
-    "s3:GetLifecycleConfiguration s3:PutLifecycleConfiguration "
-    "s3:GetReplicationConfiguration s3:PutReplicationConfiguration"
 )
 
 

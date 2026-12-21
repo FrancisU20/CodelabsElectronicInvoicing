@@ -1,7 +1,8 @@
 from infra.certification_boundaries import replica_storage
-from infra.certification_execution import BUCKET_ACTIONS, ROLE_METADATA, TABLE_ACTIONS
+from infra.certification_execution import ROLE_METADATA
 from infra.certification_grants import Grant, allow, document
 from infra.certification_statement import CertificationStatement
+from infra.foundation_actions import TABLE_ACTIONS, bucket_grants
 from infra.production_scope import (
     CERTIFICATE_PURPOSE,
     DATA_PURPOSE,
@@ -13,12 +14,8 @@ from infra.production_scope import (
     ProductionScope,
 )
 from infra.replication import REPLICA_KINDS
-from infra.storage_kind import StorageKind
 
 KEY_METADATA = "kms:DescribeKey kms:GetKeyPolicy kms:GetKeyRotationStatus kms:ListResourceTags"
-REPLICA_CONFIGURATION = "s3:GetReplicationConfiguration s3:PutReplicationConfiguration"
-LOCK_CONFIGURATION = "s3:GetBucketObjectLockConfiguration s3:PutBucketObjectLockConfiguration"
-LIFECYCLE_WRITE = "s3:PutLifecycleConfiguration"
 
 
 def key_access(scope: ProductionScope, *, importing: bool) -> Grant:
@@ -44,17 +41,8 @@ def key_access(scope: ProductionScope, *, importing: bool) -> Grant:
 
 
 def foundation_access(scope: ProductionScope) -> Grant:
-    reserved = {LIFECYCLE_WRITE, *REPLICA_CONFIGURATION.split(), *LOCK_CONFIGURATION.split()}
-    common = " ".join(action for action in BUCKET_ACTIONS.split() if action not in reserved)
     return document(
-        allow(common, [scope.bucket(kind) for kind in StorageKind]),
-        allow(
-            LIFECYCLE_WRITE, [scope.bucket(kind) for kind in (*REPLICA_KINDS, StorageKind.STAGING)]
-        ),
-        allow(
-            f"{LOCK_CONFIGURATION} {REPLICA_CONFIGURATION}",
-            [scope.bucket(kind) for kind in REPLICA_KINDS],
-        ),
+        *bucket_grants(scope.bucket, replicated=True),
         allow(TABLE_ACTIONS, scope.regional("dynamodb", f"table/{PREFIX}")),
         *key_access(scope, importing=False)["Statement"],
     )
