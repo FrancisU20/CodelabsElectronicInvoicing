@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 from aws_cdk import App, CliCredentialsStackSynthesizer, Stack, Stage
 from aws_cdk import aws_lambda as lambda_
 
-from infra.certification_resources import restrict_certification
+from infra.certification_resources import restrict_certification, restrict_production
 from infra.ci_oidc_stack import CiOidcStack
 from infra.deployment_names import (
     CERTIFICATION_FOUNDATION,
@@ -126,6 +126,7 @@ def _create_prod(stage: Stage, targets: Targets, asset: Path) -> None:
         lambda_.Code.from_asset(str(asset)),
     )
     restrict_certification(certification_foundation, certification_stage)
+    restrict_production(production_foundation)
     CiOidcStack(stage, targets.prod, production=True)
 
 

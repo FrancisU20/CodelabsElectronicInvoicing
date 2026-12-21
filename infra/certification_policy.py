@@ -10,7 +10,8 @@ from infra.certification_execution import foundation, identities, processing
 from infra.certification_grants import Grant, allow, document
 from infra.certification_scope import PREFIX, STAGE, STAGE_OWNER, CertificationScope
 from infra.certification_statement import CertificationStatement
-from infra.deployment_names import CERTIFICATION_FOUNDATION
+from infra.foundation_scope import FoundationScope
+from infra.production_scope import ProductionScope
 from infra.settings import Targets
 
 PROFILE = "codelabs-invoicing-prod"
@@ -131,7 +132,7 @@ def _children(root: str, api_id: str | None, region: str) -> list[CertificationS
     ]
 
 
-def _read(scope: CertificationScope, operation: Sequence[str]) -> str:
+def _read(scope: FoundationScope, operation: Sequence[str]) -> str:
     command = [
         "aws",
         "--profile",
@@ -145,17 +146,21 @@ def _read(scope: CertificationScope, operation: Sequence[str]) -> str:
     ]
     completed = run(command, capture_output=True, text=True, check=False)
     if completed.returncode:
-        raise ValueError("Could not verify certification ownership")
+        raise ValueError("Could not verify foundation ownership")
     return completed.stdout.strip()
 
 
-def _verify_account(scope: CertificationScope) -> None:
+def _verify_account(scope: FoundationScope) -> None:
     account = _read(scope, ["sts", "get-caller-identity", "--query", "Account"])
     if account != scope.account:
-        raise ValueError("Unexpected certification account")
+        raise ValueError(f"Unexpected {scope.environment} account")
+    if isinstance(scope, ProductionScope):
+        principal = _read(scope, ["sts", "get-caller-identity", "--query", "Arn"])
+        if not principal.startswith(f"arn:aws:sts::{account}:assumed-role/AWSReservedSSO_"):
+            raise ValueError("Expected production SSO session")
 
 
-def imported_keys(scope: CertificationScope, receipts: Sequence[str]) -> CertificationScope:
+def imported_keys[Scope: FoundationScope](scope: Scope, receipts: Sequence[str]) -> Scope:
     _verify_account(scope)
     inventory = _read(
         scope,
@@ -163,7 +168,7 @@ def imported_keys(scope: CertificationScope, receipts: Sequence[str]) -> Certifi
             "cloudformation",
             "list-stack-resources",
             "--stack-name",
-            CERTIFICATION_FOUNDATION,
+            scope.stack_name,
             "--query",
             "StackResourceSummaries[?ResourceType=='AWS::KMS::Key' && "
             "contains(['IMPORT_COMPLETE','UPDATE_COMPLETE'],ResourceStatus)]."
@@ -172,13 +177,13 @@ def imported_keys(scope: CertificationScope, receipts: Sequence[str]) -> Certifi
     )
     entries = [line.split() for line in inventory.splitlines()]
     if len(entries) != 2 or any(len(entry) != 2 for entry in entries):
-        raise ValueError("Unexpected certification key inventory")
+        raise ValueError("Unexpected foundation key inventory")
     keys = {name: physical for name, physical in entries}
     if keys.keys() != {DATA_KEY, CERTIFICATE_KEY}:
-        raise ValueError("Unexpected certification logical keys")
+        raise ValueError("Unexpected foundation logical keys")
     verified = replace(scope, data_key_id=keys[DATA_KEY], certificate_key_id=keys[CERTIFICATE_KEY])
     if list(receipts) != [verified.key(), verified.key(certificate=True)]:
-        raise ValueError("Certification keys do not match provisioning records")
+        raise ValueError("Foundation keys do not match provisioning records")
     return verified
 
 

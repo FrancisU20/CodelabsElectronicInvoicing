@@ -26,5 +26,5 @@ def allow(
 def document(*statements: CertificationStatement) -> Grant:
     policy: Grant = {"Version": "2012-10-17", "Statement": statements}
     if len(dumps(policy, separators=(",", ":"))) > MANAGED_POLICY_LIMIT:
-        raise ValueError("Certification policy exceeds the IAM managed policy limit")
+        raise ValueError("Execution policy exceeds the IAM managed policy limit")
     return policy
