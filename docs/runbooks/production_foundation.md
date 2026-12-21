@@ -1,5 +1,7 @@
 # Fundación de producción por SSO
 
+**Alta inicial ya realizada.** En una base instalada verificar la identidad de recursos y permisos. No repetir las altas, regenerar claves ni importar de nuevo. Para cualquier cambio preparar el diferencial específico y obtener autorización.
+
 Aplicar únicamente a `ProdStage/invoicing-production-foundation`, con el [ensamblado de master acreditado](deploy_prod.md#despliegue-manual-con-sso) y autorización por operación. [Decisión de aislamiento](../architecture/decisions/production_foundation.md). La entrega de una rama no habilita recursos.
 
 ## Antes del alta
@@ -44,4 +46,4 @@ Repetir `cdk diff --method template --exclusively` con el mismo build. Exigir on
 
 Confirmar las 13 identidades, protección de la pila y tabla, PITR, cifrado, bloqueo y las dos reglas de réplica. Para C090, con autorización independiente escribir evidencia sintética inocua por origen y verificar llegada, versiones, cifrado, retención y lectura de recuperación en destino. Evitar prefijos de trabajo de la API. La evidencia fiscal puede quedar retenida siete años. No forzar su borrado.
 
-Ante un error, detener la instalación, retirar permisos temporales y conservar el inventario de recursos retenidos. No borrar ni recrear claves, depósitos o tabla. Conciliar las importaciones y consultar el estado y los eventos de la pila antes de una nueva decisión. C105 requiere todavía preparar y aprobar Stage 2 con el inventario conciliado. No emitir ni habilitar consumidores durante esta operación.
+Ante un error, detener la instalación, retirar permisos temporales y conservar el inventario de recursos retenidos. No borrar ni recrear claves, depósitos o tabla. Conciliar las importaciones y consultar el estado y los eventos de la pila antes de una nueva decisión. La aceptación de Stage 2 en C105 se comprueba por separado contra el inventario conciliado. No emitir ni habilitar consumidores durante esta operación.

@@ -6,6 +6,8 @@ Aplicar el [ADR 013](../architecture/decisions/dev_celcer.md). Operar exclusivam
 
 ## Preparación
 
+En un entorno instalado, contrastar inventario y diferencial antes de una actualización. Omitir las altas existentes, conservar el mapa de recuperación y el perfil de entrega vigente. No repetir el alta de credenciales, series ni suscripciones.
+
 1. Verificar el SHA de referencia, el delta revisado, la síntesis y el inventario privado. Usar `cdk synth --no-lookups -c invoicing:devSri=celcer` y conservar el ensamblado. Exigir solo `DevStage/invoicing-dev-celcer-foundation` y `DevStage/invoicing-dev-celcer-stage2`. Revisar el diff frente a AWS, el trail regional activo, la cuota libre para 21 reservas adicionales y 100 ejecuciones sin reservar. Comprobar ausencia de recursos homónimos antes del primer alta. Nunca mezclar pilas con el ensamblado general.
 2. Desplegar exclusivamente la fundación. Al estrenar el entorno comprobar tabla vacía con lectura fuerte y ausencia de objetos en los cuatro buckets. No restaurar históricos. Comprobar versionado, bloqueo del bucket fiscal y clave independiente del bucket de certificados.
 3. Antes de Stage 2 crear bajo `/invoicing/dev-celcer/` los parámetros estándar `feed/hmac` y `email/recipient-hmac` como SecureString con la clave de datos. Usar valores independientes generados en memoria por un generador criptográfico. El primero exige al menos 32 bytes y el segundo exactamente 32 bytes UTF-8. Verificar tipo, clave y longitud sin imprimir valores. Conservar los existentes en actualizaciones. Crear `email/control` según [cuentas](accounts.md#crear-el-control-de-correo), con ambos proveedores deshabilitados.
@@ -60,8 +62,10 @@ La alarma regional de Lambda cubre también el RIDE. Si se activa, revisar `AWS/
 
 #### Preparación
 
+En un entorno instalado, contrastar inventario y diferencial antes de una actualización. Omitir las altas existentes, conservar el mapa de recuperación y el perfil de entrega vigente. No repetir el alta de credenciales, series ni suscripciones.
+
 1. Verificar identidad del perfil de dev, destino Celcer, ambiente 1, tabla, journal, clientes y alcance del cambio. Revisar la plantilla, roles, versiones, alias, eventos, alarmas, fechas futuras y cualquier restauración o herramienta administrativa que escriba. Asegurar que cada emisor con trabajo tenga reserva estable de grupo. Incluir referencias recuperables y correcciones. El mapa de ensayo nunca se publica.
-2. Publicar la versión sin `stage2.devBulkRecoveryGroups`. Verificar que el reconciliador lea tanto las particiones originales como B y que los productores anteriores conserven el comportamiento de admisión. Mantener ambos lectores también al revertir.
+2. Solo para el primer cambio desde una instalación sin mapa, publicar la versión sin `stage2.devBulkRecoveryGroups`. Si el mapa ya está configurado, conservarlo y verificar directamente la asignación vigente. Verificar que el reconciliador lea tanto las particiones originales como B y que los productores anteriores conserven el comportamiento de admisión. Mantener ambos lectores también al revertir.
 3. Obtener una lectura de referencia mediante `BatchCapacityCutover.inventory()`. Usar un almacén verificado de dev, el diario de admisión de la misma cuenta, el emisor de ambiente 1 y un reloj UTC. Contrastar cada propietario con su cabecera y decisión, verificar todas las páginas de filas y comparar con los contadores. Las referencias RESERVED aún sin decisión requieren una admisión pendiente coherente. La ausencia de una decisión ACTIVE requiere cierre verificado, vencimiento de 90 días y admisión persistente coherente. Si una lectura cambia durante el recuento, repetirlo. Ante divergencia persistente, investigar antes de activar.
 4. Antes del primer escritor con mapa, crear el saldo de cada emisor con `seed()` condicionado a ausencia. Nunca sobrescribir. Si ya existe verificar estado, revisión, emisor y motivo, después utilizar `suspend()` para poner límites a cero e invalidar instrucciones anteriores. Ante un fallo parcial de preparación, mantener todos los productores sin mapa hasta verificar todos los saldos.
 

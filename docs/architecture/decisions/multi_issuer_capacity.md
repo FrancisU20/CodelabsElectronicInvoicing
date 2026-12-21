@@ -42,7 +42,7 @@ Se separan vencimientos por carril dentro del índice existente. La [ventana de 
 
 ## Recuperación por empresa en dev · #197
 
-Decisión de Francisco sobre H-R10. Para el ensayo de hasta cuatro emisores en dev se reserva un grupo de conciliación por empresa. Se conservan las 16 particiones masivas, cuatro invocaciones por minuto, ambos modos y el presupuesto de cuatro consultas por posición. La prioridad SOAP sigue siendo independiente.
+Decisión de Francisco sobre H-R10. Para la configuración de hasta cuatro emisores en dev se reserva un grupo de conciliación por empresa. Se conservan las 16 particiones masivas, cuatro invocaciones por minuto, ambos modos y el presupuesto de cuatro consultas por posición. La prioridad SOAP sigue siendo independiente.
 
 El inventario de síntesis de dev admite `stage2.devBulkRecoveryGroups` con cuatro posiciones estables. Cada posición contiene la huella SHA-256 en hexadecimal minúsculo del identificador interno del emisor codificado en UTF-8, o `null` si está libre. Las huellas son seudónimos internos. Se prohíbe repetir emisor o configurar una lista vacía de asignaciones. El servidor traslada el arreglo mediante `BULK_RECOVERY_GROUPS` exclusivamente en dev Celcer. En las funciones de dev, la ausencia del mapa mantiene los productores originales y activa la lectura compatible de ambos carriles. El mapa activa de forma conjunta el arbitraje SOAP, los vencimientos B y el registro de capacidad. Los permisos REST, las audiencias y los certificados se validan por separado.
 

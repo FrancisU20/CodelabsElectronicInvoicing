@@ -1,5 +1,7 @@
 # Revisión de cierre de la etapa 0
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 > Nota de vigencia. Las referencias históricas a GitHub Pro o a la protección de `master` quedaron sustituidas por la [barrera de despliegue de A6](../architecture/ADDENDUM_02_infra_specs.md#a6--despliegue-de-producción-con-oidc).
 
 **Dictamen.** Etapa 0 cerrada el 10 de diciembre de 2026. Se cumple el criterio de avance de §16. La solicitud de acceso de producción a SES sigue pendiente y bloquea solo el correo real en `prod`.

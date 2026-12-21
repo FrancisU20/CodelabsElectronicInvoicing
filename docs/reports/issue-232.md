@@ -1,5 +1,7 @@
 # #232 · Conmutación y reversión verificables de recuperación en dev
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Alcance y hallazgo
 
 T5.15, §7.4. La [compuerta 3](../runbooks/restore.md#compuerta-3--cambiar-y-reabrir) exige un destino comprobable. En `infra/stage2_stack.py`, la tabla de estado y el origen de Streams siguen vinculados a Foundation. Falta una selección verificable de tabla y generación de trabajadores para la recuperación. En `RestoreOrchestrator._execute`, un conteo completo evita repetir la acción. Un cambio de ruta posterior puede pasar inadvertido si solo se consulta ese registro.

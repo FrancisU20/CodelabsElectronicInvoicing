@@ -1,5 +1,7 @@
 # #77 · Permisos de despliegue para certificación
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resultado y alcance
 
 La [decisión de aislamiento](../architecture/decisions/certification_permissions.md) y el [procedimiento de operación](../runbooks/certification_permissions.md) separan las cuatro políticas de CloudFormation de los tres límites de los roles de aplicación. El generador es independiente del perfil genérico que incluye producción fiscal. Este cambio no instala políticas ni despliega recursos.

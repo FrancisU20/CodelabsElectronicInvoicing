@@ -1,5 +1,7 @@
 # Revisión de la etapa 5 · Plan (#126) y T5.1 (#127)
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 **Dictamen:**
 
 | Elemento | Dictamen | Condición |

@@ -1,5 +1,7 @@
 # #259 · Preparación y decisión de salida del piloto
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Resumen
 
 Este informe registra la preparación anterior a la integración. Consultar el [dictamen de los nueve controles](issue-259-pilot-gates.md) para el estado actualizado del piloto.

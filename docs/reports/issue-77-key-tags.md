@@ -1,5 +1,7 @@
 # #77 · Incorporación de claves a la base de certificación
 
+> **Antecedente histórico.** Este documento conserva el diagnóstico de su revisión. Para operar, aplicar el [mapa vigente](../architecture/decisions/dev_celcer.md#mapa-operativo). Los comandos, pendientes y permisos de esta campaña no se trasladan al entorno actual.
+
 ## Incidente
 
 El paquete de master `13cd7e0` pasó Quality. Se comprobó la huella del ensamblado de la ejecución 49919373441. La primera alta terminó en ROLLBACK_COMPLETE. CloudTrail registró dos denegaciones de kms:TagResource durante CreateKey sin los parámetros originales. No permite atribuir el fallo a una etiqueta concreta. La segunda política intentó proteger las claves sin propietario con una denegación explícita. El simulador la aplicó a recursos concretos y permitió la operación sin identificador. KMS registró una denegación explícita también durante el alta. La variante se descartó.

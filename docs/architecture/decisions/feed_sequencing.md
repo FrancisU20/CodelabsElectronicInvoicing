@@ -1,6 +1,6 @@
 # A5 · Publicación del historial por emisor en dev
 
-La medición de [#175](../../reports/stage-4-dev-evidence.md) superó 300 conflictos por mil escrituras. Para dev con `invoicing:deferredFeed=dev`, esta decisión modifica la simultaneidad de publicación de [§4.1, §6.1 y §7.3](../ARCHITECTURE_v3_4.md). En los demás despliegues sigue la escritura síncrona.
+La medición de [#175](../../reports/stage-4-dev-evidence.md) superó 300 conflictos por mil escrituras. Para el simulador retirado de dev con `invoicing:deferredFeed=dev`, esta decisión modifica la simultaneidad de publicación de [§4.1, §6.1 y §7.3](../ARCHITECTURE_v3_4.md). Celcer y producción mantienen la escritura síncrona. No activar este contexto en AWS.
 
 Cada transición guarda el estado, los contadores aplicables, un grupo inmutable de uno o dos eventos y el puntero por documento en una transacción. La activación mantiene la frontera COMMITTED. El puntero se compara al escribir y ordena el grupo después de ambos predecesores aunque retroceda el reloj. Los pendientes carecen de TTL. Los punteros permanecen con el documento. No se copian XML ni datos del comprador.
 

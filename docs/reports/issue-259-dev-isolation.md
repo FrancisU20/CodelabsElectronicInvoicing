@@ -138,8 +138,8 @@ ADR 014 precisa §8 para dev y mantiene la tasa existente. Se comparte la tabla,
 
 ## Preguntas para el arquitecto
 
-Se cumplió el criterio de #197 en la prueba local. Queda por medir en dev con tráfico representativo. Antes de admitir una quinta empresa se debe dimensionar un reparto que supere la capacidad de cuatro grupos reservados.
+Se cumplió el criterio de #197 en la prueba local. Observar en producción el tráfico legítimo conforme se incorporen clientes. Antes de admitir una quinta empresa se debe dimensionar un reparto que supere la capacidad de cuatro grupos reservados.
 
-## Pendiente para Francisco
+## Seguimiento operativo
 
-Mantener #259 abierto. Preparar identidades, series y credenciales independientes antes de una ventana con cuatro empresas reales. Validar la [reversión](../runbooks/dev_celcer.md#activación-multiempresa-de-dev) en una ventana controlada. Completar conciliación de #77 y medir con detalle fallos, aislamiento, firma, XML, RIDE y costo. Mantener producción fuera del ejercicio.
+Para el piloto seguir el [plan de salida](dev-to-production.md). La cobertura de cuatro empresas es local. No abrir una ventana de carga en Celcer.
