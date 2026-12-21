@@ -409,6 +409,7 @@
 | §7.2, §17 P-14 | Hueco remoto y conflicto por fecha conservan la alerta al ERP | `test_distant_bulk_gap_keeps_the_first_watcher_of_each_run`, `test_bulk_conflict_wakes_the_next_row_to_report_the_missing_number` |
 | §1.1, §7.1, §7.2 | Condiciones de escritura, propiedad del número y límites de generación, cliente y lote | `test_bulk_wait_cannot_commit_after_a_concurrent_change`, `test_non_owner_of_a_bulk_number_does_not_delegate_its_wait`, `test_bulk_wait_keeps_its_retry_across_context_boundaries` |
 | §7.4, §17 P-05 | El avance del cursor restaurado reactiva una fila en espera una sola vez | `test_restored_cursor_rearms_a_waiting_bulk_row_once` |
+| §7.1, §7.2, §7.4, §17 P-05 | Cerrar una intención fiscal sustituida solo si la cabecera confirma la revisión superior del mismo emisor y ambiente dentro de la transacción | `test_restored_turn_finishes_only_the_superseded_revision`, `test_restored_turn_rechecks_the_superseding_header_at_commit`, `test_turn_without_proof_of_a_newer_revision_stays_retryable` |
 | §7.1, §7.2 | Conflicto del titular con el primer vigilante activo durante dos ciclos | `test_conflict_does_not_duplicate_the_active_gap_watcher` |
 
 ### T4.20
@@ -550,3 +551,17 @@
 | §4.1, §9 | Activar una admisión pendiente desde una consulta o aceptar un token con escritura | [Pruebas de acceso del piloto](../../tests/acceptance/test_m2m_security.py) |
 | §1.1, §8, §9, §10.2 | Consumir mensajes ajenos, desviar correo o perder el diseño durante la contingencia | [Orígenes, consumidores y envío](../../tests/unit/composition/test_pilot_bindings.py) |
 | §8, §11 | Perder la asignación del lote o reabrir el escritor anterior al restaurar | [Recuperación con tablas ficticias](../../tests/unit/adapters/test_pilot_recovery.py) |
+
+## #259 · Corte del piloto y custodia de Codelabs
+
+| Sección | Comprobación | Evidencia local |
+|---|---|---|
+| §7.4, §17 P-12 | Validar la ruta del publicador y el grupo aprobado en el cambio y la evaluación del retorno | `test_pilot_topology_verifies_the_approved_route`, `test_completed_switch_rejects_changed_writer_on_resume_and_return` |
+| §8, §11, ADR 015 | Rechazar la pérdida o el desplazamiento del grupo antes de operar | `test_pilot_requires_its_original_recovery_group_before_io` |
+| §10.2, §10.4, §17 P-13 | Control de pausa en las tres funciones de correo. Bloqueo de reactivación de otro emisor | `test_preflight_rejects_missing_operating_controls`, `test_mail_reactivation_rejects_another_issuer_before_reputation_access` |
+| §7.4, §17 P-12, ADR 015 | Rechazar un expediente de otro ambiente, generación ausente o grupo inválido antes del PITR. Mantener el control del escritor en la transacción y el feed inmediato | `test_pilot_rejects_inconsistent_recovery_before_pitr`, `test_pilot_restoration_preserves_writer_condition_and_group_with_immediate_feed` |
+| §7.4, §11, ADR 015 | Cotejar generación y grupo al reanudar y ante retorno. Rechazar indicadores de ensayo en el piloto | `test_pilot_package_rejects_a_substitute_generation_key_and_rebound_inventory`, `test_pilot_rechecks_recovery_group_on_resume_and_return`, `test_pilot_topology_verifies_the_approved_route` |
+| §1.1, §7.1, §7.4, §17 P-12 | Rechazar un ambiente cruzado y un publicador sin la regla de pendientes, inicio desde el historial o respuesta por registro en el piloto | `test_pilot_topology_verifies_the_approved_route`, `test_pilot_topology_rejects_filter_loss_after_package_approval`, `test_pilot_package_rejects_an_incomplete_publisher`, `test_preflight_rejects_a_publisher_without_pending_intents` |
+| §7.1, §7.4, §11, ADR 015 | Excluir al escritor anterior, separar recuperación de aplicación y limitar permisos al control transaccional | `test_writer_transfer_fences_prepared_transactions_in_both_directions`, `test_pilot_write_checks_the_approved_table_and_generation_atomically`, `test_only_pilot_writers_can_check_the_control_in_a_transaction` |
+| §7.4, §17 P-12 | Rechazar otra identidad o ejecución y bloquear el cambio o el retorno ante un control incoherente | `test_pilot_switch_rejects_unrelated_writer_before_approval`, `test_pilot_rejects_an_unsafe_writer_during_switch_or_return` |
+| §7.4, §11, §17 P-12, ADR 015 | Mantener tabla, índice, roles y stream del piloto en la misma ruta y bloquear consumidores residuales | `test_pilot_routes_every_table_consumer_and_permission_to_the_restored_stream`, `test_pilot_preflight_rejects_a_mixed_table_route`, `test_pilot_rejects_a_foreign_restored_stream`, `test_pilot_rejects_writers_that_can_change_their_own_control`, `test_pilot_package_rejects_drift_in_worker_access`, `test_pilot_topology_rejects_reassigned_publisher_role`, `test_pilot_rejects_a_consumer_left_on_the_source_stream`, `test_pilot_rejects_a_new_stream_on_the_same_table` |

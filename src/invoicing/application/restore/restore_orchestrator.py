@@ -10,6 +10,7 @@ from invoicing.application.delivery.email_provider import EmailProvider
 from invoicing.application.restore.freeze_proof import FreezeProof
 from invoicing.application.restore.ingress_cutover import INGRESS_DRAIN, IngressCutover
 from invoicing.application.restore.mail_reopening import MailReopening
+from invoicing.application.restore.pilot_binding import CONTROL, PilotBinding
 from invoicing.application.restore.restore_evidence import RestoreEvidence
 from invoicing.application.restore.restore_run import RestoreRun
 from invoicing.application.restore.restore_step import DEPENDENCIES, MANUAL, RestoreStep
@@ -25,6 +26,7 @@ from invoicing.ports.services.email_control import EmailControl
 from invoicing.ports.services.email_control_mode import EmailControlMode
 from invoicing.ports.services.ingress_mode import IngressMode
 from invoicing.ports.services.restore_control import RestoreControl
+from invoicing.ports.state.bulk_recovery_groups import BulkRecoveryGroups
 from invoicing.ports.state.state_store import StateStore
 
 ReturnReading = tuple[SwitchInventory, int | None, int | None, int | None]
@@ -232,7 +234,10 @@ class RestoreOrchestrator:
         }
         try:
             self._verify_destination(recovery, plan)
+            pilot = plan.package.pilot
+            self._require_pilot_controls(recovery, pilot, returning)
             reading = observe()
+            self._require_pilot_controls(recovery, pilot, returning)
             if returning != isinstance(reading, tuple):
                 raise ValueError("Invalid switch reading")
             observed = reading[0] if isinstance(reading, tuple) else reading
@@ -269,16 +274,36 @@ class RestoreOrchestrator:
     @staticmethod
     def _require_worker_generation(recovery: TableRestore, plan: SwitchPlan) -> None:
         plan.package.require_source(recovery.source, plan.generation_key)
+        if plan.package.pilot and plan.package.pilot.run_id != recovery.run.run_id.hex:
+            raise ValueError("Unexpected pilot writer run")
         generation = recovery.tables.worker_generation
         if type(generation) is not int or any(
             epoch != generation for _, _, epoch in plan.expected.routes
         ):
             raise ValueError("Unexpected recovery worker generation")
 
+    @staticmethod
+    def _require_pilot_controls(
+        recovery: TableRestore, pilot: PilotBinding | None, returning: bool
+    ) -> None:
+        if pilot is None:
+            return
+        source = recovery.tables.state(recovery.source).get_strong(CONTROL)
+        if source is None or source.attributes.get("enabled") is not False:
+            raise ValueError("Unsealed pilot source writer")
+        pilot.require_control(
+            recovery.tables.state(recovery.destination), recovery.destination, enabled=not returning
+        )
+
     def _verify_destination(self, recovery: TableRestore, plan: SwitchPlan) -> None:
         if self._count(RestoreStep.TABLE) is None:
             raise ValueError("Missing table restore")
         self._bind_table(recovery)
+        issuer = plan.package.pilot_issuer
+        if issuer and recovery.tables.state(
+            recovery.destination
+        ).bulk_groups != BulkRecoveryGroups.for_pilot(issuer):
+            raise ValueError("Unexpected pilot recovery group")
         stream = plan.package.require_routes(plan.expected)
         recovery.tables.require_stream(recovery.destination, stream, identity=plan.package.identity)
         plan.verify_topology(plan.package, recovery.source, plan.expected, plan.generation_key)

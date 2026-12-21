@@ -3,10 +3,26 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
-from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
+from invoicing.adapters.recovery.stage2_package import (
+    PARTIAL_FAILURES,
+    STREAM_START,
+    TABLE,
+    pilot_stream_matches,
+)
+from invoicing.application.restore.rehearsal_binding import (
+    REHEARSAL_PREFIX,
+    RehearsalBinding,
+)
 from invoicing.application.restore.switch_inventory import SwitchInventory
-from invoicing.application.restore.switch_package import PUBLISHER, SwitchPackage
+from invoicing.application.restore.switch_package import (
+    PILOT_ISSUER,
+    PILOT_KEYS,
+    PILOT_STREAM,
+    PUBLISHER,
+    SwitchPackage,
+    pilot_worker_binding,
+)
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 if TYPE_CHECKING:
     from mypy_boto3_lambda import LambdaClient
@@ -46,8 +62,7 @@ class Stage2Topology:
         functions = self._require_functions(source, inventory, generation_key, package)
         publisher = functions[self.prefix + PUBLISHER]
         consumers = tuple(functions[name] for name in stack_functions) if package.binding else ()
-        queue_prefix = package.binding.queue_prefix if package.binding else ""
-        self._require_mapping(stream, publisher, consumers, queue_prefix)
+        self._require_mapping(stream, publisher, consumers, package)
 
     def _revisions(self, names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         revisions = tuple(
@@ -75,6 +90,9 @@ class Stage2Topology:
             or not function.get("FunctionArn")
         ):
             raise ValueError("Unreadable Lambda configuration")
+        identifier = function["FunctionArn"]
+        if version == LATEST and identifier.endswith(f":function:{name}:{LATEST}"):
+            return {**function, "FunctionArn": identifier.removesuffix(f":{LATEST}")}
         return function
 
     def _require_stopped(self, name: str, version: str) -> None:
@@ -108,11 +126,14 @@ class Stage2Topology:
             target = variables.get(TABLE, "")
             if package.binding:
                 self._require_rehearsal_function(package.binding, function, name in names)
+            if name in workers and (package.pilot_issuer or PILOT_KEYS.intersection(variables)):
+                _require_pilot_route(function, package, name == self.prefix + PUBLISHER, inventory)
             if name in workers:
                 if version != LATEST or target != destination:
                     raise ValueError("Unexpected table consumer")
                 if variables.get(generation_key) != workers[name]:
-                    raise ValueError("Unexpected worker generation")
+                    scope = "pilot " if package.pilot_issuer else ""
+                    raise ValueError(f"Unexpected {scope}worker generation")
             elif target.rpartition("/")[-1] in (source, destination) or (name in names and target):
                 raise ValueError("Unexpected table consumer")
             return name, function["FunctionArn"]
@@ -137,25 +158,33 @@ class Stage2Topology:
         binding.require_worker(name.removeprefix(self.prefix), variables)
 
     def _require_mapping(
-        self, stream: str, publisher: str, consumers: tuple[str, ...], queue_prefix: str
+        self, stream: str, publisher: str, consumers: tuple[str, ...], package: SwitchPackage
     ) -> None:
+        queue_prefix = package.binding.queue_prefix if package.binding else ""
         watched = consumers or (publisher,)
         qualified = tuple(consumer + ":" for consumer in watched)
+        destination = package.destination
+        prefixes = (
+            (
+                destination.table_arn + "/stream/",
+                destination.table_arn.removesuffix(destination.table)
+                + destination.source
+                + "/stream/",
+            )
+            if destination
+            else ()
+        )
         matches = [
             (
                 entry.get("EventSourceArn"),
                 entry.get("FunctionArn"),
                 entry.get("State"),
-                not consumers
-                or (
-                    entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
-                    and entry.get("StartingPosition") == STREAM_START
-                    and not _failure_destination(entry)
-                ),
+                _mapping_matches(entry, package),
             )
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]
             if entry.get("EventSourceArn") == stream
+            or entry.get("EventSourceArn", "").startswith(prefixes)
             or (
                 queue_prefix
                 and (
@@ -168,6 +197,43 @@ class Stage2Topology:
         ]
         if matches != [(stream, publisher, "Enabled", True)]:
             raise ValueError("Unexpected live stream mapping")
+
+
+def _mapping_matches(
+    entry: "EventSourceMappingConfigurationTypeDef", package: SwitchPackage
+) -> bool:
+    if package.pilot_issuer:
+        return pilot_stream_matches(entry)
+    return not package.binding or (
+        entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
+        and entry.get("StartingPosition") == STREAM_START
+        and not _failure_destination(entry)
+    )
+
+
+def _require_pilot_route(
+    function: "FunctionConfigurationResponseTypeDef",
+    package: SwitchPackage,
+    publisher: bool,
+    inventory: SwitchInventory,
+) -> None:
+    if not package.destination:
+        raise ValueError("Missing pilot destination")
+    region, account = package.destination.stream.split(":")[3:5]
+    name = function["FunctionName"]
+    variables = function.get("Environment", {}).get("Variables", {})
+    issuer = package.pilot_issuer
+    if (
+        not issuer
+        or variables.get(PILOT_ISSUER) != issuer
+        or pilot_worker_binding(variables) != package.pilot
+        or variables.get("DEPLOYMENT_ACCOUNT") != account
+        or function.get("Role") != f"arn:aws:iam::{account}:role/{name}"
+        or function.get("FunctionArn") != f"arn:aws:lambda:{region}:{account}:function:{name}"
+        or not BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
+        or (publisher and variables.get(PILOT_STREAM) != inventory.streams[0][0])
+    ):
+        raise ValueError("Unexpected pilot recovery route")
 
 
 def _failure_destination(entry: "EventSourceMappingConfigurationTypeDef") -> str:

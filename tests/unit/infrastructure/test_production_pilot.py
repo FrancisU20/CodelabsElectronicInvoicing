@@ -1,4 +1,5 @@
 from json import dumps, loads
+from os import environ
 from pathlib import Path
 
 import pytest
@@ -6,9 +7,10 @@ from aws_cdk.assertions import Template
 
 from infra.app import create_app
 from infra.settings import SETTINGS_VARIABLE, Targets
+from invoicing.adapters.recovery.stage2_package import read_package
 from invoicing.composition.production_pilot import BREVO_SEND_KEY, SEND_PARAMETER
 from tests.unit.infrastructure.test_stage2 import _template
-from tools.check_pilot_template import blockers
+from tools.check_pilot_template import WORKER_PREFIX, blockers
 
 pytestmark = pytest.mark.arch("§1.1 §9 §10.2 §11")
 
@@ -21,6 +23,9 @@ def pilot_targets(monkeypatch: pytest.MonkeyPatch) -> Targets:
         brevoCreditCapacity=300,
         productionPilot={
             "issuer": "issuer-one",
+            "workerGeneration": 8,
+            "writerRun": "a" * 32,
+            "tableIdentity": "b" * 64,
             "tenant": "tenant-one",
             "sender": "sender@example.invalid",
             "publisherRoleArn": f"arn:aws:iam::{account}:role/aws-reserved/sso.amazonaws.com/"
@@ -129,3 +134,138 @@ def test_preflight_rejects_incomplete_isolation_or_event_bindings(
     else:
         del resources[selected]
     assert blocker in blockers(Template.from_json(template))
+
+
+@pytest.mark.parametrize(
+    "component,setting,blocker",
+    [
+        ("delivery-worker", "EMAIL_CONTROL", "mail-contingency"),
+        ("email-events-ingress", "EMAIL_CONTROL", "mail-contingency"),
+        ("reconciler", "EMAIL_CONTROL", "mail-contingency"),
+        ("reconciler", "BULK_RECOVERY_GROUPS", "pilot-issuer"),
+        ("api", "PRODUCTION_PILOT_WORKER_GENERATION", "pilot-issuer"),
+        ("template-publisher", "PRODUCTION_PILOT_TABLE_IDENTITY", "pilot-issuer"),
+        ("custody", "PRODUCTION_PILOT_WRITER_RUN", "pilot-issuer"),
+    ],
+)
+def test_preflight_rejects_missing_operating_controls(
+    pilot_targets: Targets, component: str, setting: str, blocker: str
+) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
+    function = next(
+        entry["Properties"]
+        for entry in template["Resources"].values()
+        if entry.get("Properties", {}).get("FunctionName") == f"invoicing-production-{component}"
+    )
+    del function["Environment"]["Variables"][setting]
+    assert blocker in blockers(Template.from_json(template))
+
+
+def test_preflight_rejects_a_publisher_without_pending_intents(pilot_targets: Targets) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
+    mapping = next(
+        entry["Properties"]
+        for entry in template["Resources"].values()
+        if "FilterCriteria" in entry.get("Properties", {})
+    )
+    filters = mapping["FilterCriteria"]["Filters"]
+    mapping["FilterCriteria"]["Filters"] = [
+        rule for rule in filters if "INTENT#" not in rule["Pattern"]
+    ]
+    assert "outbox-publisher" in blockers(Template.from_json(template))
+
+
+@pytest.mark.arch("§7.4")
+def test_only_pilot_writers_can_check_the_control_in_a_transaction(pilot_targets: Targets) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production")
+    policies = template.find_resources("AWS::IAM::Policy")
+    statements = [entry["Properties"]["PolicyDocument"]["Statement"] for entry in policies.values()]
+    writers = [
+        rules
+        for rules in statements
+        if any(
+            "dynamodb:" + action in dumps(rules)
+            for action in ("PutItem", "UpdateItem", "DeleteItem")
+        )
+    ]
+    checks = [rule for rules in statements for rule in rules if "RESTORE#CONTROL" in dumps(rule)]
+    assert len(writers) == len(checks) == 16
+    assert all("RESTORE#CONTROL" in dumps(rules) for rules in writers)
+    assert all(
+        rule["Effect"] == "Allow"
+        and rule["Action"] == "dynamodb:ConditionCheckItem"
+        and rule["Condition"]
+        == {
+            "ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["RESTORE#CONTROL"]},
+            "ForAnyValue:StringEquals": {"dynamodb:EnclosingOperation": ["TransactWriteItems"]},
+            "Null": {"dynamodb:LeadingKeys": "false"},
+        }
+        for rule in checks
+    )
+
+
+SOURCE_TABLE = "invoicing-production"
+RESTORED_TABLE = SOURCE_TABLE + "-restore-" + "a" * 32
+STREAM_SUFFIX = "/stream/2026-12-20T10:00:00.000"
+
+
+def _restored_template(monkeypatch: pytest.MonkeyPatch, arn: str) -> Template:
+    configuration = loads(environ[SETTINGS_VARIABLE])
+    configuration["stage2"]["productionPilot"]["restoredStreamArn"] = arn + STREAM_SUFFIX
+    monkeypatch.setenv(SETTINGS_VARIABLE, dumps(configuration))
+    return _template(create_app(Targets.from_environment()), "ProdStage", "production")
+
+
+def _table_arn(targets: Targets) -> str:
+    return f"arn:aws:dynamodb:{targets.write_region}:{targets.prod_account}:table/{RESTORED_TABLE}"
+
+
+@pytest.mark.arch("§7.4 §17 P-12")
+def test_pilot_routes_every_table_consumer_and_permission_to_the_restored_stream(
+    pilot_targets: Targets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arn = _table_arn(pilot_targets)
+    stream = arn + STREAM_SUFFIX
+    template = _restored_template(monkeypatch, arn)
+    assert blockers(template) == ("erp-write-closed",)
+    package = read_package(dumps(template.to_json()).encode(), WORKER_PREFIX)
+    assert package.destination and package.destination.stream == stream
+    assert len(package.workers) == 18
+    assert arn + "/index/GSI_DUE" in _policy(template, "reconciler")
+    assert stream in _policy(template, "outbox-publisher")
+    assert all(arn in _policy(template, name) for name in ("signer", "template-publisher"))
+
+
+@pytest.mark.parametrize("fault", ["variables", "index", "permission"])
+@pytest.mark.arch("§7.4 §17 P-12")
+def test_pilot_preflight_rejects_a_mixed_table_route(
+    pilot_targets: Targets, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    arn = _table_arn(pilot_targets)
+    if fault == "variables":
+        template = _template(create_app(pilot_targets), "ProdStage", "production")
+        workers = template.find_resources("AWS::Lambda::Function").values()
+        variables = (worker["Properties"]["Environment"]["Variables"] for worker in workers)
+        reference = next(
+            settings["STATE_TABLE"] for settings in variables if "STATE_TABLE" in settings
+        )
+        encoded = dumps(template.to_json()).replace(dumps(reference), dumps(RESTORED_TABLE))
+    else:
+        template = _restored_template(monkeypatch, arn)
+        resource = arn + "/index/GSI_DUE" if fault == "index" else arn
+        original = resource.replace(RESTORED_TABLE, SOURCE_TABLE)
+        encoded = dumps(template.to_json()).replace(dumps(resource), dumps(original), 1)
+    assert "pilot-route" in blockers(Template.from_json(loads(encoded)))
+    with pytest.raises(ValueError, match="pilot"):
+        read_package(encoded.encode(), WORKER_PREFIX)
+
+
+@pytest.mark.parametrize("fault", ["account", "region", "run"])
+def test_pilot_rejects_a_foreign_restored_stream(
+    pilot_targets: Targets, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    account = pilot_targets.dev_account if fault == "account" else pilot_targets.prod_account
+    region = "us-west-2" if fault == "region" else pilot_targets.write_region
+    table = RESTORED_TABLE[:-1] + "b" if fault == "run" else RESTORED_TABLE
+    with pytest.raises(ValueError, match="pilot"):
+        _restored_template(monkeypatch, f"arn:aws:dynamodb:{region}:{account}:table/{table}")

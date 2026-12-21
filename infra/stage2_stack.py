@@ -1,5 +1,4 @@
 from collections.abc import Mapping
-from hashlib import sha256
 from json import dumps
 
 from aws_cdk import (
@@ -42,9 +41,10 @@ from infra.stage2_permissions import (
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
+from invoicing.adapters.recovery.stage2_package import pending_intent_pattern
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.feed.pending_feed import GROUP, PARTITION
-from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
+from invoicing.application.restore.pilot_binding import PILOT_GENERATION, PILOT_IDENTITY, PILOT_RUN
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS, CELCER_STREAM
@@ -52,13 +52,12 @@ from invoicing.composition.outbox import STREAM_METRIC_STATES
 from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM, PUBLISHER_TENANT
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
-from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
     INVOICE_MAPPER_ISSUER,
 )
-from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT
+from invoicing.ports.state.bulk_recovery_groups import GROUP_COUNT, BulkRecoveryGroups
 
 
 class Stage2Stack(Stack):
@@ -172,9 +171,9 @@ class Stage2Stack(Stack):
         if pilot:
             function.add_environment(PUBLISHER_TENANT, pilot.tenant)
         scope = TemplateScope(target.fiscal, issuer)
-        permit_template_publisher(function, target.foundation, scope)
+        permit_template_publisher(function, target, scope)
         if target.celcer or pilot:
-            permit_template_reader(delivery, target.foundation, scope)
+            permit_template_reader(delivery, target, scope)
             delivery.add_environment(PUBLISHER_ISSUER, issuer)
         endpoint = function.add_function_url(auth_type=lambda_.FunctionUrlAuthType.AWS_IAM)
         if target.celcer or pilot:
@@ -210,7 +209,7 @@ class Stage2Stack(Stack):
     ) -> None:
         publisher = functions["outbox-publisher"]
         if target.celcer or target.production_pilot:
-            stream = target.foundation.table.table_stream_arn
+            stream = target.table.table_stream_arn
             if not stream:
                 raise ValueError("Missing table stream")
             publisher.add_environment(CELCER_STREAM if target.celcer else PILOT_STREAM, stream)
@@ -219,7 +218,7 @@ class Stage2Stack(Stack):
         )
         publisher.add_event_source(
             sources.DynamoEventSource(
-                target.foundation.table,
+                target.table,
                 starting_position=lambda_.StartingPosition.TRIM_HORIZON,
                 enabled=target.interactive,
                 batch_size=10,
@@ -334,15 +333,13 @@ class Stage2Stack(Stack):
 
 
 def _publisher_filters() -> list[Mapping[str, str]]:
-    intent = {"SK": {"S": lambda_.FilterRule.begins_with(INTENT_PREFIX)}}
     group = {
         "PK": {"S": lambda_.FilterRule.begins_with(PARTITION)},
         "SK": {"S": lambda_.FilterRule.begins_with(GROUP)},
     }
-    pending = {"state": {"S": [IntentStatus.PENDING]}}
     observed = {"S": sorted(STREAM_METRIC_STATES)}
     return [
-        lambda_.FilterCriteria.filter({"dynamodb": {"Keys": intent, "NewImage": pending}}),
+        lambda_.FilterCriteria.filter(pending_intent_pattern()),
         lambda_.FilterCriteria.filter({"dynamodb": {"Keys": group}}),
         lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"fiscalStatus": observed}}}),
         lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"status": observed}}}),
@@ -437,15 +434,20 @@ def _variables(target: Stage2Target) -> dict[str, str]:
         raise ValueError("Invalid bulk reconciliation fan-out")
     routing = {BULK_RECOVERY_GROUPS: dumps(groups.slots)} if target.celcer and groups.slots else {}
     if target.production_pilot:
-        digest = sha256(target.production_pilot.issuer.encode()).hexdigest()
-        routing[BULK_RECOVERY_GROUPS] = dumps([digest, *([None] * (GROUP_COUNT - 1))])
+        writer = target.production_pilot.writer
+        routing[PILOT_GENERATION] = str(writer.generation)
+        routing[PILOT_RUN] = writer.run_id
+        routing[PILOT_IDENTITY] = writer.identity
+        routing[BULK_RECOVERY_GROUPS] = dumps(
+            BulkRecoveryGroups.for_pilot(target.production_pilot.issuer).slots
+        )
     return {
         **routing,
         **({PILOT_ISSUER: target.production_pilot.issuer} if target.production_pilot else {}),
         "FISCAL_ENVIRONMENT": target.fiscal,
         "DEPLOYMENT_ENVIRONMENT": target.name,
         "DEPLOYMENT_ACCOUNT": foundation.account,
-        "STATE_TABLE": foundation.table.table_name,
+        "STATE_TABLE": target.table.table_name,
         "JOURNAL_BUCKET": foundation.buckets[StorageKind.JOURNAL].bucket_name,
         "FISCAL_BUCKET": foundation.buckets[StorageKind.FISCAL].bucket_name,
         "BREVO_CREDIT_CAPACITY": str(target.credit_capacity),

@@ -1,5 +1,5 @@
 from argparse import ArgumentParser
-from json import loads
+from json import dumps, loads
 from pathlib import Path
 from re import fullmatch
 
@@ -10,7 +10,8 @@ from infra.pilot_api import BREVO_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
 from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
-from invoicing.application.restore.switch_package import PUBLISHER
+from invoicing.adapters.recovery.stage2_package import pilot_stream_matches, read_package
+from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_binding
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
     BREVO_SEND_KEY,
@@ -23,6 +24,7 @@ from invoicing.composition.production_pilot import (
 from invoicing.handlers.custody_handler import ADMIN, ROUTES
 from invoicing.handlers.m2m_route import FEED, READ
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 DEPLOYMENT = "production"
 WORKER_PREFIX = f"invoicing-{DEPLOYMENT}-"
@@ -60,8 +62,12 @@ def _mapped(template: Template, name: str, worker: str) -> bool:
         variables = template.find_resources(FUNCTION)[worker]["Properties"]["Environment"][
             "Variables"
         ]
-        if PILOT_ISSUER in variables and variables.get(PILOT_STREAM) != origin:
+        if PILOT_ISSUER in variables and (
+            variables.get(PILOT_STREAM) != origin or not pilot_stream_matches(properties)
+        ):
             return False
+        if isinstance(origin, str):
+            return PILOT_ISSUER in variables
         match origin:
             case {"Fn::ImportValue": str(stream)}:
                 return (
@@ -137,16 +143,25 @@ def _same_issuer(template: Template) -> bool:
     workers = (*WORKERS, CUSTODY, TEMPLATE_PUBLISHER)
     functions = template.find_resources(FUNCTION)
     identifiers = [_worker(template, spec.component) for spec in workers]
-    issuers = [
-        functions[name]["Properties"]["Environment"]["Variables"].get(PILOT_ISSUER)
+    settings = [
+        functions[name]["Properties"]["Environment"]["Variables"]
         for name in identifiers
         if name is not None
     ]
+    if len(settings) != len(workers):
+        return False
+    issuer = settings[0].get(PILOT_ISSUER)
+    binding = pilot_worker_binding(settings[0])
     return (
-        len(issuers) == len(workers)
-        and isinstance(issuers[0], str)
-        and bool(issuers[0])
-        and all(issuer == issuers[0] for issuer in issuers)
+        binding is not None
+        and isinstance(issuer, str)
+        and bool(issuer)
+        and all(
+            variables.get(PILOT_ISSUER) == issuer
+            and pilot_worker_binding(variables) == binding
+            and BulkRecoveryGroups.matches_pilot(issuer, variables.get(BULK_RECOVERY_GROUPS))
+            for variables in settings
+        )
     )
 
 
@@ -273,6 +288,17 @@ def _ses_events(template: Template, configuration: object) -> bool:
     )
 
 
+def _has_mail_control(template: Template) -> bool:
+    consumers = ("delivery-worker", "email-events-ingress", "reconciler")
+    functions = template.find_resources(FUNCTION)
+    return all(
+        (worker := _worker(template, component)) is not None
+        and functions[worker]["Properties"]["Environment"]["Variables"].get("EMAIL_CONTROL")
+        == "/invoicing/production/email/control"
+        for component in consumers
+    )
+
+
 def _has_contingency(template: Template) -> bool:
     delivery = _worker(template, "delivery-worker")
     balance = _worker(template, "brevo-reconciler")
@@ -286,6 +312,7 @@ def _has_contingency(template: Template) -> bool:
         and credits.isascii()
         and credits.isdecimal()
         and int(credits) > 0
+        and _has_mail_control(template)
         and settings.get(BREVO_SEND_KEY) == SEND_PARAMETER
         and API_KEY_SETTING not in settings
         and reader.get(API_KEY_SETTING) == "/invoicing/production/email/brevo-api-key"
@@ -293,6 +320,14 @@ def _has_contingency(template: Template) -> bool:
         and bool(settings.get(SES_SENDER))
         and _ses_events(template, settings.get(SES_CONFIGURATION))
     )
+
+
+def _valid_pilot_route(template: Template) -> bool:
+    try:
+        package = read_package(dumps(template.to_json()).encode(), WORKER_PREFIX)
+    except (ValueError, KeyError, TypeError):
+        return False
+    return package.pilot is not None
 
 
 def blockers(template: Template) -> tuple[str, ...]:
@@ -303,6 +338,7 @@ def blockers(template: Template) -> tuple[str, ...]:
     checks = {
         "erp-audience": _has_audience(template),
         "pilot-issuer": not _prepared(template) or _same_issuer(template),
+        "pilot-route": not _prepared(template) or _valid_pilot_route(template),
         "mail-contingency": _has_contingency(template),
     }
     closed = ("erp-write-closed",) if _prepared(template) else ()

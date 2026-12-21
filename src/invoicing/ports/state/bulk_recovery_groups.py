@@ -1,8 +1,10 @@
 from dataclasses import dataclass
 from hashlib import sha256
+from json import loads
 from re import fullmatch
 from typing import Self
 
+BULK_RECOVERY_GROUPS = "BULK_RECOVERY_GROUPS"
 GROUP_COUNT = 4
 
 
@@ -21,6 +23,19 @@ class BulkRecoveryGroups:
             or not all(fullmatch("[a-f0-9]{64}", digest) for digest in assigned)
         ):
             raise ValueError("Expected distinct issuer digests in fixed recovery slots")
+
+    @classmethod
+    def for_pilot(cls, issuer: str) -> Self:
+        return cls((sha256(issuer.encode()).hexdigest(), *([None] * (GROUP_COUNT - 1))))
+
+    @classmethod
+    def matches_pilot(cls, issuer: str, encoded: object) -> bool:
+        if not isinstance(encoded, str):
+            return False
+        try:
+            return cls.read(loads(encoded)) == cls.for_pilot(issuer)
+        except ValueError:
+            return False
 
     @classmethod
     def read(cls, value: object) -> Self:

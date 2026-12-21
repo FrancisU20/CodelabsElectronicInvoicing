@@ -3,7 +3,13 @@ from functools import partial
 from re import fullmatch
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.dynamodb.rehearsal_writer import MAX_BUSINESS_ACTIONS, RehearsalWriter
+from invoicing.adapters.dynamodb.pilot_writer import PilotWriter
+from invoicing.adapters.dynamodb.rehearsal_writer import (
+    MAX_BUSINESS_ACTIONS,
+    RESTORE_SUFFIX,
+    RehearsalWriter,
+)
+from invoicing.adapters.dynamodb.rehearsal_writer import is_production_table as is_production_table
 from invoicing.adapters.dynamodb.state_codec import SORT_KEY, key_fields, read_item, read_key
 from invoicing.application.due_index import isolate_due
 from invoicing.ports.precondition_failed import PreconditionFailed
@@ -33,7 +39,7 @@ class DynamoStateStore:
     def __init__(
         self,
         client: "DynamoDBClient",
-        table: str | RehearsalWriter,
+        table: str | RehearsalWriter | PilotWriter,
         *,
         metric: Callable[[str], None] | None = None,
         deferred_feed: bool = False,
@@ -46,7 +52,7 @@ class DynamoStateStore:
         self.isolate_bulk = isolate_bulk
         self.deferred_feed = deferred_feed
         self._client = client
-        self._writer = table if isinstance(table, RehearsalWriter) else None
+        self._writer = None if isinstance(table, str) else table
         self._table = table if isinstance(table, str) else table.table
         self._metric = metric
         self._writable: Callable[[], bool] | None = None
@@ -60,16 +66,17 @@ class DynamoStateStore:
         *,
         bulk_groups: BulkRecoveryGroups = UNASSIGNED_GROUPS,
     ) -> "DynamoStateStore":
-        deployment = rf"(?:{DEV_CELCER}|production)" if bulk_groups.slots else DEV_CELCER
-        isolated = (
+        name = table if isinstance(table, str) else table.table
+        pilot = bool(bulk_groups.slots) and is_production_table(name)
+        celcer = (
             isinstance(table, str)
-            and fullmatch(rf"invoicing-{deployment}(?:-restore-[a-f0-9]{{32}})*", table) is not None
+            and fullmatch(f"invoicing-{DEV_CELCER}" + RESTORE_SUFFIX, name) is not None
         )
         store = cls(
             client,
             table,
-            deferred_feed=isinstance(table, RehearsalWriter),
-            isolate_bulk=isolated,
+            deferred_feed=isinstance(table, RehearsalWriter) and not pilot,
+            isolate_bulk=pilot or celcer,
             bulk_groups=bulk_groups,
         )
         store._writable = writable
@@ -172,6 +179,8 @@ class DynamoStateStore:
             if self._writer and (
                 len(reasons) != len(operations) or reasons[-1].get("Code") != "None"
             ):
+                if isinstance(self._writer, PilotWriter):
+                    raise RuntimeError("Unverified pilot writer") from None
                 raise RuntimeError("Unverified rehearsal writer") from None
             if self._metric is not None and any(
                 operation.key.partition_key.startswith(FEED_PREFIX)

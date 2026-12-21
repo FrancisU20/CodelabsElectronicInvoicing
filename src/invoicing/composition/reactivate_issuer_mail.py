@@ -14,6 +14,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
             and reason.isprintable()
         ):
             runtime = Runtime()
+            runtime.require_issuer(issuer)
             reputation = MailReputation(
                 runtime.store,
                 runtime.environment,

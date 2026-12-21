@@ -32,6 +32,8 @@ El nombre de ejecución determina el inventario. El expediente vincula por separ
 
 ## Aprobaciones exclusivas del titular
 
+**Alcance histórico del ensayo retirado.** El custodio externo que se describe a continuación queda fuera del primer piloto. Para el piloto aplica el [ADR 015](production_pilot.md) y las autorizaciones se registran bajo custodia exclusiva de Codelabs.
+
 Se adopta para el ensayo una autorización distinta por ejecución y compuerta. El titular revisa el expediente y firma desde un dispositivo que el operador no controla. La clave de aprobación es independiente de la firma fiscal. Preferir un dispositivo que requiera presencia física y no permita exportar la clave. Dos permisos federados del mismo usuario no acreditan una aprobación independiente.
 
 Un custodio externo al operador verifica la firma, la identidad, la vigencia y el contenido contra un expediente de versión fija. El registro inicial de la clave pública, su huella, la revocación y la sustitución requieren un canal independiente. El operador no puede elegir la lista de claves ni administrar el verificador. Este debe rechazar claves retiradas, autorizaciones ajenas a la ejecución y cambios de evidencia. Quedan fuera del repositorio y del chat las claves, firmas y expedientes operativos.

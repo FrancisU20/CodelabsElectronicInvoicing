@@ -566,3 +566,67 @@ def test_restoring_celcer_requires_the_same_issuer_groups_after_restart(remove: 
         resumed.validate(TABLE, destination, POINT)
     with pytest.raises(PermissionError):
         resumed.state(destination)
+
+
+PILOT_SOURCE = "invoicing-production"
+PILOT_GROUPS = BulkRecoveryGroups.for_pilot("pilot")
+
+
+@pytest.mark.parametrize(
+    "environment,generation,groups",
+    [
+        (FiscalEnvironment.CERTIFICATION, 8, PILOT_GROUPS),
+        (FiscalEnvironment.PRODUCTION, None, PILOT_GROUPS),
+        (FiscalEnvironment.PRODUCTION, 8, BulkRecoveryGroups()),
+        (FiscalEnvironment.PRODUCTION, 8, BulkRecoveryGroups(PILOT_GROUPS.slots[::-1])),
+    ],
+)
+def test_pilot_rejects_inconsistent_recovery_before_pitr(
+    environment: FiscalEnvironment, generation: int | None, groups: BulkRecoveryGroups
+) -> None:
+    client = _client("")
+    run = replace(RUN, environment=environment)
+    tables = DynamoTableRecovery(
+        client,
+        lambda table, stream: True,
+        RestoreEvidence(run, MemoryObjectStore()),
+        worker_generation=generation,
+        bulk_groups=groups,
+    )
+    with pytest.raises(ValueError, match="pilot recovery"):
+        tables.restore(PILOT_SOURCE, run.table_name(PILOT_SOURCE), POINT)
+    client.describe_table.assert_not_called()
+    client.restore_table_to_point_in_time.assert_not_called()
+
+
+def test_pilot_restoration_preserves_writer_condition_and_group_with_immediate_feed() -> None:
+    run = replace(RUN, environment=FiscalEnvironment.PRODUCTION)
+    destination = run.table_name(PILOT_SOURCE)
+    client = _client("")
+    origin = {**ORIGIN, "TableName": PILOT_SOURCE}
+    target = {**_table(""), "TableName": destination}
+    client.describe_table.side_effect = [
+        {"Table": table} for table in (origin, target, target, origin, target)
+    ]
+    tables = DynamoTableRecovery(
+        client,
+        lambda table, stream: True,
+        RestoreEvidence(run, MemoryObjectStore()),
+        worker_generation=8,
+        bulk_groups=PILOT_GROUPS,
+    )
+    tables.restore(PILOT_SOURCE, destination, POINT)
+    tables.validate(PILOT_SOURCE, destination, POINT)
+    with pytest.raises(PermissionError):
+        tables.state(PILOT_SOURCE).transact((StatePut(SNAPSHOT),))
+    writer = tables.state(destination)
+    assert writer.transaction_limit == 99 and not writer.deferred_feed
+    batch = StateItem(
+        StateKey("BATCH#pilot", "HEADER"),
+        {"issuerId": "pilot", "dueShard": "DUE#PRODUCTION#01", "dueAt": 1},
+    )
+    writer.transact((StatePut(batch),))
+    write, guard = client.transact_write_items.call_args.kwargs["TransactItems"]
+    assert write["Put"]["Item"]["dueShard"] == {"S": "DUE#PRODUCTION#B04"}
+    assert guard["ConditionCheck"]["TableName"] == destination
+    assert {"N": "8"} in guard["ConditionCheck"]["ExpressionAttributeValues"].values()
