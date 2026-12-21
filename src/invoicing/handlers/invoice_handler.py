@@ -259,6 +259,8 @@ def _document(outcome: AdmissionOutcome) -> dict[str, JsonValue]:
         document["revision"] = outcome.revision
     if outcome.error_code is not None:
         document["errorCode"] = outcome.error_code
+    if outcome.sequential is not None:
+        document["secuencial"] = f"{outcome.sequential:09d}"
     return document
 
 

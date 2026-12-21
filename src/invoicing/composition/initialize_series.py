@@ -3,6 +3,7 @@ from platform import machine, python_version
 from zoneinfo import ZoneInfo
 
 from invoicing.application.series.initialize_series import InitializeSeries
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.series_cut import SeriesCut
 from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.composition.runtime import Runtime
@@ -20,6 +21,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
             "cutSequential": int(sequential),
             "cutEvidence": str(evidence),
             "cutDate": issue_date,
+            **options,
         } if type(sequential) is int and (issue_date is None or isinstance(issue_date, str)):
             series = SeriesIdentity.read(series_key)
             if series.environment != runtime.environment:
@@ -29,6 +31,7 @@ def handler(event: JsonValue, context: object) -> dict[str, JsonValue]:
             cut = SeriesCut(
                 sequential, None if issue_date is None else date.fromisoformat(issue_date), evidence
             )
-            return {"initialized": InitializeSeries(runtime.store).execute(series, cut)}
+            mode = NumberingMode(str(options.get(MODE, NumberingMode.EXTERNAL)))
+            return {"initialized": InitializeSeries(runtime.store).execute(series, cut, mode=mode)}
         case _:
             raise ValueError("Invalid series cut")

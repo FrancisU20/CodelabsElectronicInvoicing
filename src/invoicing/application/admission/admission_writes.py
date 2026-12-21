@@ -36,6 +36,7 @@ from invoicing.application.due_index import (
     epoch_ms,
 )
 from invoicing.application.import_row import ImportRow
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_changes import StateChanges
@@ -110,7 +111,11 @@ def pending_header(
             **header_fields(request, anchor),
             "externalId": request.external_id,
             "seriesKey": request.number.series.partition,
-            "sequential": request.number.sequential,
+            **(
+                {MODE: NumberingMode.AUTOMATIC}
+                if request.number.sequential is None
+                else {"sequential": request.number.sequential}
+            ),
             "issueDate": request.number.issue_date.isoformat(),
         },
     )

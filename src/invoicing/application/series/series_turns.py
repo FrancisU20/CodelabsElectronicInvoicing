@@ -1,4 +1,6 @@
+from dataclasses import replace
 from datetime import datetime, timedelta
+from re import fullmatch
 from secrets import randbelow, randbits
 
 from invoicing.application.admission.admission_records import document_header_key
@@ -15,10 +17,12 @@ from invoicing.application.series.bulk_turns import guarded_hold, wake_after_con
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
 from invoicing.application.series.invoice_number import InvoiceNumber
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.series_claims import CLAIMED, VOIDED, SeriesClaims
 from invoicing.application.series.series_counter import SeriesCounter
-from invoicing.application.series.series_document import SeriesDocument
+from invoicing.application.series.series_document import UNASSIGNED, SeriesDocument
 from invoicing.application.series.series_error_code import SeriesErrorCode
+from invoicing.application.series.series_identity import MAX_SEQUENTIAL
 from invoicing.application.series.series_updates import HOLD_FIELDS, hold_document, update_document
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -98,8 +102,12 @@ class SeriesTurns:
             )
             return OutboxEffect(operations, retry_at)
         counter = SeriesCounter.read(stored)
+        if document.automatic != (NumberingMode.read(stored) is NumberingMode.AUTOMATIC):
+            raise ValueError("Series numbering mismatch")
         if counter.frozen:
             return OutboxEffect(retry_at=retry_at)
+        if document.sequential == UNASSIGNED:
+            return self._assign(document, counter, now)
         if document.sequential < counter.next_number:
             return self._prepare_granted(document, counter, now, retry_at)
         if document.status in CORRECTION_CANDIDATES:
@@ -109,6 +117,36 @@ class SeriesTurns:
         if counter.in_flight is not None:
             return self._current_number_busy(document, now)
         return self._take(document, counter, now)
+
+    def _assign(
+        self, document: SeriesDocument, counter: SeriesCounter, now: datetime
+    ) -> OutboxEffect:
+        if not document.automatic or counter.open_gap is not None:
+            raise ValueError("Unexpected automatic series state")
+        if counter.in_flight is not None:
+            return _defer_assignment(now)
+        if not 1 <= counter.next_number <= MAX_SEQUENTIAL:
+            return self._conflict(document, SeriesErrorCode.EXHAUSTED, now)
+        if counter.last_date and document.issue_date < counter.last_date:
+            return self._conflict(document, SeriesErrorCode.DATE_ORDER_VIOLATION, now)
+        index = document.series.number(counter.next_number)
+        if self._store.get_strong(index):
+            return _defer_assignment(now)
+        idle = counter.idle_condition()
+        guard = replace(
+            idle,
+            equal={**idle.equal, MODE: NumberingMode.AUTOMATIC},
+            absent=idle.absent | {"openGap"},
+        )
+        owner = StateChanges(assign={"documentId": document.progress.identifier})
+        return OutboxEffect(
+            (
+                StateCheck(counter.key, (guard,)),
+                StatePatch(index, owner, (ABSENT,)),
+                update_document(document, StateChanges(assign={"sequential": counter.next_number})),
+                enqueue_turn(document.progress, now),
+            )
+        )
 
     def _prepare_granted(
         self, document: SeriesDocument, counter: SeriesCounter, now: datetime, retry_at: int
@@ -179,7 +217,11 @@ class SeriesTurns:
         try:
             self._clients.profile(client)
         except AccessError as error:
-            claim = self._claims.read(document.series.claim(document.sequential))
+            claim = (
+                self._claims.read(document.series.claim(document.sequential))
+                if document.sequential
+                else None
+            )
             can_resume = (
                 claim is not None
                 and claim.get("outcome") == CLAIMED
@@ -307,12 +349,18 @@ class SeriesTurns:
         if counter.last_date is not None and document.issue_date < counter.last_date:
             return self._conflict(document, SeriesErrorCode.DATE_ORDER_VIOLATION, now)
         claimed = self._number_claimed(document)
+        numeric = f"{randbelow(NUMERIC_CODE_LIMIT):08d}"
         SeriesTurnState.apply(Transition(counter.status, SeriesTurnState.HELD), self._observer)
         stored = (
             previous
             if previous is not None
             else self._claims.reserve(
-                key, {"outcome": CLAIMED, "documentId": document.progress.identifier}
+                key,
+                {
+                    "outcome": CLAIMED,
+                    "documentId": document.progress.identifier,
+                    **({"numericCode": numeric} if document.automatic else {}),
+                },
             )
         )
         if (
@@ -320,6 +368,11 @@ class SeriesTurns:
             or stored.get("documentId") != document.progress.identifier
         ):
             return self._conflict(document, SeriesErrorCode.ALREADY_CLAIMED, now)
+        if document.automatic:
+            saved = stored.get("numericCode")
+            if not isinstance(saved, str) or not fullmatch("[0-9]{8}", saved):
+                raise ValueError("Invalid automatic claim")
+            numeric = saved
         waiting = self._gap_document(document, counter)
         reset = self._reset_gap_document(waiting, now)
         following = (waiting.progress, FiscalStatus.ORDER_HOLD) if waiting is not None else None
@@ -329,7 +382,10 @@ class SeriesTurns:
                 update_document(
                     document,
                     StateChanges(
-                        assign={"fiscalStatus": claimed, "accessKey": _access_key(document)},
+                        assign={
+                            "fiscalStatus": claimed,
+                            "accessKey": _access_key(document, numeric),
+                        },
                         remove=HOLD_FIELDS | {"errorCode"},
                     ),
                 ),
@@ -440,9 +496,13 @@ class SeriesTurns:
         )
 
 
-def _access_key(document: SeriesDocument) -> str:
+def _defer_assignment(now: datetime) -> OutboxEffect:
+    return OutboxEffect(retry_at=epoch_ms(now + timedelta(seconds=1 + randbelow(5))))
+
+
+def _access_key(document: SeriesDocument, numeric: str) -> str:
     number = InvoiceNumber(document.series, document.sequential, document.issue_date)
-    return number.access_key(f"{randbelow(NUMERIC_CODE_LIMIT):08d}")
+    return number.access_key(numeric)
 
 
 def _valid_grant(

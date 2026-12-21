@@ -41,6 +41,10 @@ class SeriesIdentity:
     def counter(self) -> StateKey:
         return StateKey(self.partition, "COUNTER")
 
+    @property
+    def numbering(self) -> StateKey:
+        return StateKey(self.partition, "NUMBERING")
+
     def number(self, sequential: int) -> StateKey:
         return StateKey(self.partition, f"NUMBER#{sequential:09d}")
 

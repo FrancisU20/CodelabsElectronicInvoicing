@@ -19,6 +19,7 @@ from invoicing.application.admission.batch_request import BatchRequest
 from invoicing.application.admission.business_reservation import BusinessReservation
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.invoice_request import InvoiceRequest
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.series_error_code import conflict_code
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
@@ -39,7 +40,16 @@ class AdmissionResolution:
         if status == FiscalStatus.ADMISSION_PENDING:
             return self._accepted(document_id)
         code = conflict_code(str(status), header.attributes.get("errorCode"))
-        return AdmissionOutcome(document_id, FiscalStatus(str(status)), error_code=code)
+        number = header.attributes.get("sequential")
+        claimed = header.attributes.get(MODE) == NumberingMode.AUTOMATIC and isinstance(
+            header.attributes.get("accessKey"), str
+        )
+        return AdmissionOutcome(
+            document_id,
+            FiscalStatus(str(status)),
+            error_code=code,
+            sequential=number if claimed and type(number) is int else None,
+        )
 
     def confirmed_header(
         self, scope: AdmissionScope, identifier: str, *, batch: bool = False

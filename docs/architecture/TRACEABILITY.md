@@ -4,6 +4,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §4.1 §7.2 §7.4 §15 ADR 014 | `InitializeSeries`, `AdmissionState`, `SeriesTurns`, `RestoreSeries` | `tests/acceptance/test_series_numbering.py` | [#259](../reports/issue-259-series-numbering.md) |
 | §4.1 §7.4 §9 §15 · ADR 015 | `M2mHandler`, `InvoiceHandler`, `read_package`, `Stage2Topology`, `blockers` | `test_invoice_pilot_checks_series_before_replay_and_revocation_before_admission`, `test_invoice_pilot_limits_writes_on_source_and_restored_table`, `test_closed_pilot_rejects_invoice_settings_on_the_live_api`, `test_invoice_pilot_requires_a_bound_api_before_io` | [#259 · C106](../reports/issue-259-pilot-opening.md) |
 | §1.1 · ADR 013 · A6 | `create_app`, `deployment_policy`, `deploy-prod.yml` | `test_certification_pilot_isolates_interactive_issuance`, `test_production_role_can_only_read_bootstrap_version`, `test_production_workflows_verify_claims_and_build_without_deploying` | [#259 · Retiro](../reports/issue-259-retire-certification.md) |
 | §9 §10.2 §11 · ADR 015 | `wire_mail`, `wire_brevo_reconciliation`, `_api_key`, `_has_contingency` | `test_pilot_balance_reads_the_same_parameter_and_rejects_a_foreign_path`, `test_pilot_loads_send_secret_only_when_fallback_is_selected`, `test_preflight_rejects_split_credentials_and_mixed_scopes`, `test_preflight_rejects_unsafe_brevo_access` | [#259 · C103](../reports/issue-259-pilot-mail.md) |
