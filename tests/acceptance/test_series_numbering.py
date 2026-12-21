@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,18 +14,26 @@ from invoicing.application.restore.erp_entry import ErpEntry
 from invoicing.application.restore.erp_series import ErpSeries
 from invoicing.application.restore.restore_series import RestoreSeries
 from invoicing.application.restore.series_evidence import SeriesEvidence
+from invoicing.application.series.change_series_numbering import ChangeSeriesNumbering
 from invoicing.application.series.numbering_mode import NumberingMode
 from invoicing.application.series.series_cut import SeriesCut
 from invoicing.application.series.series_error import SeriesError
 from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.series.series_identity import MAX_SEQUENTIAL
+from invoicing.composition import initialize_series
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.batch_row import row_document_id
+from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.precondition_failed import PreconditionFailed
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.sri_reception import SriReception
+from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_item import StateItem
+from invoicing.ports.state.state_key import StateKey
+from invoicing.ports.state.state_patch import StatePatch
 from invoicing.ports.state.state_put import StatePut
+from invoicing.ports.state.state_value import StateValue
 from tests.acceptance.test_invoice_admission import BODY, SCOPE
 from tests.acceptance.test_restore_orchestrator import RUN
 from tests.acceptance.test_series_turn import CUT, SERIES, SeriesTestRig
@@ -177,3 +186,178 @@ def test_exhausted_automatic_batch_row_is_terminal() -> None:
     assert any(
         row.attributes.get("errorCode") == SeriesErrorCode.EXHAUSTED for row in snapshot.snapshot()
     )
+
+
+@pytest.fixture
+def external() -> SeriesTestRig:
+    rig = SeriesTestRig()
+    rig.clock.advance(timedelta(hours=12))
+    rig.initializer.execute(SERIES, CUT)
+    return rig
+
+
+def _change(rig: SeriesTestRig, mode: NumberingMode, cut: SeriesCut = CUT) -> bool:
+    return ChangeSeriesNumbering(rig.state).execute(SERIES, cut, mode, "owner-approval")
+
+
+def test_converted_series_continues_from_its_cut_and_then_locks(external: SeriesTestRig) -> None:
+    assert _change(external, NumberingMode.AUTOMATIC)
+    assert external.invoice.post(SCOPE, "external-request", BODY).status_code == 400
+    document = _submit(external, "first-sale")
+    assert external.start(document) == OutboxEffectOutcome.APPLIED
+    assert external.attributes(SERIES.number(1042))["documentId"] == document
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(external, NumberingMode.EXTERNAL)
+
+
+def test_unused_series_reverts_to_the_original_counter_and_converts_again(
+    external: SeriesTestRig,
+) -> None:
+    original = external.attributes(SERIES.counter)
+    assert _change(external, NumberingMode.AUTOMATIC)
+    assert not _change(external, NumberingMode.AUTOMATIC)
+    assert external.attributes(SERIES.counter) == {**original, "numberingMode": "AUTOMATIC"}
+    assert external.attributes(SERIES.numbering) == {
+        "numberingMode": "AUTOMATIC",
+        "changeAuthorization": "owner-approval",
+    }
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        ChangeSeriesNumbering(external.state).execute(
+            SERIES, CUT, NumberingMode.AUTOMATIC, "other-approval"
+        )
+    assert _change(external, NumberingMode.EXTERNAL)
+    assert external.attributes(SERIES.counter) == original
+    assert _change(external, NumberingMode.AUTOMATIC)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"turnVersion": 1},
+        {"nextToDispatch": 1043},
+        {"frozen": True},
+        {"openGap": 1042, "gapDocumentId": "waiting"},
+        {"inFlightSeq": 1042},
+    ],
+    ids=["version", "cursor", "frozen", "gap", "turn"],
+)
+def test_used_series_cannot_change_numbering(
+    external: SeriesTestRig, changes: dict[str, StateValue]
+) -> None:
+    external.state.transact((StatePatch(SERIES.counter, StateChanges(assign=changes)),))
+    before = external.attributes(SERIES.counter)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(external, NumberingMode.AUTOMATIC)
+    assert external.attributes(SERIES.counter) == before
+
+
+@pytest.mark.parametrize(
+    "cut",
+    [
+        replace(CUT, sequential=1040),
+        replace(CUT, evidence="other-cut"),
+        replace(CUT, issue_date=CUT.issue_date and CUT.issue_date - timedelta(days=1)),
+    ],
+    ids=["sequential", "evidence", "date"],
+)
+def test_different_cut_blocks_conversion(external: SeriesTestRig, cut: SeriesCut) -> None:
+    before = external.attributes(SERIES.counter)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(external, NumberingMode.AUTOMATIC, cut)
+    assert external.attributes(SERIES.counter) == before
+
+
+def test_reserved_number_blocks_conversion(external: SeriesTestRig) -> None:
+    external.admit(1042)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(external, NumberingMode.AUTOMATIC)
+    assert external.state.get_strong(SERIES.numbering) is None
+
+
+def test_external_marker_without_authorization_blocks_conversion() -> None:
+    rig = SeriesTestRig()
+    rig.admit(1050)
+    rig.initializer.execute(SERIES, CUT)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(rig, NumberingMode.AUTOMATIC)
+
+
+@pytest.mark.parametrize("mode", list(NumberingMode))
+@pytest.mark.parametrize("changes", [{"turnVersion": 1}, {"openGap": 1042}, {"inFlightSeq": 1042}])
+def test_series_used_after_the_check_keeps_its_numbering(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, StateValue], mode: NumberingMode
+) -> None:
+    rig = SeriesTestRig()
+    source = {
+        NumberingMode.AUTOMATIC: NumberingMode.EXTERNAL,
+        NumberingMode.EXTERNAL: NumberingMode.AUTOMATIC,
+    }[mode]
+    rig.initializer.execute(SERIES, CUT, mode=source)
+    read = rig.state.get_strong
+
+    def compete(key: StateKey) -> StateItem | None:
+        found = read(key)
+        if key == SERIES.number(1042):
+            rig.state.transact((StatePatch(SERIES.counter, StateChanges(assign=changes)),))
+        return found
+
+    monkeypatch.setattr(rig.state, "get_strong", compete)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(rig, mode)
+    assert NumberingMode.read(read(SERIES.counter)) is source
+
+
+def test_reversal_reports_a_number_assigned_after_the_check(
+    monkeypatch: pytest.MonkeyPatch, automatic: SeriesTestRig
+) -> None:
+    document = _submit(automatic, "racing-sale")
+    turn = automatic.turns.load(DocumentProgress(SCOPE.target, document, 1))
+    read = automatic.state.get_strong
+    pending = [automatic.turns.prepare(turn).operations]
+
+    def compete(key: StateKey) -> StateItem | None:
+        found = read(key)
+        if key == SERIES.number(1042) and pending:
+            automatic.state.transact(pending.pop())
+        return found
+
+    monkeypatch.setattr(automatic.state, "get_strong", compete)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_REVIEW_REQUIRED):
+        _change(automatic, NumberingMode.EXTERNAL)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(automatic, NumberingMode.EXTERNAL)
+
+
+def test_numbering_change_requires_authorization_and_reports_write_conflicts(
+    external: SeriesTestRig,
+) -> None:
+    with pytest.raises(ValueError, match="Missing numbering change authorization"):
+        ChangeSeriesNumbering(external.state).execute(SERIES, CUT, NumberingMode.AUTOMATIC, " ")
+    external.arm_write_conflicts(1)
+    with pytest.raises(SeriesError, match=SeriesErrorCode.NUMBERING_LOCKED):
+        _change(external, NumberingMode.AUTOMATIC)
+    assert external.state.get_strong(SERIES.numbering) is None
+
+
+def test_administrative_entry_changes_numbering_and_rejects_unknown_options(
+    monkeypatch: pytest.MonkeyPatch, external: SeriesTestRig
+) -> None:
+    runtime = SimpleNamespace(dev=False, environment=SERIES.environment, store=external.state)
+    monkeypatch.setattr(initialize_series, "Runtime", lambda: runtime)
+    event: dict[str, JsonValue] = {
+        "seriesKey": SERIES.partition,
+        "cutSequential": CUT.sequential,
+        "cutEvidence": CUT.evidence,
+        "cutDate": "2026-12-10",
+        "numberingMode": "AUTOMATIC",
+    }
+    change: dict[str, JsonValue] = {
+        **event,
+        "operation": "change_numbering",
+        "authorization": "owner-approval",
+    }
+    with pytest.raises(SeriesError, match=SeriesErrorCode.ALREADY_INITIALIZED):
+        initialize_series.handler(event, None)
+    with pytest.raises(ValueError, match="Invalid series operation"):
+        initialize_series.handler({**change, "reason": "unexpected"}, None)
+    assert initialize_series.handler(change, None) == {"changed": True}

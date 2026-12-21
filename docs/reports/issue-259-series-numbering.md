@@ -26,6 +26,20 @@ P-14 parcial. También se cubren alta externa previa al contador, mezcla de moda
 - `fab guard --target origin/dev` sin hallazgos. QA con `pytest -m "not integration"` aprobó 1939 pruebas.
 - Síntesis aislada de dev comparada con CloudFormation. La base conserva 12 recursos y Stage 2 conserva 199. Solo cambia Code en 17 funciones.
 
+## Aceptación en dev
+
+El 21 de diciembre de 2026 se desplegó `f14f2ec` en Stage 2 de dev-celcer. Los eventos de CloudFormation registran solo las 17 funciones. La serie 001-996 tipo 01 no tenía filas ni versiones de claims y se inicializó en `AUTOMATIC` con corte cero.
+
+| Control | Observado |
+|---|---|
+| Admisión y repetición | Dos respuestas 202 para la misma clave y cuerpo, un solo documento. La segunda con `Idempotent-Replay` |
+| Número | 000000001, ausente en `ACCEPTED` y visible desde `NUMBER_CLAIMED`. Un claim con el código numérico de la clave |
+| SRI | Un intento `RECIBIDA` y autorización observada a los 29,1 s del envío |
+| Evidencia | Firma y XSD válidos. El comprobante autorizado coincide con el firmado. RIDE descargado por la API |
+| Cierre | Siguiente número 2, turno libre, colas vacías, 41 alarmas en OK, cero errores de Lambda. Sin correo |
+
+Una factura acredita el flujo funcional. La concurrencia, el agotamiento y la recuperación conservan su evidencia local.
+
 ## Desviaciones de la arquitectura
 ADR 014 actualizado para permitir un único numerador por serie a elección del titular. Se conserva el turno único. Una revocación posterior a la reserva y anterior al claim requiere conciliación y mantiene bloqueada la serie según el procedimiento de dev. El alta exige verificar ausencia de trabajo histórico previo al marcador de modalidad.
 
@@ -33,4 +47,4 @@ ADR 014 actualizado para permitir un único numerador por serie a elección del 
 Ninguna para una serie nueva en dev.
 
 ## Pendiente para Francisco
-La aceptación real en Celcer se verifica tras el despliegue de dev. La transición de una serie productiva preexistente y la apertura fiscal quedan fuera del despliegue de dev.
+La aceptación en Celcer quedó verificada. La transición de una serie productiva preexistente y la apertura fiscal quedan fuera del despliegue de dev.
