@@ -5,8 +5,9 @@ import pytest
 from reportlab import rl_config
 from reportlab.lib.rl_accel import escapePDF
 
-from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
+from invoicing.adapters.ride.branded_invoice_layout import DETAIL_WIDTHS, BrandedInvoiceLayout
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
+from invoicing.adapters.ride.ride_grid import AMOUNT, paragraph
 from invoicing.adapters.signing.sri_invoice_xml import SriInvoiceXml
 from invoicing.application.series.invoice_number import InvoiceNumber
 from invoicing.domain.document_family import DocumentFamily
@@ -73,3 +74,11 @@ def test_branded_withholding_repeats_support_on_each_page() -> None:
             content, authorization_number=key, authorization_timestamp="10/12/2026 10:30:00"
         )
     assert pdf.count(b"001001000000001") == len(findall(rb"/Type /Page\b", pdf)) >= 2
+
+
+@pytest.mark.arch("§9 §10.5")
+def test_branded_detail_keeps_a_four_digit_quantity_on_one_line() -> None:
+    quantity = paragraph("1000.000000", AMOUNT)
+    horizontal_padding = 12
+    _, height = quantity.wrap(DETAIL_WIDTHS[3] - horizontal_padding, 100)
+    assert height == AMOUNT.leading
