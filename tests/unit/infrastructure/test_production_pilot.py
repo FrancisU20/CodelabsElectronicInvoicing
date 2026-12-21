@@ -153,3 +153,17 @@ def test_preflight_rejects_missing_operating_controls(
     )
     del function["Environment"]["Variables"][setting]
     assert blocker in blockers(Template.from_json(template))
+
+
+def test_preflight_rejects_a_publisher_without_pending_intents(pilot_targets: Targets) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production").to_json()
+    mapping = next(
+        entry["Properties"]
+        for entry in template["Resources"].values()
+        if "FilterCriteria" in entry.get("Properties", {})
+    )
+    filters = mapping["FilterCriteria"]["Filters"]
+    mapping["FilterCriteria"]["Filters"] = [
+        rule for rule in filters if "INTENT#" not in rule["Pattern"]
+    ]
+    assert "outbox-publisher" in blockers(Template.from_json(template))

@@ -1,6 +1,8 @@
+from collections.abc import Mapping
 from hashlib import sha256
 from json import loads
 
+from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.restore.rehearsal_binding import REHEARSAL_PREFIX, RehearsalBinding
 from invoicing.application.restore.switch_package import (
     PILOT_GENERATION,
@@ -11,6 +13,7 @@ from invoicing.application.restore.switch_package import (
     pilot_worker_generation,
 )
 from invoicing.domain.hashing.canonical_json import JsonValue, json_object
+from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, BulkRecoveryGroups
 
 FUNCTION = "AWS::Lambda::Function"
@@ -19,6 +22,41 @@ STATELESS = frozenset({"ride-generator", "client-codelabs"})
 TABLE = "STATE_TABLE"
 STREAM_START = "TRIM_HORIZON"
 PARTIAL_FAILURES = "ReportBatchItemFailures"
+
+
+def pending_intent_pattern() -> dict[str, JsonValue]:
+    return {
+        "dynamodb": {
+            "Keys": {"SK": {"S": [{"prefix": INTENT_PREFIX}]}},
+            "NewImage": {"state": {"S": [IntentStatus.PENDING]}},
+        }
+    }
+
+
+def pilot_stream_matches(mapping: Mapping[str, object]) -> bool:
+    if (
+        mapping.get("StartingPosition") != STREAM_START
+        or mapping.get("FunctionResponseTypes") != [PARTIAL_FAILURES]
+        or mapping.get("FilterCriteriaError")
+    ):
+        return False
+    match mapping.get("FilterCriteria"):
+        case {"Filters": list(filters)}:
+            try:
+                patterns = [_filter_pattern(rule) for rule in filters]
+            except ValueError:
+                return False
+            return pending_intent_pattern() in patterns
+        case _:
+            return False
+
+
+def _filter_pattern(rule: object) -> dict[str, JsonValue]:
+    match rule:
+        case {"Pattern": str(pattern)}:
+            return _mapping(loads(pattern, object_pairs_hook=json_object))
+        case _:
+            raise ValueError("Unreadable stream filter")
 
 
 def read_package(
@@ -59,6 +97,8 @@ def read_package(
     if prefix == REHEARSAL_PREFIX and binding is None:
         raise ValueError("Missing rehearsal binding")
     issuer, generation = _pilot_binding(definitions, publisher, streams[0]["EventSourceArn"])
+    if issuer and (streams[0].get("Enabled") is not True or not pilot_stream_matches(streams[0])):
+        raise ValueError("Invalid pilot stream mapping")
     return SwitchPackage(
         sha256(template).hexdigest(), stateful, unbound, binding, issuer, generation
     )

@@ -1,6 +1,6 @@
 from dataclasses import replace
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 from unittest.mock import Mock
 
 import pytest
@@ -12,6 +12,7 @@ from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.composition.dev_celcer import BULK_RECOVERY_GROUPS
 from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM
 from invoicing.composition.runtime import REHEARSAL_SETTINGS
+from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.services.ingress_mode import IngressMode
 
 pytestmark = pytest.mark.arch("§7.4 §17 P-12")
@@ -40,10 +41,28 @@ INVENTORY = SwitchInventory(
 )
 
 
+PILOT_SETTINGS = {
+    PILOT_ISSUER: ISSUER,
+    BULK_RECOVERY_GROUPS: GROUPS,
+    PILOT_GENERATION: "8",
+    "FISCAL_ENVIRONMENT": "PRODUCTION",
+    "DEPLOYMENT_ENVIRONMENT": "production",
+}
+
+
+def _publisher_mapping() -> dict[str, JsonValue]:
+    intent = {"SK": {"S": [{"prefix": "INTENT#"}]}}
+    pending = {"state": {"S": ["PENDING"]}}
+    pattern = dumps({"dynamodb": {"NewImage": pending, "Keys": intent}})
+    return {
+        "StartingPosition": "TRIM_HORIZON",
+        "FunctionResponseTypes": ["ReportBatchItemFailures"],
+        "FilterCriteria": {"Filters": [{"Pattern": pattern}]},
+    }
+
+
 def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
-    settings = (
-        {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS, PILOT_GENERATION: "8"} if pilot else {}
-    )
+    settings = PILOT_SETTINGS if pilot else {}
     stream = {"Fn::ImportValue": "SourceStreamArn"}
     functions = {
         name: {
@@ -66,6 +85,7 @@ def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
     mapping = {
         "Type": MAPPING,
         "Properties": {
+            **(_publisher_mapping() | {"Enabled": True} if pilot else {}),
             "FunctionName": {"Ref": consumer},
             "EventSourceArn": stream,
         },
@@ -73,7 +93,7 @@ def _template(consumer: str = PUBLISHER, *, pilot: bool = False) -> bytes:
     return dumps({"Resources": {**functions, "mapping": mapping}}).encode()
 
 
-def _functions(names: tuple[str, ...], stream: str) -> Mock:
+def _functions(names: tuple[str, ...], stream: str, *, pilot: bool = False) -> Mock:
     client = Mock()
     functions = Mock()
     functions.paginate.return_value = [
@@ -85,7 +105,12 @@ def _functions(names: tuple[str, ...], stream: str) -> Mock:
         {"EventSourceMappings": []},
         {
             "EventSourceMappings": [
-                {"EventSourceArn": stream, "FunctionArn": PREFIX + PUBLISHER, "State": "Enabled"}
+                {
+                    "EventSourceArn": stream,
+                    "FunctionArn": PREFIX + PUBLISHER,
+                    "State": "Enabled",
+                    **(_publisher_mapping() if pilot else {}),
+                }
             ]
         },
     ]
@@ -103,7 +128,11 @@ def _functions(names: tuple[str, ...], stream: str) -> Mock:
             "Environment": {
                 "Variables": {}
                 if name == PREFIX + "ride-generator"
-                else {TABLE: DESTINATION, GENERATION: "8"}
+                else {
+                    TABLE: DESTINATION,
+                    **(PILOT_SETTINGS if pilot else {GENERATION: "8"}),
+                    **({PILOT_STREAM: stream} if pilot and name == PREFIX + PUBLISHER else {}),
+                }
             },
         }
         for name in names
@@ -236,20 +265,15 @@ def test_stateless_published_version_requires_qualified_read() -> None:
         {BULK_RECOVERY_GROUPS: None},
         *({setting: "8"} for setting in sorted(REHEARSAL_SETTINGS)),
         {PILOT_GENERATION: "7"},
+        {"FISCAL_ENVIRONMENT": "CERTIFICATION"},
+        {"DEPLOYMENT_ENVIRONMENT": "dev-celcer"},
     ],
 )
 def test_pilot_topology_verifies_the_approved_route(drift: dict[str, str | None]) -> None:
-    client = _functions(FUNCTIONS, STREAM)
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
     workers = list(client.get_function_configuration.side_effect)
-    settings = {PILOT_ISSUER: ISSUER, BULK_RECOVERY_GROUPS: GROUPS, PILOT_GENERATION: "8"}
-    workers = [
-        {**worker, "Environment": {"Variables": worker["Environment"]["Variables"] | settings}}
-        if worker["FunctionName"] in FUNCTIONS[:-1]
-        else worker
-        for worker in workers
-    ]
     publisher = workers[WORKERS.index(PUBLISHER)]["Environment"]
-    current = publisher["Variables"] | {PILOT_STREAM: STREAM}
+    current = publisher["Variables"]
     publisher["Variables"] = {
         key: value for key, value in (current | drift).items() if value is not None
     }
@@ -271,3 +295,29 @@ def test_pilot_package_rejects_a_substitute_generation_key_and_rebound_inventory
     changed = replace(INVENTORY, routes=routes, streams=((STREAM, routes[-1]),))
     with pytest.raises(ValueError, match="pilot worker generation"):
         package.require_routes(changed)
+
+
+@pytest.mark.parametrize(
+    "drift",
+    [
+        {"StartingPosition": "LATEST"},
+        {"FunctionResponseTypes": []},
+        {"FilterCriteria": {"Filters": [{"Pattern": '{"dynamodb":{"Keys":{}}}'}]}},
+        {"FilterCriteria": {"Filters": [{"Pattern": "{"}]}},
+    ],
+)
+def test_pilot_package_rejects_an_incomplete_publisher(drift: dict[str, JsonValue]) -> None:
+    template = loads(_template(pilot=True))
+    template["Resources"]["mapping"]["Properties"].update(drift)
+    with pytest.raises(ValueError, match="pilot"):
+        read_package(dumps(template).encode(), PREFIX)
+
+
+def test_pilot_topology_rejects_filter_loss_after_package_approval() -> None:
+    package = read_package(_template(pilot=True), PREFIX)
+    client = _functions(FUNCTIONS, STREAM, pilot=True)
+    pages = client.get_paginator("list_event_source_mappings").paginate.return_value
+    del pages[1]["EventSourceMappings"][0]["FilterCriteria"]
+    topology = Stage2Topology(client, lambda: FUNCTIONS, PREFIX)
+    with pytest.raises(ValueError, match="live stream mapping"):
+        topology.verify(package, SOURCE, INVENTORY, PILOT_GENERATION)

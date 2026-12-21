@@ -8,7 +8,9 @@ from invoicing.application.restore.rehearsal_binding import (
     RehearsalBinding,
 )
 from invoicing.application.restore.switch_inventory import SWEEPER, SwitchInventory
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
+PRODUCTION = "production"
 PUBLISHER = "outbox-publisher"
 PILOT_ISSUER = "PRODUCTION_PILOT_ISSUER"
 PILOT_STREAM = "PRODUCTION_PILOT_STREAM"
@@ -21,7 +23,9 @@ REHEARSAL_KEYS = frozenset(
 def pilot_worker_generation(settings: Mapping[str, object]) -> int | None:
     value = settings.get(PILOT_GENERATION)
     if (
-        REHEARSAL_KEYS.intersection(settings)
+        settings.get("FISCAL_ENVIRONMENT") != FiscalEnvironment.PRODUCTION
+        or settings.get("DEPLOYMENT_ENVIRONMENT") != PRODUCTION
+        or REHEARSAL_KEYS.intersection(settings)
         or not isinstance(value, str)
         or not fullmatch("[1-9][0-9]*", value)
     ):

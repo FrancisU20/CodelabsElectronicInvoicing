@@ -3,7 +3,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from invoicing.adapters.recovery.stage2_package import PARTIAL_FAILURES, STREAM_START, TABLE
+from invoicing.adapters.recovery.stage2_package import (
+    PARTIAL_FAILURES,
+    STREAM_START,
+    TABLE,
+    pilot_stream_matches,
+)
 from invoicing.application.restore.rehearsal_binding import (
     REHEARSAL_PREFIX,
     RehearsalBinding,
@@ -57,8 +62,7 @@ class Stage2Topology:
         functions = self._require_functions(source, inventory, generation_key, package)
         publisher = functions[self.prefix + PUBLISHER]
         consumers = tuple(functions[name] for name in stack_functions) if package.binding else ()
-        queue_prefix = package.binding.queue_prefix if package.binding else ""
-        self._require_mapping(stream, publisher, consumers, queue_prefix)
+        self._require_mapping(stream, publisher, consumers, package)
 
     def _revisions(self, names: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
         revisions = tuple(
@@ -156,8 +160,9 @@ class Stage2Topology:
         binding.require_worker(name.removeprefix(self.prefix), variables)
 
     def _require_mapping(
-        self, stream: str, publisher: str, consumers: tuple[str, ...], queue_prefix: str
+        self, stream: str, publisher: str, consumers: tuple[str, ...], package: SwitchPackage
     ) -> None:
+        queue_prefix = package.binding.queue_prefix if package.binding else ""
         watched = consumers or (publisher,)
         qualified = tuple(consumer + ":" for consumer in watched)
         matches = [
@@ -165,12 +170,7 @@ class Stage2Topology:
                 entry.get("EventSourceArn"),
                 entry.get("FunctionArn"),
                 entry.get("State"),
-                not consumers
-                or (
-                    entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
-                    and entry.get("StartingPosition") == STREAM_START
-                    and not _failure_destination(entry)
-                ),
+                _mapping_matches(entry, package),
             )
             for page in self.functions.get_paginator("list_event_source_mappings").paginate()
             for entry in page["EventSourceMappings"]
@@ -187,6 +187,18 @@ class Stage2Topology:
         ]
         if matches != [(stream, publisher, "Enabled", True)]:
             raise ValueError("Unexpected live stream mapping")
+
+
+def _mapping_matches(
+    entry: "EventSourceMappingConfigurationTypeDef", package: SwitchPackage
+) -> bool:
+    if package.pilot_issuer:
+        return pilot_stream_matches(entry)
+    return not package.binding or (
+        entry.get("FunctionResponseTypes") == [PARTIAL_FAILURES]
+        and entry.get("StartingPosition") == STREAM_START
+        and not _failure_destination(entry)
+    )
 
 
 def _require_pilot_route(

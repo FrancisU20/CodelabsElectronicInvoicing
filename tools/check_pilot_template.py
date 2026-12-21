@@ -10,6 +10,7 @@ from infra.pilot_api import BREVO_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
 from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
+from invoicing.adapters.recovery.stage2_package import pilot_stream_matches
 from invoicing.application.restore.switch_package import PUBLISHER, pilot_worker_generation
 from invoicing.composition.brevo_reconcile import API_KEY_SETTING
 from invoicing.composition.production_pilot import (
@@ -61,7 +62,9 @@ def _mapped(template: Template, name: str, worker: str) -> bool:
         variables = template.find_resources(FUNCTION)[worker]["Properties"]["Environment"][
             "Variables"
         ]
-        if PILOT_ISSUER in variables and variables.get(PILOT_STREAM) != origin:
+        if PILOT_ISSUER in variables and (
+            variables.get(PILOT_STREAM) != origin or not pilot_stream_matches(properties)
+        ):
             return False
         match origin:
             case {"Fn::ImportValue": str(stream)}:

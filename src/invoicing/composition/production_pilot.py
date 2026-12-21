@@ -8,9 +8,8 @@ from invoicing.application.delivery.dev_ses_settings import (
 from invoicing.application.restore.switch_package import PILOT_GENERATION, pilot_worker_generation
 from invoicing.application.restore.switch_package import PILOT_ISSUER as PILOT_ISSUER
 from invoicing.application.restore.switch_package import PILOT_STREAM as PILOT_STREAM
-from invoicing.ports.services.fiscal_environment import FiscalEnvironment
+from invoicing.application.restore.switch_package import PRODUCTION as PRODUCTION
 
-PRODUCTION = "production"
 PUBLISHER_TENANT = "PUBLISHER_TENANT"
 SES_SENDER = "PILOT_SES_SENDER"
 SES_CONFIGURATION = "PILOT_SES_CONFIGURATION_SET"
@@ -41,8 +40,6 @@ def require_pilot(settings: Mapping[str, str]) -> None:
         return
     if (
         pilot_worker_generation(settings) is None
-        or settings["DEPLOYMENT_ENVIRONMENT"] != PRODUCTION
-        or settings["FISCAL_ENVIRONMENT"] != FiscalEnvironment.PRODUCTION
         or EXCLUDED.intersection(settings)
         or not fullmatch("[A-Za-z0-9_-]{1,80}", settings[PILOT_ISSUER])
         or not fullmatch("[0-9]{12}", settings["DEPLOYMENT_ACCOUNT"])

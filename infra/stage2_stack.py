@@ -41,9 +41,9 @@ from infra.stage2_permissions import (
 from infra.stage2_queues import dead_letter_queue, wire_queues
 from infra.stage2_target import Stage2Target
 from infra.storage_kind import StorageKind
+from invoicing.adapters.recovery.stage2_package import pending_intent_pattern
 from invoicing.application.delivery.ride_request import RIDE_GENERATOR_ARN
 from invoicing.application.feed.pending_feed import GROUP, PARTITION
-from invoicing.application.outbox.outbox_intent import INTENT_PREFIX
 from invoicing.application.restore.switch_package import PILOT_GENERATION
 from invoicing.application.templates.publisher_settings import PUBLISHER_ISSUER, PUBLISHER_ROLE
 from invoicing.application.templates.template_scope import TemplateScope
@@ -52,7 +52,6 @@ from invoicing.composition.outbox import STREAM_METRIC_STATES
 from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM, PUBLISHER_TENANT
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
-from invoicing.domain.states.intent_status import IntentStatus
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
@@ -334,15 +333,13 @@ class Stage2Stack(Stack):
 
 
 def _publisher_filters() -> list[Mapping[str, str]]:
-    intent = {"SK": {"S": lambda_.FilterRule.begins_with(INTENT_PREFIX)}}
     group = {
         "PK": {"S": lambda_.FilterRule.begins_with(PARTITION)},
         "SK": {"S": lambda_.FilterRule.begins_with(GROUP)},
     }
-    pending = {"state": {"S": [IntentStatus.PENDING]}}
     observed = {"S": sorted(STREAM_METRIC_STATES)}
     return [
-        lambda_.FilterCriteria.filter({"dynamodb": {"Keys": intent, "NewImage": pending}}),
+        lambda_.FilterCriteria.filter(pending_intent_pattern()),
         lambda_.FilterCriteria.filter({"dynamodb": {"Keys": group}}),
         lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"fiscalStatus": observed}}}),
         lambda_.FilterCriteria.filter({"dynamodb": {"NewImage": {"status": observed}}}),
