@@ -150,7 +150,12 @@ def test_brevo_preserves_the_rendered_notice() -> None:
     assert outcome.status == EmailSendStatus.ACCEPTED
 
 
-def test_pilot_retries_foreign_intent_without_blocking_its_neighbor() -> None:
+@pytest.mark.parametrize(
+    "stored_issuer", ["other", None, ISSUER], ids=["foreign", "missing", "mismatch"]
+)
+def test_pilot_retries_foreign_intent_without_blocking_its_neighbor(
+    stored_issuer: str | None,
+) -> None:
     settings = _bindings("authorization-poller")
     source = f"arn:aws:sqs:{REGION}:{ACCOUNT}:{settings['AWS_LAMBDA_FUNCTION_NAME']}"
     with patch("invoicing.composition.runtime.Session"):
@@ -162,11 +167,12 @@ def test_pilot_retries_foreign_intent_without_blocking_its_neighbor() -> None:
     store = Mock()
     runtime.store = store
     runtime.observer = Mock()
-    store.get_strong.side_effect = [
+    intents = [
         StateItem(
             StateKey("DOC#" + message["resourceId"], "INTENT#" + message["intentId"]),
             {
                 **message,
+                "issuerId": ISSUER if message["issuerId"] == ISSUER else stored_issuer,
                 "state": IntentStatus.PUBLISHED,
                 "revision": 1,
                 "version": 1,
@@ -174,7 +180,9 @@ def test_pilot_retries_foreign_intent_without_blocking_its_neighbor() -> None:
             },
         )
         for message in messages
+        if message["issuerId"] == ISSUER or stored_issuer is not None
     ]
+    store.get_strong.side_effect = {intent.key: intent for intent in intents}.get
     process = Mock()
     process.return_value = OutboxEffectOutcome.APPLIED
     failures = consume(
@@ -191,6 +199,8 @@ def test_pilot_retries_foreign_intent_without_blocking_its_neighbor() -> None:
     assert failures == {"batchItemFailures": [{"itemIdentifier": "other"}]}
     process.assert_called_once()
     assert process.call_args.args[0].message.issuer_id == ISSUER
+    store.get_strong.assert_called_once_with(StateKey("DOC#" + ISSUER, "INTENT#" + ISSUER))
+    runtime.observer.increment.assert_called_once_with("IntentConsumerFailure")
 
 
 @pytest.mark.parametrize("group", [None, 1])

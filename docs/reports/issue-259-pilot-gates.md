@@ -255,6 +255,14 @@ En [las pruebas de referencias](../../tests/acceptance/test_restore_references.p
 
 En el árbol integrado también se contrastaron en memoria la colisión y el abandono en tres canales (P-02), la entrega incierta, la cola de fallos y la caducidad (P-03), la competencia por el turno (P-05), las cuatro vías de repetición (P-09) y las barreras de reapertura (P-12). El alcance físico de los dos PITR sigue siendo el descrito en C087–C089. La corrección requiere revisión sobre la versión que se integre. C104 sigue parcial y C106 continúa pendiente.
 
+### Aislamiento de mensajes del piloto
+
+En `55cca0f` el [consumidor de intenciones](../../src/invoicing/composition/intent_batch.py) consultaba la tabla antes de verificar el emisor del mensaje. Si la fila faltaba o pertenecía a otro emisor, aceptaba el registro como ignorado. El registro válido del mismo lote avanzaba. No se observó un efecto ajeno, pero faltaban el fallo individual y su métrica.
+
+El consumidor aplica la restricción de emisor del [ADR 015](../architecture/decisions/production_pilot.md) antes de resolver la clave. Conserva la validación de la intención almacenada antes de ejecutar el efecto. El rechazo usa la respuesta parcial de SQS y la métrica `IntentConsumerFailure`. El número de reintentos y el paso a la cola de errores siguen la política de la cola de origen. La validación no introduce restricciones de emisor en los ambientes sin el perfil de piloto.
+
+La [prueba del lote mixto](../../tests/unit/composition/test_pilot_bindings.py) cubre la fila ajena, ausente y discordante. En los tres casos se comprueba que solo se consulta y procesa el documento permitido y que solo el identificador ajeno aparece entre los fallos. La prueba genérica de [mensajes discordantes](../../tests/unit/composition/test_intent_batch.py) conserva el comportamiento anterior. El alcance es local. La comprobación de las políticas de cola del despliegue pertenece a C105.
+
 ## Preguntas para el arquitecto
 
 El [ADR 015](../architecture/decisions/production_pilot.md) recoge la custodia exclusiva de Codelabs y el contrato de generación. Las pruebas aisladas no autorizan la emisión. Quedan abiertos C082, C090, C103, C104, C105 y C106.
