@@ -18,6 +18,7 @@ from invoicing.composition.production_pilot import (
     BREVO_PARAMETER,
     BREVO_SEND_KEY,
     PILOT_ISSUER,
+    PILOT_READER,
     PILOT_STREAM,
     SES_CONFIGURATION,
     SES_SENDER,
@@ -424,6 +425,23 @@ def _valid_pilot_route(template: Template) -> bool:
     return package.pilot is not None
 
 
+def _has_certificate_reader(template: Template) -> bool:
+    signer = _worker(template, "signer")
+    readers = [
+        logical
+        for logical in template.find_resources("AWS::IAM::Role")
+        if fullmatch(r"ScopedCertificateReader[A-F0-9]{8}", logical)
+    ]
+    if signer is None or len(readers) != 1:
+        return False
+    variables: dict[str, JsonValue] = template.find_resources(FUNCTION)[signer]["Properties"][
+        "Environment"
+    ]["Variables"]
+    return variables.get(PILOT_READER) == {"Ref": readers[0]} and variables.get(
+        "CERTIFICATE_ROLE"
+    ) == {"Fn::GetAtt": [readers[0], "Arn"]}
+
+
 def blockers(template: Template) -> tuple[str, ...]:
     missing = [
         name for name in ("api", "signer", CUSTODY.component) if _worker(template, name) is None
@@ -433,6 +451,7 @@ def blockers(template: Template) -> tuple[str, ...]:
         "erp-audience": _has_audience(template),
         "pilot-issuer": not _prepared(template) or _same_issuer(template),
         "pilot-route": not _prepared(template) or _valid_pilot_route(template),
+        "certificate-reader": not _prepared(template) or _has_certificate_reader(template),
         "mail-contingency": _has_contingency(template),
     }
     closed = ("erp-write-closed",) if _prepared(template) else ()

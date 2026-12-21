@@ -61,3 +61,7 @@ Antes de enviar se registran atómicamente intento, marcador y referencia vencib
 El calendario revisa hasta 12 referencias por minuto con 35 segundos de presupuesto para iniciar consultas y tres páginas de 100 por mensaje. Primera lectura al minuto, luego cada cinco minutos durante la primera hora y cada seis horas hasta completar 88 días para captar quejas. La consulta incluye 90 días. Se reserva margen para cambios de día y demoras. Si se pierde la ventana, el intento requiere revisión. Se aplica espera progresiva entre dos y 64 minutos ante fallos. El horizonte y la capacidad son decisiones para el piloto y requieren revisión antes de escalar. No garantizan detectar quejas posteriores.
 
 Antes de volver a la versión anterior, cerrar ambos envíos, drenar consultas y conservar el índice y el diario para reanudarlos. Al restaurar se mantienen C1, C2 y las listas de bloqueados de §10.4.
+
+## Lector del certificado
+
+El firmante del piloto recibe el nombre físico mediante `Ref` y el ARN mediante `Fn::GetAtt` del mismo rol `ScopedCertificateReader`. La verificación de la plantilla exige ambas referencias al lector de la pila. En ejecución se comprueba el ARN completo con la cuenta del despliegue y el nombre resuelto. Las políticas de STS limitan el destino al ARN aprovisionado y conservan la etiqueta de emisor. No se deduce el nombre físico a partir del nombre de la pila. Celcer mantiene su lector fijo.

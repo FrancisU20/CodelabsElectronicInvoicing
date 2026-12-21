@@ -3,7 +3,12 @@ from json import loads
 from re import fullmatch
 
 from invoicing.application.restore.switch_package import PUBLISHER
-from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM, require_pilot
+from invoicing.composition.production_pilot import (
+    PILOT_ISSUER,
+    PILOT_READER,
+    PILOT_STREAM,
+    require_pilot,
+)
 from invoicing.composition.production_pilot import PREFIX as PRODUCTION_PREFIX
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import CONSUMER_QUEUES, queue_url
@@ -79,7 +84,13 @@ def _require_resources(settings: Mapping[str, str], prefix: str) -> None:
 
 def _signing_matches(settings: Mapping[str, str], region: str, account: str, prefix: str) -> bool:
     component = settings["AWS_LAMBDA_FUNCTION_NAME"].removeprefix(prefix)
-    bindings = {"CERTIFICATE_BUCKET", "CERTIFICATE_KEY", "CERTIFICATE_ROLE", "SIGNER_ARN"}
+    bindings = {
+        PILOT_READER,
+        "CERTIFICATE_BUCKET",
+        "CERTIFICATE_KEY",
+        "CERTIFICATE_ROLE",
+        "SIGNER_ARN",
+    }
     actual = {key: settings[key] for key in bindings if key in settings}
     expected: dict[str, str] = {}
     if component in {"issue-interactive", "issue-bulk", "custody"}:
@@ -89,11 +100,11 @@ def _signing_matches(settings: Mapping[str, str], region: str, account: str, pre
     if component == "signer":
         role = f"arn:aws:iam::{account}:role/{READER_NAME}"
         if prefix == PRODUCTION_PREFIX:
-            role = settings.get("CERTIFICATE_ROLE", "")
-            if not fullmatch(
-                f"arn:aws:iam::{account}:role/invoicing-production-stage2-[A-Za-z0-9-]+", role
-            ):
+            reader = settings.get(PILOT_READER, "")
+            if not fullmatch(r"[A-Za-z0-9_+=,.@-]{1,64}", reader):
                 return False
+            expected[PILOT_READER] = reader
+            role = f"arn:aws:iam::{account}:role/{reader}"
         expected["CERTIFICATE_ROLE"] = role
     if component == "custody":
         key = settings.get("CERTIFICATE_KEY", "")

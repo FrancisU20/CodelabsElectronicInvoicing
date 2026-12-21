@@ -10,6 +10,7 @@ from invoicing.application.restore.switch_package import PILOT_ISSUER as PILOT_I
 from invoicing.application.restore.switch_package import PILOT_STREAM as PILOT_STREAM
 from invoicing.application.restore.switch_package import PRODUCTION as PRODUCTION
 
+PILOT_READER = "PRODUCTION_PILOT_CERTIFICATE_READER"
 PUBLISHER_TENANT = "PUBLISHER_TENANT"
 SES_SENDER = "PILOT_SES_SENDER"
 SES_CONFIGURATION = "PILOT_SES_CONFIGURATION_SET"
@@ -19,6 +20,7 @@ TABLE = f"invoicing-{PRODUCTION}"
 PREFIX = f"{TABLE}-"
 PILOT_SETTINGS = {
     *PILOT_WRITER_KEYS,
+    PILOT_READER,
     PILOT_STREAM,
     SES_CONFIGURATION,
     SES_SENDER,
