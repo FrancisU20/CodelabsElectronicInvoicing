@@ -48,13 +48,14 @@ INVOICE_READS = {
 INVOICE_WRITES = {
     "dynamodb:PutItem": (
         "DOC#*",
+        "BATCH#*",
         "ADMISSION#*",
         PILOT_BUSINESS,
         *PILOT_SERIES,
         PILOT_FEED,
         "IDEM#*",
     ),
-    "dynamodb:UpdateItem": ("DOC#*", "ADMISSION#*", PILOT_BUSINESS, PILOT_FEED),
+    "dynamodb:UpdateItem": ("DOC#*", "BATCH#*", "ADMISSION#*", PILOT_BUSINESS, PILOT_FEED),
     CHECK: (f"ISSUER#{APPROVED_ISSUER}", "DOC#*"),
 }
 JOURNAL_WRITES = {

@@ -51,6 +51,11 @@ INVOICE_ROUTES = frozenset(
     {
         "POST /v1/issuers/{issuerId}/invoices",
         "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/issuers/{issuerId}/debit-notes",
+        "POST /v1/issuers/{issuerId}/purchase-settlements",
+        "POST /v1/issuers/{issuerId}/waybills",
+        "POST /v1/issuers/{issuerId}/withholding-certificates",
+        f"POST /v1/issuers/{{issuerId}}/{BATCHES}",
         "POST /v1/documents/{documentId}/corrections",
         "POST /v1/documents/{documentId}/deliveries",
         "POST /v1/documents/{documentId}/cancellation-requests",

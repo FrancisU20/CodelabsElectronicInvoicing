@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from contextlib import suppress
+from datetime import date
 from secrets import randbits
 
 from invoicing.application.admission.admission_activator import AFTER_ACTIVATION as AFTER_ACTIVATION
@@ -11,7 +12,6 @@ from invoicing.application.admission.admission_error import (
     IN_PROGRESS,
     INVALID_REQUEST,
     KEY_REUSED,
-    PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED,
     UNAVAILABLE,
     AdmissionError,
 )
@@ -29,7 +29,6 @@ from invoicing.application.admission.credit_note_limit import NoteReservation
 from invoicing.application.admission.custody_guard import custody_guard
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.family_gate import (
-    environment_allows_family,
     require_family_enabled,
 )
 from invoicing.application.admission.invoice_request import InvoiceRequest
@@ -119,8 +118,6 @@ class AdmissionService:
         *,
         before_anchor: Callable[[InvoiceRequest], None] | None = None,
     ) -> AdmissionOutcome:
-        if not environment_allows_family(request.family, request.scope.environment):
-            raise AdmissionError(PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED)
         try:
             reserved = self.reserve(request, before_anchor)
             if isinstance(reserved, AdmissionOutcome):
@@ -195,6 +192,7 @@ class AdmissionService:
         limit = None
         if isinstance(request, InvoiceRequest):
             request, limit = self._prepare_invoice(request, before_anchor)
+            self._require_date_order(request)
         identifier = (
             request.correction.document_id
             if isinstance(request, InvoiceRequest) and request.correction is not None
@@ -242,6 +240,15 @@ class AdmissionService:
             before_anchor(request)
         return request, limit
 
+    def _require_date_order(self, request: InvoiceRequest) -> None:
+        number = request.number
+        if request.correction is not None or number.sequential is None:
+            return
+        counter = self._store.get_strong(number.series.counter)
+        latest = counter.attributes.get("lastDispatchedDate") if counter else None
+        if isinstance(latest, str) and number.issue_date < date.fromisoformat(latest):
+            raise AdmissionError(SeriesErrorCode.DATE_ORDER_VIOLATION)
+
     def _require_numbering(self, request: InvoiceRequest) -> None:
         number = request.number
         if request.correction:
@@ -267,7 +274,7 @@ class AdmissionService:
 
     def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
-        require_family_enabled(profile, request.family, request.scope.environment)
+        require_family_enabled(profile, request.family)
         if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
             raise AdmissionError(INVALID_REQUEST)
 

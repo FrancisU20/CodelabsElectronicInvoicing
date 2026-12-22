@@ -12,7 +12,6 @@ from invoicing.application.admission.invoice_request import InvoiceRequest
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import PayloadValue
 from invoicing.domain.hashing.payload_hash import payload_hash
-from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_key import StateKey
 from tests.acceptance.test_invoice_admission import BODY, SCOPE
@@ -91,17 +90,13 @@ def test_batch_enforces_family_gate_before_reading_rows(family: DocumentFamily) 
     assert rejected.value.code == FAMILY_GATES[family][1]
 
 
-def test_batch_keeps_the_production_block_and_defers_supplier_policy() -> None:
+def test_batch_defers_supplier_policy() -> None:
     family = DocumentFamily.PURCHASE_SETTLEMENT
     profile = StateItem(StateKey("profile", "synthetic"), {FAMILY_GATES[family][0]: True})
     supplier: dict[str, PayloadValue] = json.loads(json.dumps(SETTLEMENT))
     supplier["tipoIdentificacionProveedor"] = "04"
     batch: dict[str, PayloadValue] = {**INLINE, "documentType": family.value, "rows": [supplier]}
     assert BatchRequest.from_payload(SCOPE, "transport", batch, profile).row_count == 1
-    with pytest.raises(AdmissionError, match="PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED"):
-        BatchRequest.from_payload(
-            replace(SCOPE, environment=FiscalEnvironment.PRODUCTION), "transport", batch, profile
-        )
 
 
 def test_batch_scope_isolates_transport_business_key_and_hash() -> None:

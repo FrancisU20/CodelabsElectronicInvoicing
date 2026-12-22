@@ -36,7 +36,7 @@ class BatchEnvelope:
         if not isinstance(external, str) or not external:
             raise ValueError("Missing batch external ID")
         if family in FAMILY_GATES:
-            require_family_enabled(profile, family, scope.environment)
+            require_family_enabled(profile, family)
         match payload:
             case {"rows": list(rows)} if payload.keys() == COMMON_FIELDS | {"rows"}:
                 if not 1 <= len(rows) <= BATCH_MAX_ROWS:
