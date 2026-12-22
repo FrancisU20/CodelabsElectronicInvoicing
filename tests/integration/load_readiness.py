@@ -83,20 +83,3 @@ def require_recovery(dev: DevBatch, previous: str) -> None:
     require_drain(dev.session)
     _require_routes(dev.session)
     dev.session.client("cloudtrail").lookup_events(MaxResults=1)
-
-
-def require_alarms_ok(session: Session, prefix: str) -> None:
-    if not prefix.strip():
-        raise ValueError("Missing alarm prefix")
-    pages = (
-        session.client("cloudwatch")
-        .get_paginator("describe_alarms")
-        .paginate(AlarmNamePrefix=prefix, AlarmTypes=["MetricAlarm", "CompositeAlarm"])
-    )
-    states = tuple(
-        alarm.get("StateValue")
-        for page in pages
-        for alarm in (*page.get("MetricAlarms", []), *page.get("CompositeAlarms", []))
-    )
-    if not states or any(state != "OK" for state in states):
-        raise ValueError("Expected quiet deployment alarms")

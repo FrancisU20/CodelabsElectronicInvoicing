@@ -17,7 +17,15 @@ from tests.unit.infrastructure.test_stage2 import _template
 
 pytestmark = pytest.mark.arch("§1.1 §7.3 §9")
 OBSERVED_STATES = frozenset(
-    {"CONFLICT", "GAP_DECISION_REQUIRED", "UNCERTAIN", "DEFERRED_QUOTA", "SRI_RECEIVED", "RETURNED"}
+    {
+        "CONFLICT",
+        "GAP_DECISION_REQUIRED",
+        "UNCERTAIN",
+        "DEFERRED_QUOTA",
+        "SRI_RECEIVED",
+        "RETURNED",
+        "NOT_AUTHORIZED",
+    }
 )
 
 
@@ -46,11 +54,8 @@ def test_dev_celcer_contains_only_new_dev_resources(targets: Targets) -> None:
     )
     template = _template(app, "DevStage", DEV_CELCER)
     _check_routes(template)
-    assert not template.find_resources(
-        "AWS::CloudWatch::Alarm", {"Properties": {"Namespace": "AWS/SES"}}
-    )
+    template.resource_count_is("AWS::CloudWatch::Alarm", 0)
     _check_workers(template)
-    _check_throttles(template)
 
 
 @pytest.mark.arch("§6.1 §7.1 §8")
@@ -87,17 +92,6 @@ def test_celcer_stream_preserves_pending_intents_feed_and_transition_metrics(
     )
 
 
-def _check_throttles(template: Template) -> None:
-    (alarm,) = template.find_resources(
-        "AWS::CloudWatch::Alarm", {"Properties": {"MetricName": "Throttles"}}
-    ).values()
-    properties = alarm["Properties"]
-    assert not properties.get("Dimensions") and properties["Namespace"] == "AWS/Lambda"
-    assert properties["Statistic"] == "Sum" and properties["Period"] == 300
-    assert properties["Threshold"] == properties["EvaluationPeriods"] == 1
-    assert properties["AlarmActions"] and properties["TreatMissingData"] == "notBreaching"
-
-
 def _check_routes(template: Template) -> None:
     routes = template.find_resources("AWS::ApiGatewayV2::Route")
     assert all(entry["Properties"]["AuthorizationType"] == "JWT" for entry in routes.values())
@@ -132,22 +126,6 @@ def _check_workers(template: Template) -> None:
     assert "invoicing/dev-celcer/CERTIFICATION/certificates/*/*/password" in body
     assert "invoicing/dev-celcer/CERTIFICATION/certificates/${aws:PrincipalTag/IssuerId}" in body
     assert PREFIX + "certificate-reader" in body
-    assert "BrevoReconciliationOverdue" not in body
-    assert "EmailControlClosed" not in body
-    monitored = {
-        alarm["Properties"].get("MetricName")
-        for alarm in template.find_resources("AWS::CloudWatch::Alarm").values()
-    }
-    assert {"ReconcileOverdue", "CustodyMonitorSucceeded", "ExpiredIntent"} <= monitored
-    assert monitored.isdisjoint(
-        {
-            "UNCERTAIN",
-            "DEFERRED_QUOTA",
-            "IssuerEmailSuspended",
-            "BrevoReconcileInvalid",
-            "BrevoCreditPercent",
-        }
-    )
     assert workers[PREFIX + "api"]["Environment"]["Variables"]["BREVO_CREDIT_CAPACITY"] == "0"
     assert not any(
         key in body
@@ -256,25 +234,12 @@ def test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer(target
     )
     template.has_resource_properties("AWS::SES::ConfigurationSet", {"Name": PREFIX + "delivery"})
     template.resource_count_is("AWS::SES::ConfigurationSetEventDestination", 1)
-    _check_reputation(template)
     policies = dumps(template.find_resources("AWS::IAM::Policy"))
     assert policies.count("ses:SendEmail") == 1
     assert "TEMPLATE#CERTIFICATION#test-issuer" in policies
     assert '"ses:Recipients": ["approved@example.invalid"]' in policies
     assert "BREVO_WEBHOOK_KEY" not in dumps(template.to_json())
     _check_routes(template)
-
-
-def _check_reputation(template: Template) -> None:
-    alarms = template.find_resources(
-        "AWS::CloudWatch::Alarm", {"Properties": {"Namespace": "AWS/SES"}}
-    )
-    assert sorted(entry["Properties"]["MetricName"] for entry in alarms.values()) == [
-        "Reputation.BounceRate",
-        "Reputation.BounceRate",
-        "Reputation.ComplaintRate",
-        "Reputation.ComplaintRate",
-    ]
 
 
 @pytest.mark.parametrize(

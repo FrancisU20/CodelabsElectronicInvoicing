@@ -20,7 +20,6 @@ class Stage2Settings:
     dev_audiences: tuple[str, ...] = (MANAGED_DEV_CLIENT,)
     certification_audiences: tuple[str, ...] = DISABLED_CERTIFICATION
     production_audiences: tuple[str, ...] = ("production-disabled",)
-    token_alarm_threshold: int = 12
     brevo_credit_capacity: int = 0
     alarm_email: str | None = None
     delivery_recipients_per_document: int = 1
@@ -64,18 +63,9 @@ class Stage2Settings:
         if not isinstance(value, dict):
             raise ValueError("Invalid stage2 settings")
         mode = value.get("managementTrail", ManagementTrail.CREATE)
-        threshold, credits = (
-            value.get("tokenAlarmThreshold", 12),
-            value.get("brevoCreditCapacity", 0),
-        )
-        if (
-            not isinstance(mode, str)
-            or type(threshold) is not int
-            or type(credits) is not int
-            or threshold < 1
-            or credits < 0
-        ):
-            raise ValueError("Invalid trail, alarm threshold or credit capacity")
+        credits = value.get("brevoCreditCapacity", 0)
+        if not isinstance(mode, str) or type(credits) is not int or credits < 0:
+            raise ValueError("Invalid trail or credit capacity")
         email = value.get("alarmEmail")
         if email is not None and (
             not isinstance(email, str) or not fullmatch(ALARM_EMAIL_PATTERN, email)
@@ -88,7 +78,6 @@ class Stage2Settings:
             dev_audiences,
             _audiences(value.get("certificationAudiences"), defaults.certification_audiences),
             _audiences(value.get("productionAudiences"), defaults.production_audiences),
-            threshold,
             credits,
             email,
             _positive(

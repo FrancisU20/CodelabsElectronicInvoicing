@@ -59,7 +59,6 @@ def test_pilot_prepares_consumers_and_separates_access_without_opening_admission
         "certification" in child.node.id
         for child in application.node.find_child("ProdStage").node.children
     )
-    assert "BrevoReconciliationOverdue" in dumps(template.to_json())
     reader = _policy(template, "api")
     assert "dynamodb:PutItem" not in reader and "s3:PutObject" not in reader
     assert "ssm:PutParameter" not in reader and "certificates/" not in reader
@@ -83,7 +82,6 @@ def test_pilot_prepares_consumers_and_separates_access_without_opening_admission
     )
     assert "deliveries/PRODUCTION/*/*/*.result.json" in balance and "suppressions/*" in balance
     assert "signed/*" not in balance and "kms:EncryptionContext:deliveryRequest" not in balance
-    assert "BrevoEventsOverdue" in dumps(template.to_json())
     assert "s3:PutObjectTagging" not in balance and "EMAIL_SUSPENSION#*" not in balance
     assert "REPUTATION#PRODUCTION#issuer-one" in balance
 

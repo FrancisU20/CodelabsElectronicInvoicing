@@ -3,7 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from json import dumps, loads
+from json import loads
 from math import ceil
 from pathlib import Path
 
@@ -15,6 +15,7 @@ from invoicing.application.admission.manifest_admission import manifest_destinat
 from invoicing.domain.batch_row import row_document_id
 from tests.integration.dev_batch import DevBatch, settings
 from tests.integration.load_metrics import LoadMetrics
+from tests.integration.load_readiness import PREFIX, QUEUES
 from tests.integration.load_sampling import OPERATIONS
 
 PUT_PRICE_PER_THOUSAND = 0.005
@@ -107,68 +108,20 @@ class LoadTelemetry:
             return []
         return [calls[second] for second in self.seconds]
 
-    def _history(self, name: str, dead: bool) -> None:
-        watch = self.dev.session.client("cloudwatch")
-        pages = watch.get_paginator("describe_alarm_history").paginate(
-            AlarmName=name,
-            HistoryItemType="StateUpdate",
-            StartDate=self.window["StartTime"],
-            EndDate=self.window["EndTime"],
+    def _peak(self, queue: str) -> float:
+        values = self.dev.session.client("cloudwatch").get_metric_statistics(
+            **self.window,
+            Namespace="AWS/SQS",
+            MetricName="ApproximateNumberOfMessagesVisible",
+            Dimensions=[{"Name": "QueueName", "Value": PREFIX + queue}],
+            Period=ceil(len(self.seconds) / 86400) * 60,
+            Statistics=["Maximum"],
         )
-        states = [
-            loads(event["HistoryData"])["newState"]["stateValue"]
-            for page in pages
-            for event in page.get("AlarmHistoryItems", [])
-            if self._inside(event["Timestamp"])
-        ]
-        if dead and "ALARM" in states:
-            raise ValueError("DLQ entered ALARM")
-        print(sha256(name.encode()).hexdigest()[:12], states)
+        return max((point["Maximum"] for point in values["Datapoints"]), default=0)
 
-    def _alarms(self) -> None:
-        watch = self.dev.session.client("cloudwatch")
-        pages = watch.get_paginator("describe_alarms").paginate(AlarmNamePrefix="invoicing-dev-")
-        alarms = [alarm for page in pages for alarm in page["MetricAlarms"]]
-        monitored = [
-            (
-                alarm["AlarmName"],
-                "dlq" in dumps(alarm.get("Dimensions", [])).lower()
-                or "dlq" in alarm["AlarmName"].lower(),
-            )
-            for alarm in alarms
-        ]
-        assert any(dead for _, dead in monitored)
-        tuple(map(lambda pair: self._history(*pair), monitored))
-
-        def report(index: int) -> None:
-            alarm = alarms[index]
-            if alarm.get("MetricName") not in {
-                "BucketSizeBytes",
-                "ApproximateAgeOfOldestMessage",
-                "ApproximateNumberOfMessagesVisible",
-            }:
-                return
-            period = max(alarm["Period"], ceil(len(self.seconds) / 86400) * 60)
-            values = watch.get_metric_statistics(
-                **self.window,
-                Namespace=alarm["Namespace"],
-                MetricName=alarm["MetricName"],
-                Dimensions=alarm["Dimensions"],
-                Period=period,
-                Statistics=["Maximum"],
-            )
-            peaks = [
-                point["Maximum"]
-                for point in values["Datapoints"]
-                if self._inside(point["Timestamp"])
-            ]
-            print(
-                sha256(alarm["AlarmName"].encode()).hexdigest()[:12],
-                max(peaks, default=None),
-                alarm["Threshold"],
-            )
-
-        tuple(map(report, range(len(alarms))))
+    def _require_empty_dead_letters(self) -> None:
+        if any(self._peak(queue) > 0 for queue in QUEUES if queue.endswith("-dlq")):
+            raise ValueError("DLQ received messages")
 
     def _versions(self, bucket: str, prefix: str) -> list[tuple[str, str]]:
         pages = (
@@ -303,7 +256,7 @@ class LoadTelemetry:
             for operation in OPERATIONS
         }
         starts, cut, offsets = self._logs()
-        self._alarms()
+        self._require_empty_dead_letters()
         puts, pins, retained, registrations = self._storage()
         return LoadMetrics(
             self.dev.run,

@@ -29,6 +29,7 @@ from invoicing.ports.state.bulk_recovery_groups import BULK_RECOVERY_GROUPS, Bul
 FUNCTION = "AWS::Lambda::Function"
 MAPPING = "AWS::Lambda::EventSourceMapping"
 STATELESS = frozenset({"ride-generator", "client-codelabs"})
+OPERATIONS = frozenset({"alarm-notifier"})
 TABLE = "STATE_TABLE"
 STREAM_START = "TRIM_HORIZON"
 PARTIAL_FAILURES = "ReportBatchItemFailures"
@@ -82,8 +83,8 @@ def read_package(
     unbound = frozenset(name for name, bound in functions.values() if not bound)
     if (
         not prefix
-        or not unbound.issubset(STATELESS)
-        or STATELESS.intersection(stateful)
+        or not unbound.issubset(STATELESS | OPERATIONS)
+        or (STATELESS | OPERATIONS).intersection(stateful)
         or len(stateful | unbound) != len(functions)
     ):
         raise ValueError("Invalid package functions")

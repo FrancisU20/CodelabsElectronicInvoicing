@@ -4,10 +4,13 @@ from re import fullmatch
 from aws_cdk import Duration, RemovalPolicy
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_lambda_destinations as destinations
 from aws_cdk import aws_logs as logs
+from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
+from invoicing.composition.alarm_notice import ALARM_PROJECT, ALARM_TOPIC
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 from invoicing.composition.production_pilot import PILOT_ISSUER, PRODUCTION
@@ -36,6 +39,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
+ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 10)
 CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
     WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
@@ -116,6 +120,21 @@ def create_ride_generator(
     scope: Construct, deployment: str, code: lambda_.Code, variables: Mapping[str, str]
 ) -> lambda_.Function:
     return _function(scope, deployment, code, variables, spec=RIDE_WORKER)
+
+
+def create_alarm_notifier(
+    scope: Construct, deployment: str, code: lambda_.Code, topic: sns.ITopic
+) -> lambda_.Function:
+    notifier = _function(
+        scope,
+        deployment,
+        code,
+        {ALARM_PROJECT: "Facturación", ALARM_TOPIC: topic.topic_arn},
+        spec=ALARM_NOTIFIER,
+    )
+    notifier.configure_async_invoke(on_failure=destinations.SnsDestination(topic))
+    topic.grant_publish(notifier)
+    return notifier
 
 
 def create_template_publisher(

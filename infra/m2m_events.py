@@ -1,12 +1,9 @@
 from aws_cdk import ArnFormat, Duration, RemovalPolicy, Stack
 from aws_cdk import aws_cloudtrail as cloudtrail
-from aws_cdk import aws_cloudwatch as cloudwatch
-from aws_cdk import aws_cloudwatch_actions as actions
 from aws_cdk import aws_events as events
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
-from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.deployment_names import storage_name
@@ -46,8 +43,6 @@ def monitor_m2m(
     clients: tuple[str, ...],
     mode: ManagementTrail,
     *,
-    threshold: int,
-    alarm_topic: sns.ITopic,
     deployment: str = "dev",
 ) -> None:
     if mode is ManagementTrail.CREATE:
@@ -76,13 +71,6 @@ def monitor_m2m(
                 ],
             )
         ],
-    )
-    action = actions.SnsAction(alarm_topic)
-    tuple(
-        map(
-            lambda alarm: alarm.add_alarm_action(action),
-            (_alarm(scope, index, client, threshold) for index, client in enumerate(clients)),
-        )
     )
 
 
@@ -113,23 +101,6 @@ def _token_rule(
         ],
     )
     rule.node.add_dependency(group)
-
-
-def _alarm(scope: Construct, index: int, client: str, threshold: int) -> cloudwatch.Alarm:
-    return cloudwatch.Alarm(
-        scope,
-        f"M2mClient{index}",
-        evaluation_periods=1,
-        threshold=threshold,
-        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
-        metric=cloudwatch.Metric(
-            namespace=METRIC_NAMESPACE,
-            metric_name=ISSUED,
-            dimensions_map={"ClientId": client},
-            statistic="Sum",
-            period=Duration.hours(1),
-        ),
-    )
 
 
 def create_management_trail(scope: Construct) -> None:

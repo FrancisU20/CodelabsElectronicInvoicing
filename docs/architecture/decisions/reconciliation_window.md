@@ -14,7 +14,7 @@ Cada minuto se emite un evento por grupo. La reserva de seis deja dos plazas adi
 
 Cada grupo dispone de 40 segundos para iniciar posiciones y páginas. Si el plazo vence durante una página, se termina la página, se guarda el cursor y se libera el lease. Una excepción de posición se registra como reconcile_position_failure con ReconcileRecordFailure y permite continuar el grupo, salvo InjectedFault. El resumen reconcile_group informa grupo, posiciones visitadas, diferidas, fallidas y páginas devueltas. Las posiciones sin iniciar incrementan ReconcilePositionDeferred. Las posiciones vacías pueden no dejar checkpoint.
 
-Se conservan los eventos anteriores de un solo shard. Para revertir, pausar la programación y drenar primero los eventos de grupo, que la versión anterior no reconoce. La edad máxima asíncrona sigue siendo 300 s. Alertar ante throttles, edad superior a 60 s durante dos periodos de un minuto o diferimientos durante tres.
+Se conservan los eventos anteriores de un solo shard. Para revertir, pausar la programación y drenar primero los eventos de grupo, que la versión anterior no reconoce. La edad máxima asíncrona sigue siendo 300 s. Las limitaciones, la edad asíncrona y los diferimientos se consultan como métricas. En producción avisan los trabajos fallidos, los comprobantes atascados y la detención del conciliador (arquitectura §11).
 
 Reevaluar la alternativa C (SQS y concurrencia máxima del consumidor) ante diferimientos sostenidos en la escalera, demanda superior a 1.600 claves por minuto y modo, más de 32 shards o necesidad de reparto por emisor. La equidad entre emisores queda en H-R10.
 

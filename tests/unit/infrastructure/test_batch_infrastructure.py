@@ -21,7 +21,7 @@ def deployment(infrastructure: App) -> Template:
 
 
 @pytest.mark.arch("§3 §8 §11")
-def test_import_has_bounded_concurrency_and_monitored_queues(deployment: Template) -> None:
+def test_import_has_bounded_concurrency_and_a_dead_letter_queue(deployment: Template) -> None:
     name = {"Properties": {"FunctionName": WORKER}}
     (worker,) = deployment.find_resources("AWS::Lambda::Function", name).values()
     properties = worker["Properties"]
@@ -47,24 +47,10 @@ def test_import_has_bounded_concurrency_and_monitored_queues(deployment: Templat
             "RedrivePolicy": {"deadLetterTargetArn": {"Fn::GetAtt": [failed, "Arn"]}},
         },
     )
-    _assert_queue_alarm(deployment, queue, "ApproximateAgeOfOldestMessage")
-    _assert_queue_alarm(deployment, failed, "ApproximateNumberOfMessagesVisible")
 
 
 def _queue(template: Template, name: str) -> str:
     return template.get_resource_id("AWS::SQS::Queue", {"Properties": {"QueueName": name}})
-
-
-def _assert_queue_alarm(template: Template, queue: str, metric: str) -> None:
-    template.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Namespace": "AWS/SQS",
-            "MetricName": metric,
-            "Dimensions": [{"Name": "QueueName", "Value": {"Fn::GetAtt": [queue, "QueueName"]}}],
-            "AlarmActions": Match.any_value(),
-        },
-    )
 
 
 @pytest.mark.arch("§7.1 §8 §9")
@@ -199,15 +185,6 @@ def test_staging_is_scoped_and_batch_routes_require_jwt(deployment: Template) ->
         if "staging/*" in dumps(entry["Resource"])
         for action in _actions(entry)
     } == {"s3:PutObject", "s3:GetObjectVersion"}
-    deployment.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Namespace": "AWS/S3",
-            "MetricName": "BucketSizeBytes",
-            "Period": 86400,
-            "Dimensions": Match.array_with([{"Name": "StorageType", "Value": "StandardStorage"}]),
-        },
-    )
 
 
 @pytest.mark.arch("§4.1 §7.1 §9")

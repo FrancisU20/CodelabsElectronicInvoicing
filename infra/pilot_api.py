@@ -4,7 +4,6 @@ from aws_cdk import aws_cognito as cognito
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_logs as logs
-from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.m2m_events import monitor_m2m
@@ -72,15 +71,14 @@ def create_pilot_api(
     mail_events: lambda_.Function | None,
     *,
     target: Stage2Target,
-    alarm_topic: sns.ITopic,
     custody: lambda_.Function | None = None,
-) -> str | None:
-    pool, audiences, managed_client = _identity(scope, target, alarm_topic, custody is not None)
+) -> tuple[str, str | None]:
+    pool, audiences, managed_client = _identity(scope, target, custody is not None)
     api = gateway.CfnApi(scope, "PilotApi", protocol_type="HTTP", name=f"invoicing-{target.name}")
     CfnOutput(scope, "InvoicingApiUrl", value=api.attr_api_endpoint)
     CfnOutput(scope, "PilotUserPoolId", value=pool.user_pool_id)
     if target.name == "certification" and audiences == DISABLED_CERTIFICATION:
-        return None
+        return api.ref, None
     authorizer = gateway.CfnAuthorizer(
         scope,
         "M2mJwt",
@@ -119,7 +117,7 @@ def create_pilot_api(
         if mail_events is None:
             raise ValueError("Missing mail events function")
         _webhook(scope, api, mail_events)
-    return managed_client
+    return api.ref, managed_client
 
 
 def _routes(
@@ -160,7 +158,7 @@ def _webhook(scope: Construct, api: gateway.CfnApi, mail_events: lambda_.Functio
 
 
 def _identity(
-    scope: Construct, target: Stage2Target, alarm_topic: sns.ITopic, custody: bool
+    scope: Construct, target: Stage2Target, custody: bool
 ) -> tuple[cognito.UserPool, tuple[str, ...], str | None]:
     environment, settings = target.name, target.settings
     pool = cognito.UserPool(scope, "MachineIdentity", self_sign_up_enabled=False)
@@ -210,9 +208,7 @@ def _identity(
             pool.user_pool_id,
             audiences,
             ManagementTrail.EXISTING if target.production_pilot else settings.management_trail,
-            threshold=settings.token_alarm_threshold,
             deployment=environment,
-            alarm_topic=alarm_topic,
         )
     return pool, audiences, managed_client
 
