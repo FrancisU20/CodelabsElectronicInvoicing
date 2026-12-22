@@ -16,6 +16,7 @@ from invoicing.application.templates.template_channel import TemplateChannel
 from invoicing.application.templates.template_publication import TemplatePublication
 from invoicing.application.templates.template_revision import TemplateRevision
 from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.application.templates.template_snapshot import TemplateSnapshot
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_item import StateItem
@@ -99,11 +100,15 @@ def test_codelabs_ride_paginates_a_long_payment_section() -> None:
 
 
 @pytest.mark.arch("§10.3 §10.5")
-def test_credit_note_keeps_base_email_without_pinning_an_invoice_template() -> None:
-    journal = Mock()
-    renderer = NoticeEmailTemplate(Mock(), Mock(), journal, Mock())
+def test_credit_note_email_uses_the_published_template() -> None:
+    snapshot = TemplateSnapshot(CATALOG_SCOPE, TemplateRevision(1, email_template()))
+    journal = Mock(pin_email=Mock(return_value=snapshot))
+    fields = replace(
+        invoice_fields(FIXTURE.read_bytes()), document_title="Nota de crédito electrónica"
+    )
+    renderer = NoticeEmailTemplate(Mock(), Mock(), journal, Mock(return_value=fields))
 
     content = renderer.render(replace(NOTICE, family=DocumentFamily.CREDIT_NOTE))
 
-    assert content is None
-    journal.pin_email.assert_not_called()
+    assert content is not None
+    assert fields.document_title in content.subject and fields.document_title in content.html

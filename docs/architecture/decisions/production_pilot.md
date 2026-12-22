@@ -40,7 +40,7 @@ La API acepta los seis tipos y verifica la serie en cada solicitud. En un lote e
 
 Instalar el paquete no habilita ningún tipo. Cada uno exige su indicador en el perfil del emisor, `debitNoteEnabled`, `purchaseSettlementEnabled`, `remissionGuideEnabled` y `withholdingEnabled`, y su serie inicializada con el corte confirmado por el titular. Estas series usan numeración `EXTERNAL`. Se inicializa primero la serie y después se activa el indicador, porque la admisión de estos tipos no comprueba la serie.
 
-Los lotes responden 503 sin saldo de capacidad. Para abrirlos, con autorización del titular y respaldo de la tabla vigente, se confirma `seed()` y luego `activate(row_limit=500, batch_limit=1)` de `BatchCapacityCutover`, cada una en su transacción y con lectura posterior. Entre ambas la API responde 429. `suspend()` los cierra.
+Los lotes responden 503 sin saldo de capacidad. Para abrirlos, con autorización del titular y respaldo de la tabla vigente, se confirma `seed()` y luego `activate(row_limit=500, batch_limit=5)` de `BatchCapacityCutover`, cada una en su transacción y con lectura posterior. Entre ambas la API responde 429. `suspend()` los cierra.
 
 Antes de volver a la versión anterior se retira `purchaseSettlementEnabled`, se suspende el saldo y se espera el cierre de las liquidaciones y los lotes en curso. La versión anterior no firma liquidaciones en producción ni permite a la API escribir en lotes.
 

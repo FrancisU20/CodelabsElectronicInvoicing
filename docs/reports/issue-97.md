@@ -30,6 +30,6 @@ Ninguna.
 
 ## Alcance al integrar en dev
 
-El adaptador genera las seis familias con plantilla cuando la recibe. La ruta de entrega de 04 conserva el RIDE base y el correo genérico según [T3.1](../reviews/T3.1.md). El cambio de presentación no modifica la selección del worker ni declara completada la aceptación de entrega de #77. La habilitación de marca para 04 requiere una selección persistida por familia que respete las revisiones previas.
+El adaptador genera las seis familias con plantilla cuando la recibe. La ruta de entrega aplica la plantilla publicada también a 04, en el RIDE y en el correo. El cambio de presentación no modifica la selección del worker ni declara completada la aceptación de entrega de #77. La selección del RIDE se fija por documento y la del correo por solicitud de entrega, y cada nota tiene su propio registro.
 
 Con 40 retenciones de un mismo sustento, la tabla de marca repite su referencia y las cabeceras al cambiar de página. La prueba sintética test_branded_withholding_repeats_support_on_each_page verifica el número de referencias frente al de páginas.
