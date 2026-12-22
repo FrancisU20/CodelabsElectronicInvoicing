@@ -42,6 +42,15 @@ def _event(description: str) -> dict[str, object]:
     }
 
 
+def _budget(kind: str, amount: str) -> dict[str, object]:
+    message = (
+        "AWS Budget Notification December 22, 2026\n\nBudget Name: sample-costs\n"
+        f"Budget Type: Cost\nBudgeted Amount: $10.00\nAlert Type: {kind}\n"
+        f"Alert Threshold: > $8.00\n{kind} Amount: ${amount}\n"
+    )
+    return {"Records": [{"Sns": {"Message": message, "Timestamp": "2026-12-22T02:30:00.490Z"}}]}
+
+
 @pytest.fixture
 def clients(monkeypatch: pytest.MonkeyPatch) -> dict[str, Mock]:
     monkeypatch.setenv(ALARM_SYSTEM, "Facturación")
@@ -77,6 +86,35 @@ def test_alarm_is_mailed_with_the_design(clients: dict[str, Mock]) -> None:
     assert 'src="https://codelabsecuador.com/email/codelabs-logo.png"' in html
     assert "Attachments" not in content
     clients["sns"].publish.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("kind", "amount", "title", "happened", "urgency"),
+    [
+        ("ACTUAL", "8.50", "se acerca al límite", "La cuenta lleva $8,50 este mes", "media"),
+        ("ACTUAL", "1,010.00", "llegó al límite", "La cuenta lleva $1.010,00 este mes", "alta"),
+        ("FORECASTED", "12.00", "puede pasarse", "AWS prevé cerrar el mes en $12,00", "media"),
+    ],
+)
+def test_budget_message_is_mailed_with_the_design(
+    clients: dict[str, Mock], kind: str, amount: str, title: str, happened: str, urgency: str
+) -> None:
+    _handle(clients, _budget(kind, amount))
+    content = clients["sesv2"].send_email.call_args.kwargs["Content"]["Simple"]
+    html = content["Body"]["Html"]["Data"]
+    assert title in content["Subject"]["Data"]
+    assert f"{happened} y el límite es $10,00." in html and f"Urgencia {urgency}" in html
+    review, details = map(unquote, map(unescape, findall(r'href="([^"]+)"', html)))
+    assert review.endswith("/costmanagement/home#/budgets") and "Ver gastos</a>" in html
+    assert details.endswith("/costmanagement/home#/cost-explorer")
+
+
+def test_unreadable_budget_message_fails_so_the_original_is_delivered(
+    clients: dict[str, Mock],
+) -> None:
+    with pytest.raises(ValueError):
+        _handle(clients, _budget("UNKNOWN", "1.00"))
+    clients["sesv2"].send_email.assert_not_called()
 
 
 def test_buttons_open_the_alarm_and_the_logs_around_it(

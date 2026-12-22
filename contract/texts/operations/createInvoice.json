@@ -1,0 +1,236 @@
+{
+  "summary": "Emitir una factura",
+  "description": "Admite una factura para su emisión. Un `202` confirma que quedó registrada de forma durable, no que el SRI la autorizó. Consulta el documento para conocer su estado.\n\nUna fecha de emisión anterior a la última de la serie se admite con `202`, pero el documento termina en `CONFLICT` con `DATE_ORDER_VIOLATION`.\n\nUn `409` con cabecera `Retry-After` indica que la admisión sigue en curso: espera y repite la misma solicitud. Los demás `409` no se resuelven reintentando.",
+  "tags": [
+    "facturas"
+  ],
+  "x-codelabs-idempotency": "required",
+  "parameters": [
+    {
+      "name": "issuerId",
+      "in": "path",
+      "required": true,
+      "description": "Identificador del emisor en la API.",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "Idempotency-Key",
+      "in": "header",
+      "required": true,
+      "description": "Clave única de la operación, de 1 a 255 caracteres ASCII imprimibles. Repite la misma clave y el mismo contenido para reintentar sin duplicar.",
+      "schema": {
+        "type": "string",
+        "pattern": {
+          "$code": "idempotency_key"
+        }
+      }
+    }
+  ],
+  "requestBody": {
+    "required": true,
+    "content": {
+      "application/json": {
+        "schema": {
+          "$ref": "#/components/schemas/InvoiceRequest"
+        },
+        "examples": {
+          "externalNumbering": {
+            "summary": "Numeración externa",
+            "value": {
+              "documentType": "01",
+              "externalId": "venta-1042",
+              "estab": "001",
+              "ptoEmi": "001",
+              "secuencial": "000001042",
+              "fechaEmision": "10/12/2026",
+              "tipoIdentificacionComprador": "07",
+              "razonSocialComprador": "CONSUMIDOR FINAL",
+              "identificacionComprador": "9999999999999",
+              "detalles": [
+                {
+                  "codigoPrincipal": "SERV-01",
+                  "descripcion": "Servicio de ejemplo",
+                  "cantidad": "1",
+                  "precioUnitario": "12.50",
+                  "descuento": "0",
+                  "impuestos": [
+                    {
+                      "codigo": "2",
+                      "codigoPorcentaje": "0",
+                      "tarifa": "0"
+                    }
+                  ]
+                }
+              ],
+              "pagos": [
+                {
+                  "formaPago": "01",
+                  "total": "12.50"
+                }
+              ],
+              "total": "12.50"
+            }
+          },
+          "automaticNumbering": {
+            "summary": "Numeración automática",
+            "value": {
+              "documentType": "01",
+              "externalId": "venta-1042",
+              "estab": "001",
+              "ptoEmi": "001",
+              "fechaEmision": "10/12/2026",
+              "tipoIdentificacionComprador": "07",
+              "razonSocialComprador": "CONSUMIDOR FINAL",
+              "identificacionComprador": "9999999999999",
+              "detalles": [
+                {
+                  "codigoPrincipal": "SERV-01",
+                  "descripcion": "Servicio de ejemplo",
+                  "cantidad": "1",
+                  "precioUnitario": "12.50",
+                  "descuento": "0",
+                  "impuestos": [
+                    {
+                      "codigo": "2",
+                      "codigoPorcentaje": "0",
+                      "tarifa": "0"
+                    }
+                  ]
+                }
+              ],
+              "pagos": [
+                {
+                  "formaPago": "01",
+                  "total": "12.50"
+                }
+              ],
+              "total": "12.50"
+            }
+          }
+        }
+      }
+    }
+  },
+  "responses": {
+    "202": {
+      "description": "Factura admitida",
+      "headers": {
+        "Location": {
+          "description": "Ruta para consultar el documento.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        "Idempotent-Replay": {
+          "description": "Vale `true` cuando la respuesta corresponde a una admisión anterior.",
+          "schema": {
+            "type": "string"
+          }
+        }
+      },
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Document"
+          },
+          "examples": {
+            "accepted": {
+              "summary": "Aceptada",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "ACCEPTED"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-codelabs-scenarios": [
+    {
+      "id": "accepted-external",
+      "title": "Aceptada, numeración externa",
+      "status": 202,
+      "example": "accepted",
+      "request": "externalNumbering",
+      "headers": {
+        "Location": "/v1/documents/01KD1C5R7X8Y9Z0ABCDEFGHJKM"
+      },
+      "next": {
+        "operation": "getDocument",
+        "scenario": "authorized-external"
+      }
+    },
+    {
+      "id": "accepted-automatic",
+      "title": "Aceptada, numeración automática",
+      "status": 202,
+      "example": "accepted",
+      "request": "automaticNumbering",
+      "headers": {
+        "Location": "/v1/documents/01KD1C5R7X8Y9Z0ABCDEFGHJKM"
+      },
+      "next": {
+        "operation": "getDocument",
+        "scenario": "authorized"
+      }
+    },
+    {
+      "id": "duplicate",
+      "title": "Solicitud repetida",
+      "status": 202,
+      "example": "accepted",
+      "headers": {
+        "Location": "/v1/documents/01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+        "Idempotent-Replay": "true"
+      }
+    },
+    {
+      "id": "idempotency-key-reused",
+      "title": "Clave reutilizada con otro contenido",
+      "status": 409,
+      "example": "idempotencyKeyReused"
+    },
+    {
+      "id": "admission-in-progress",
+      "title": "Admisión en curso",
+      "status": 409,
+      "example": "admissionInProgress",
+      "headers": {
+        "Retry-After": "1"
+      }
+    },
+    {
+      "id": "format-error",
+      "title": "Error de formato",
+      "status": 400,
+      "example": "invalidRequest"
+    },
+    {
+      "id": "validation-error",
+      "title": "Error de validación",
+      "status": 422,
+      "example": "invalidInvoice"
+    },
+    {
+      "id": "invalid-token",
+      "title": "Token inválido",
+      "status": 401,
+      "example": "invalidToken"
+    },
+    {
+      "id": "insufficient-scope",
+      "title": "Permisos insuficientes",
+      "status": 403,
+      "example": "insufficientScope"
+    },
+    {
+      "id": "unavailable",
+      "title": "Servicio temporalmente no disponible",
+      "status": 503,
+      "example": "authorizationUnavailable"
+    }
+  ]
+}

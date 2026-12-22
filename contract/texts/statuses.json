@@ -1,0 +1,97 @@
+{
+  "400": {
+    "description": "Solicitud inválida",
+    "retry": "do-not-retry",
+    "schema": "Error"
+  },
+  "401": {
+    "description": "Token rechazado",
+    "retry": "do-not-retry",
+    "schema": "AccessRejection",
+    "gateway": {
+      "invalidToken": {
+        "summary": "Token inválido",
+        "value": {
+          "message": "Unauthorized"
+        }
+      }
+    }
+  },
+  "403": {
+    "description": "Acceso denegado",
+    "retry": "do-not-retry",
+    "schema": "AccessRejection",
+    "gateway": {
+      "forbidden": {
+        "summary": "Token sin el permiso de la operación",
+        "value": {
+          "message": "Forbidden"
+        }
+      }
+    }
+  },
+  "404": {
+    "description": "No disponible. `NOT_FOUND` es definitivo; los demás códigos pueden resolverse más tarde.",
+    "retry": "safe-same-key",
+    "schema": "Error"
+  },
+  "409": {
+    "description": "Conflicto con una admisión anterior",
+    "retry": "after-header",
+    "schema": "Error",
+    "headers": {
+      "Retry-After": {
+        "description": "Segundos de espera antes de reintentar. Solo aparece con `ADMISSION_IN_PROGRESS`.",
+        "schema": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "410": {
+    "description": "Se requiere una copia nueva",
+    "retry": "do-not-retry",
+    "schema": "Error"
+  },
+  "413": {
+    "description": "Documento demasiado grande",
+    "retry": "do-not-retry",
+    "schema": "Error"
+  },
+  "422": {
+    "description": "Factura no procesable",
+    "retry": "do-not-retry",
+    "schema": "Error"
+  },
+  "503": {
+    "description": "Servicio no disponible",
+    "retry": "safe-same-key",
+    "schema": "Error"
+  },
+  "429": {
+    "description": "Demasiadas solicitudes",
+    "retry": "safe-same-key",
+    "schema": "GatewayError",
+    "gateway": {
+      "tooManyRequests": {
+        "summary": "Límite de solicitudes",
+        "value": {
+          "message": "Too Many Requests"
+        }
+      }
+    }
+  },
+  "500": {
+    "description": "Error inesperado. Reintenta con la misma clave.",
+    "retry": "safe-same-key",
+    "schema": "GatewayError",
+    "gateway": {
+      "internalError": {
+        "summary": "Error inesperado",
+        "value": {
+          "message": "Internal Server Error"
+        }
+      }
+    }
+  }
+}

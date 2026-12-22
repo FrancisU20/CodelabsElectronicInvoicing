@@ -19,6 +19,7 @@ from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.alarm_mail import allow_alarm_mail, link_alarm_console
+from infra.cost_notice import create_cost_notice
 from infra.operations_topic import create_operations_topic, operations_email
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
@@ -120,7 +121,7 @@ class Stage2Stack(Stack):
             target=target,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
-        if target.fiscal == FiscalEnvironment.PRODUCTION:
+        if target.celcer or target.fiscal == FiscalEnvironment.PRODUCTION:
             notifier = create_alarm_notifier(self, target.name, code, alarm_topic)
             allow_alarm_mail(notifier, alarm_email)
             link_alarm_console(
@@ -131,14 +132,16 @@ class Stage2Stack(Stack):
                     for component in (*functions, RIDE_WORKER.component)
                 ],
             )
-            create_alarms(
-                self,
-                target.name,
-                functions,
-                notifier,
-                api_id=api_id,
-                scheduled=target.interactive,
-            )
+            create_cost_notice(self, target.name, notifier)
+            if target.fiscal == FiscalEnvironment.PRODUCTION:
+                create_alarms(
+                    self,
+                    target.name,
+                    functions,
+                    notifier,
+                    api_id=api_id,
+                    scheduled=target.interactive,
+                )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
             self, "CloseRejectedCaseName", value=functions["close-rejected-case"].function_name

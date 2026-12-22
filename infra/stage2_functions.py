@@ -39,6 +39,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
+ENVIRONMENT_LABELS = {DEV_CELCER: "Desarrollo", PRODUCTION: "Producción"}
 ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 25)
 CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
@@ -131,7 +132,7 @@ def create_alarm_notifier(
         code,
         {
             ALARM_SYSTEM: "Facturación electrónica",
-            ALARM_ENVIRONMENT: "Producción",
+            ALARM_ENVIRONMENT: ENVIRONMENT_LABELS[deployment],
             ALARM_TOPIC: topic.topic_arn,
         },
         spec=ALARM_NOTIFIER,

@@ -1,0 +1,25 @@
+from contract.exposure import Exposure
+
+ROUTE_EXPOSURE = {
+    "POST /v1/issuers/{issuerId}/invoices": Exposure.PREVIEW,
+    "GET /v1/documents/{documentId}": Exposure.PREVIEW,
+    "POST /v1/documents/{documentId}/download-urls": Exposure.PREVIEW,
+    "GET /v1/issuers/{issuerId}/changes": Exposure.PREVIEW,
+    "GET /v1/issuers/{issuerId}/snapshot": Exposure.PREVIEW,
+    "GET /v1/issuers/{issuerId}/delivery-capacity": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/credit-notes": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/debit-notes": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/purchase-settlements": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/waybills": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/withholding-certificates": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/batch-uploads": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/batches": Exposure.INTERNAL,
+    "GET /v1/batches/{batchId}": Exposure.INTERNAL,
+    "GET /v1/batches/{batchId}/items": Exposure.INTERNAL,
+    "POST /v1/documents/{documentId}/deliveries": Exposure.INTERNAL,
+    "POST /v1/documents/{documentId}/cancellation-requests": Exposure.INTERNAL,
+    "POST /v1/documents/{documentId}/corrections": Exposure.INTERNAL,
+    "POST /v1/issuers/{issuerId}/signing-credentials/{operation}": Exposure.INTERNAL,
+    "POST /webhooks/brevo": Exposure.INTERNAL,
+}

@@ -1,0 +1,5 @@
+{
+  "invoicing/documents.write": "Emitir documentos",
+  "invoicing/documents.read": "Consultar documentos",
+  "invoicing/feed.read": "Sincronizar cambios"
+}
