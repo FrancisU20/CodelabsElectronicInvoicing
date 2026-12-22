@@ -32,6 +32,7 @@ PUBLIC_OPERATIONS = {
             admission_error.IN_PROGRESS,
             admission_error.ABANDONED,
             SeriesErrorCode.EXHAUSTED,
+            SeriesErrorCode.DATE_ORDER_VIOLATION,
             admission_error.DOCUMENT_TOO_LARGE,
             SigningErrorCode.INVALID_INVOICE,
             SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED,
