@@ -4,11 +4,13 @@ import pytest
 from aws_cdk import Stack
 from aws_cdk.assertions import Match, Template
 
+from infra.alarm_mail import SENDER, SENDER_DOMAIN
 from infra.alarm_texts import ALARM_TEXTS
 from infra.app import create_app
 from infra.deployment_names import PRODUCTION_FOUNDATION
 from infra.settings import Targets
-from invoicing.composition.alarm_notice import compose
+from invoicing.application.notices.read_alarm import read_alarm
+from invoicing.application.notices.render_alarm import render_alarm
 from tests.unit.infrastructure.test_production_pilot import pilot_targets
 from tests.unit.infrastructure.test_stage2 import _template
 
@@ -44,7 +46,10 @@ def production(pilot_targets: Targets) -> Template:
     return _template(create_app(pilot_targets), "ProdStage", "production")
 
 
-def test_production_has_twelve_alarms_that_notify_operations(production: Template) -> None:
+def test_production_has_twelve_alarms_that_notify_operations(
+    production: Template, pilot_targets: Targets
+) -> None:
+    recipient = pilot_targets.stage2.alarm_email
     topic = production.get_resource_id(
         "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-production-alarms"}}
     )
@@ -82,6 +87,28 @@ def test_production_has_twelve_alarms_that_notify_operations(production: Templat
                     [
                         Match.object_like({"Action": "sns:Publish", "Resource": {"Ref": topic}}),
                         Match.object_like({"Action": ["kms:Decrypt", "kms:GenerateDataKey*"]}),
+                        Match.object_like(
+                            {
+                                "Action": "ses:SendEmail",
+                                "Resource": {
+                                    "Fn::Join": [
+                                        "",
+                                        Match.array_with(
+                                            [
+                                                Match.string_like_regexp(
+                                                    f":identity/{SENDER_DOMAIN}$"
+                                                )
+                                            ]
+                                        ),
+                                    ]
+                                },
+                                "Condition": {
+                                    "StringEquals": {"ses:FromAddress": SENDER},
+                                    "ForAllValues:StringEquals": {"ses:Recipients": [recipient]},
+                                    "Null": {"ses:Recipients": "false"},
+                                },
+                            }
+                        ),
                     ]
                 )
             }
@@ -106,11 +133,11 @@ def test_alarm_text_becomes_a_complete_notice(name: str) -> None:
     alarm = {
         "alarmName": name,
         "state": {"timestamp": "2026-12-22T02:30:00.000+0000"},
-        "configuration": {"description": text.description},
+        "configuration": {"description": text.description, "metrics": []},
     }
-    subject, body = compose({"alarmData": alarm}, "Facturación")
-    assert subject.isascii() and len(subject) < 100
-    assert body.splitlines() == [
+    mail = render_alarm(read_alarm({"alarmData": alarm}), "Facturación", "${title}|${action}")
+    assert mail.subject == f"Facturación: {text.title}"
+    assert mail.text.splitlines() == [
         text.title,
         "",
         f"Qué pasó: {text.happened}",
