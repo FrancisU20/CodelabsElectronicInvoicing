@@ -524,8 +524,9 @@ def test_terminal_transitions_record_final_at(rig: SigningTestRig, transition: s
         case "not_authorized":
             document, _receiver = _nat_52(rig)
         case "conflict":
-            document = series.admit(1042, issue_date="09/12/2026")
-            series.initializer.execute(SERIES, CUT)
+            document = series.admit(1042)
+            later = StateChanges(assign={"lastDispatchedDate": "2026-12-11"})
+            series.state.transact((StatePatch(SERIES.counter, later),))
             assert series.start(document) == OutboxEffectOutcome.APPLIED
         case "closed":
             document = _returned(rig)

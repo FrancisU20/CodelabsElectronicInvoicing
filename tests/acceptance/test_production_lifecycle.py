@@ -106,10 +106,19 @@ def test_pilot_role_admits_every_other_family(
     with pilot_api_role():
         admitted = _submit(rig, route, {**content, **source})
         foreign = _submit(rig, route, {**content, **source, "ptoEmi": "002"}, "foreign")
-        past = {"externalId": "past", "secuencial": "000001042", "fechaEmision": "09/12/2026"}
-        late = _submit(rig, route, {**content, **source, **past}, "late")
-    assert (late.status_code, json.loads(late.body)["code"]) == (422, "DATE_ORDER_VIOLATION")
     assert (admitted.status_code, foreign.status_code) == (202, 403)
+
+
+@pytest.mark.arch("§7.2")
+def test_late_date_is_rejected_without_taking_the_number(rig: SigningTestRig) -> None:
+    rig.patch_profile(StateChanges(assign={FAMILY_GATES[DocumentFamily.REMISSION_GUIDE][0]: True}))
+    rig.series.initializer.execute(
+        replace(SERIES, document_type=DocumentFamily.REMISSION_GUIDE), CUT
+    )
+    rig.series.clock.advance(timedelta(hours=6))
+    late = _submit(rig, WAYBILL, {**GUIDE, "fechaEmision": "09/12/2026"}, "late")
+    assert (late.status_code, json.loads(late.body)["code"]) == (422, "DATE_ORDER_VIOLATION")
+    assert _submit(rig, WAYBILL, GUIDE).status_code == 202
 
 
 @pytest.mark.arch("§4.1 §8 §9")
