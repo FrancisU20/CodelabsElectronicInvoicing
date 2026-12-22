@@ -720,14 +720,13 @@ def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admissi
         handler.handle(rig.event("POST", f"/v1/issuers/codelabs/{path}")).status_code
         for path in denied
     } == {403}
-    reached = handler.handle(rig.event("POST", "/v1/issuers/codelabs/credit-notes"))
-    assert reached.status_code == 400
-    assert (
-        handler.handle(
-            rig.event("POST", "/v1/issuers/codelabs/invoices", client_id="other")
-        ).status_code
-        == 403
-    )
+    kinds = ("invoices", "credit-notes", "debit-notes", "purchase-settlements", "waybills")
+    issued = (*kinds, "withholding-certificates", "batches")
+    opened = [f"/v1/issuers/codelabs/{path}" for path in issued]
+    assert {handler.handle(rig.event("POST", path)).status_code for path in opened} == {400}
+    assert {
+        handler.handle(rig.event("POST", path, client_id="other")).status_code for path in opened
+    } == {403}
     rig.store.transact((StateDelete(permission),))
     assert handler.handle(event).status_code == 403
 

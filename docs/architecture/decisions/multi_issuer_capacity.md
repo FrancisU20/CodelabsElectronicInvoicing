@@ -1,6 +1,6 @@
 # ADR 014 · Capacidad por emisor en dev Celcer
 
-Decisión de Codelabs para #259. Responsable funcional y operativo, Francisco. Aplica a dev Celcer en ambiente 1, bajo [ADR 013](dev_celcer.md). La comprobación de capacidad y costo en AWS sigue pendiente. Producción conserva su configuración.
+Decisión de Codelabs para #259. Responsable funcional y operativo, Francisco. Aplica a dev Celcer en ambiente 1, bajo [ADR 013](dev_celcer.md). La comprobación de capacidad y costo en AWS sigue pendiente. Producción usa el saldo de lotes según [C108](production_pilot.md#c108--todos-los-comprobantes-y-lotes) y conserva su configuración en lo demás.
 
 Las pruebas de volumen se ejecutan de forma aislada en local. Celcer se usa para la [validación funcional](../../runbooks/dev_celcer.md#pruebas-de-volumen). Los límites de admisión por emisor y la tasa SOAP no autorizan una prueba masiva en el SRI.
 

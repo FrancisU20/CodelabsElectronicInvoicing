@@ -49,6 +49,7 @@ from invoicing.application.document_actions.cancellation_state import (
     MODIFIED_DOCUMENT_CANCELLATION_PENDING,
 )
 from invoicing.application.security.access_error_code import AccessErrorCode
+from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, json_object
@@ -94,6 +95,7 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     WITHHOLDING_SUPPORT_NOT_SUPPORTED: (422, {}),
     WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED: (422, {}),
     INVALID_REQUEST: (400, {}),
+    SeriesErrorCode.DATE_ORDER_VIOLATION: (422, {}),
     CORRECTION_NOT_ENABLED: (422, {}),
     DOCUMENT_NOT_CORRECTABLE: (422, {}),
     REVISION_CONFLICT: (409, {}),

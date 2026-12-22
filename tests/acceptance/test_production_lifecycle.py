@@ -106,6 +106,9 @@ def test_pilot_role_admits_every_other_family(
     with pilot_api_role():
         admitted = _submit(rig, route, {**content, **source})
         foreign = _submit(rig, route, {**content, **source, "ptoEmi": "002"}, "foreign")
+        past = {"externalId": "past", "secuencial": "000001042", "fechaEmision": "09/12/2026"}
+        late = _submit(rig, route, {**content, **source, **past}, "late")
+    assert (late.status_code, json.loads(late.body)["code"]) == (422, "DATE_ORDER_VIOLATION")
     assert (admitted.status_code, foreign.status_code) == (202, 403)
 
 

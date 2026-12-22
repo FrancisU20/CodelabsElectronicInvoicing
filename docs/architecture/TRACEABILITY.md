@@ -216,7 +216,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | Sección | Comportamiento | Evidencia |
 |---|---|---|
 | §4.1, §6.2, Anexo 01 A1–A3 · T4.1 | Forma, posición, lote en línea y manifiesto, hash independiente del origen y límites | `test_batch_inline_row_limit`, `test_batch_hash_is_ordered_and_independent_of_source`, `test_batch_rejects_invalid_envelope_or_rows`, `test_batch_requires_the_credit_note_reference_and_reason`, `test_batch_rejects_manifest_outside_row_limits`, `test_row_document_id_fixed_pair_matches_golden_vector` |
-| §1.1, §4.1, §9 · T4.1 | Puerta de familia y aislamiento | `test_batch_enforces_family_gate_before_reading_rows`, `test_batch_keeps_the_production_block_and_defers_supplier_policy`, `test_batch_scope_isolates_transport_business_key_and_hash` |
+| §1.1, §4.1, §9 · T4.1 | Puerta de familia y aislamiento | `test_batch_enforces_family_gate_before_reading_rows`, `test_batch_defers_supplier_policy`, `test_batch_scope_isolates_transport_business_key_and_hash` |
 
 ### T4.2 · Reserva en línea de lotes
 

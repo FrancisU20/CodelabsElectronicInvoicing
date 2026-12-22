@@ -1,5 +1,6 @@
 from collections.abc import Callable
 from contextlib import suppress
+from datetime import date
 from secrets import randbits
 
 from invoicing.application.admission.admission_activator import AFTER_ACTIVATION as AFTER_ACTIVATION
@@ -191,6 +192,7 @@ class AdmissionService:
         limit = None
         if isinstance(request, InvoiceRequest):
             request, limit = self._prepare_invoice(request, before_anchor)
+            self._require_date_order(request)
         identifier = (
             request.correction.document_id
             if isinstance(request, InvoiceRequest) and request.correction is not None
@@ -237,6 +239,15 @@ class AdmissionService:
         if before_anchor is not None:
             before_anchor(request)
         return request, limit
+
+    def _require_date_order(self, request: InvoiceRequest) -> None:
+        number = request.number
+        if request.correction is not None or number.sequential is None:
+            return
+        counter = self._store.get_strong(number.series.counter)
+        latest = counter.attributes.get("lastDispatchedDate") if counter else None
+        if isinstance(latest, str) and number.issue_date < date.fromisoformat(latest):
+            raise AdmissionError(SeriesErrorCode.DATE_ORDER_VIOLATION)
 
     def _require_numbering(self, request: InvoiceRequest) -> None:
         number = request.number
