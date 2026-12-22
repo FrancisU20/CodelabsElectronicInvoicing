@@ -18,7 +18,7 @@ from aws_cdk import aws_lambda_event_sources as sources
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
-from infra.alarm_mail import allow_alarm_mail
+from infra.alarm_mail import allow_alarm_mail, link_alarm_console
 from infra.operations_topic import create_operations_topic, operations_email
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
@@ -26,6 +26,7 @@ from infra.stage2_functions import (
     ADMISSION_SWEEPER,
     BATCH_IMPORTER,
     RECONCILER_FANOUT,
+    RIDE_WORKER,
     create_alarm_notifier,
     create_codelabs_mapper,
     create_functions,
@@ -122,6 +123,14 @@ class Stage2Stack(Stack):
         if target.fiscal == FiscalEnvironment.PRODUCTION:
             notifier = create_alarm_notifier(self, target.name, code, alarm_topic)
             allow_alarm_mail(notifier, alarm_email)
+            link_alarm_console(
+                notifier,
+                target.settings.alarm_portal,
+                [
+                    f"/aws/lambda/invoicing-{target.name}-{component}"
+                    for component in (*functions, RIDE_WORKER.component)
+                ],
+            )
             create_alarms(
                 self,
                 target.name,

@@ -1,34 +1,30 @@
 <!doctype html>
 <html lang="es">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | Codelabs</title></head>
-<body style="margin:0;background:#EEF0F8;color:#17182C;font-family:Arial,Helvetica,sans-serif;-webkit-text-size-adjust:100%;">
-<div style="display:none;max-height:0;overflow:hidden;">${action}</div>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;background:#EEF0F8;">
-<tr><td align="center" style="padding:24px 12px;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:600px;table-layout:fixed;background:#FFFFFF;border:1px solid #DFE1EC;">
-<tr><td style="background:${accent};height:5px;line-height:5px;font-size:1px;">&nbsp;</td></tr>
-<tr><td style="padding:28px 26px 20px;">
-<table role="presentation" cellpadding="0" cellspacing="0"><tr>
-<td><img src="https://codelabsecuador.com/icon-192.png" width="38" height="38" alt="Logo de Codelabs" style="display:block;border:0;"></td>
-<td style="padding-left:12px;color:#17182C;font-size:22px;font-weight:bold;">Codelabs</td>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light"><title>${title} | ${system}</title></head>
+<body style="margin:0;background:#F4F4F6;color:#17182C;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;">${happened} ${action}</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;background:#F4F4F6;">
+<tr><td align="center" style="padding:32px 12px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;max-width:580px;background:#FFFFFF;">
+<tr><td style="padding:28px 32px 24px;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;"><tr>
+<td width="124" valign="top"><img src="cid:codelabs-logo" width="124" alt="codelabs." style="display:block;border:0;height:auto;color:#17182C;font-size:22px;font-weight:600;"></td>
+<td valign="top" align="right" style="padding-left:20px;font-size:15px;line-height:20px;font-weight:600;">${system}<br><span style="color:#6B6E82;font-size:13px;line-height:19px;font-weight:normal;">${environment}</span></td>
 </tr></table>
 </td></tr>
-<tr><td style="padding:0 26px 28px;">
-<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="background:${tint};color:${accent};padding:6px 12px;font-size:13px;line-height:18px;font-weight:bold;">Urgencia ${urgency}</td></tr></table>
-<h1 style="font-size:27px;line-height:34px;margin:14px 0 14px;">${title}</h1>
-<p style="margin:0 0 22px;color:#474A60;font-size:16px;line-height:24px;">${happened}</p>
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="width:100%;background:#F4F4FC;border:1px solid #E4E7F2;border-left:4px solid ${accent};">
-<tr><td style="padding:16px 18px;">
-<p style="margin:0 0 6px;font-size:15px;line-height:22px;font-weight:bold;">Qué hacer</p>
-<p style="margin:0;font-size:16px;line-height:24px;">${action}</p>
-</td></tr></table>
-<table width="100%" cellpadding="0" cellspacing="0" style="width:100%;margin-top:18px;font-size:15px;line-height:22px;">
-<tr><th scope="row" align="left" style="padding:10px 0;color:#474A60;font-weight:normal;">Cuándo</th><td align="right" style="padding:10px 0;font-weight:bold;">${moment}</td></tr>
-<tr><th scope="row" align="left" style="border-top:1px solid #DFE1EC;padding:10px 0;color:#474A60;font-weight:normal;">Sistema</th><td align="right" style="border-top:1px solid #DFE1EC;padding:10px 0;font-weight:bold;">${project}</td></tr>
-</table>
+<tr><td style="padding:0 32px;"><div style="border-top:1px solid #E4E5EB;height:1px;line-height:1px;font-size:1px;">&nbsp;</div></td></tr>
+<tr><td style="padding:28px 32px 32px;">
+<p style="margin:0 0 10px;color:#474A60;font-size:14px;line-height:20px;"><span style="color:${accent};">&#9679;</span>&nbsp; Urgencia ${urgency}. ${response}.</p>
+<h1 style="margin:0 0 12px;font-size:24px;line-height:31px;font-weight:600;">${title}</h1>
+<p style="margin:0 0 22px;color:#474A60;font-size:16px;line-height:25px;">${happened}</p>
+<p style="margin:0 0 4px;font-size:16px;line-height:25px;font-weight:600;">Qué hacer</p>
+<p style="margin:0 0 28px;color:#474A60;font-size:16px;line-height:25px;">${action}</p>
+<table role="presentation" cellpadding="0" cellspacing="0" align="left" style="margin:0 10px 10px 0;"><tr><td bgcolor="#4F46E5" style="border-radius:6px;"><a href="${alarm_url}" style="display:block;padding:12px 20px;border:1px solid #4F46E5;border-radius:6px;color:#FFFFFF;font-size:15px;line-height:20px;font-weight:600;text-decoration:none;">Revisar en AWS</a></td></tr></table>
+<table role="presentation" cellpadding="0" cellspacing="0" align="left" style="margin:0 0 10px;"><tr><td style="border-radius:6px;"><a href="${logs_url}" style="display:block;padding:12px 20px;border:1px solid #C9C6F5;border-radius:6px;color:#4F46E5;font-size:15px;line-height:20px;font-weight:600;text-decoration:none;">Ver registros</a></td></tr></table>
 </td></tr>
-<tr><td style="border-top:1px solid #DFE1EC;background:#F8F8FC;padding:16px 26px;color:#474A60;font-size:13px;line-height:20px;">
-Aviso automático de Codelabs Ecuador<br><span style="word-break:break-all;">Referencia: ${name}</span>
+<tr><td style="padding:0 32px;"><div style="border-top:1px solid #E4E5EB;height:1px;line-height:1px;font-size:1px;">&nbsp;</div></td></tr>
+<tr><td style="padding:18px 32px 26px;color:#6B6E82;font-size:13px;line-height:21px;">
+${moment}, hora de Ecuador<br><span style="word-break:break-word;">${reference}</span>
 </td></tr>
 </table>
 </td></tr></table>

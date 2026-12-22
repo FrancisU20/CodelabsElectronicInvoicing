@@ -10,7 +10,7 @@ from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
-from invoicing.composition.alarm_notice import ALARM_PROJECT, ALARM_TOPIC
+from invoicing.composition.alarm_notice import ALARM_ENVIRONMENT, ALARM_SYSTEM, ALARM_TOPIC
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 from invoicing.composition.production_pilot import PILOT_ISSUER, PRODUCTION
@@ -129,7 +129,11 @@ def create_alarm_notifier(
         scope,
         deployment,
         code,
-        {ALARM_PROJECT: "Facturación", ALARM_TOPIC: topic.topic_arn},
+        {
+            ALARM_SYSTEM: "Facturación electrónica",
+            ALARM_ENVIRONMENT: "Producción",
+            ALARM_TOPIC: topic.topic_arn,
+        },
         spec=ALARM_NOTIFIER,
     )
     notifier.configure_async_invoke(on_failure=destinations.SnsDestination(topic))

@@ -10,6 +10,10 @@
     "managementTrail": "create",
     "devAudiences": ["managed-dev-client"],
     "brevoCreditCapacity": 0,
-    "alarmEmail": "operations@example.invalid"
+    "alarmEmail": "operations@example.invalid",
+    "alarmPortal": {
+      "address": "https://example.awsapps.com/start",
+      "role": "ExampleOperator"
+    }
   }
 }

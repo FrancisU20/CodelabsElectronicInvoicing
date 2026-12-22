@@ -3,44 +3,61 @@ from html import escape
 from string import Template
 
 from invoicing.application.notices.alarm_notice import AlarmNotice
+from invoicing.application.notices.alarm_origin import AlarmOrigin
 from invoicing.application.notices.alarm_urgency import AlarmUrgency
+from invoicing.application.notices.console_links import ConsoleLinks
 from invoicing.application.templates.email_template import EmailTemplate
 
-ACCENTS: Mapping[AlarmUrgency, tuple[str, str]] = {
-    AlarmUrgency.MEDIUM: ("#3F37C9", "#EEEDFC"),
-    AlarmUrgency.HIGH: ("#B54708", "#FFF4E5"),
-    AlarmUrgency.CRITICAL: ("#B42318", "#FEF0EE"),
+RESPONSES: Mapping[AlarmUrgency, tuple[str, str]] = {
+    AlarmUrgency.MEDIUM: ("#F5C400", "Atiéndelo esta semana"),
+    AlarmUrgency.HIGH: ("#F2700D", "Atiéndelo hoy"),
+    AlarmUrgency.CRITICAL: ("#D92D20", "Atiéndelo ahora"),
 }
 
 
-def render_alarm(notice: AlarmNotice, project: str, design: str) -> EmailTemplate:
-    accent, tint = ACCENTS[notice.urgency]
-    moment = f"{notice.moment:%d/%m/%Y, %H:%M} (hora de Ecuador)"
+def render_alarm(
+    notice: AlarmNotice, origin: AlarmOrigin, links: ConsoleLinks, design: str
+) -> EmailTemplate:
+    accent, response = RESPONSES[notice.urgency]
     fields = {
+        "system": origin.system,
+        "environment": origin.environment,
         "accent": accent,
-        "tint": tint,
+        "urgency": notice.urgency,
+        "response": response,
         "title": notice.title,
         "happened": _sentence(notice.happened),
         "action": _sentence(notice.action),
-        "urgency": notice.urgency,
-        "moment": moment,
-        "project": project,
-        "name": notice.name,
+        "alarm_url": links.alarm,
+        "logs_url": links.logs,
+        "moment": _moment(notice),
+        "reference": notice.name,
     }
-    text = "\n".join(
+    html = Template(design).substitute({key: escape(value) for key, value in fields.items()})
+    return EmailTemplate(
+        f"{origin.system}: {notice.title}", html, _plain_text(notice, origin, links)
+    )
+
+
+def _plain_text(notice: AlarmNotice, origin: AlarmOrigin, links: ConsoleLinks) -> str:
+    return "\n".join(
         (
             notice.title,
+            f"{origin.system}, {origin.environment}",
             "",
             f"Qué pasó: {notice.happened}",
-            f"Cuándo: {moment}",
+            f"Cuándo: {_moment(notice)}, hora de Ecuador",
             f"Qué hacer: {notice.action}",
             f"Urgencia: {notice.urgency}",
             "",
+            f"Revisar en AWS: {links.alarm}",
             f"Alarma: {notice.name}",
         )
     )
-    html = Template(design).substitute({key: escape(value) for key, value in fields.items()})
-    return EmailTemplate(f"{project}: {notice.title}", html, text)
+
+
+def _moment(notice: AlarmNotice) -> str:
+    return f"{notice.moment:%d/%m/%Y, %H:%M}"
 
 
 def _sentence(text: str) -> str:
