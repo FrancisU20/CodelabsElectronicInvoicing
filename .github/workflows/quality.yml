@@ -80,3 +80,4 @@ jobs:
           name: cdk.out
           path: ${{ runner.temp }}/production-assembly
           if-no-files-found: error
+          retention-days: 7
