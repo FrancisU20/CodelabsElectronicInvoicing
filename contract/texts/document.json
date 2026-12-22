@@ -1,0 +1,27 @@
+{
+  "info": {
+    "title": "Codelabs Invoicing API",
+    "description": "API de facturación electrónica para Ecuador.\n\nLos importes viajan como cadenas decimales. Ante un error `5xx` o una respuesta perdida, repite la solicitud con la misma clave de idempotencia y el mismo contenido."
+  },
+  "servers": [
+    {
+      "url": "https://{host}",
+      "description": "Dominio de la API",
+      "variables": {
+        "host": {
+          "default": "api.example.com"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "facturas",
+      "x-displayName": "Facturas"
+    },
+    {
+      "name": "sincronizacion",
+      "x-displayName": "Sincronización"
+    }
+  ]
+}

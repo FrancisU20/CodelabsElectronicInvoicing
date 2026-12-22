@@ -28,8 +28,9 @@ def render_alarm(
         "title": notice.title,
         "happened": _sentence(notice.happened),
         "action": _sentence(notice.action),
-        "alarm_url": links.alarm,
-        "logs_url": links.logs,
+        "review_url": links.review,
+        "details_url": links.details,
+        "details_label": links.details_label,
         "moment": _moment(notice),
         "reference": notice.name,
     }
@@ -50,7 +51,7 @@ def _plain_text(notice: AlarmNotice, origin: AlarmOrigin, links: ConsoleLinks) -
             f"Qué hacer: {notice.action}",
             f"Urgencia: {notice.urgency}",
             "",
-            f"Revisar en AWS: {links.alarm}",
+            f"Revisar en AWS: {links.review}",
             f"Alarma: {notice.name}",
         )
     )

@@ -73,6 +73,7 @@ def _create_celcer(dev: Stage, targets: Targets, asset: Path) -> None:
         else None,
         dev_codelabs_invoice_issuer=delivery.single_issuer() if delivery else None,
         alarm_email=targets.stage2.alarm_email,
+        alarm_portal=targets.stage2.alarm_portal,
         management_trail=ManagementTrail.EXISTING,
         dev_bulk_recovery_groups=targets.stage2.dev_bulk_recovery_groups,
     )

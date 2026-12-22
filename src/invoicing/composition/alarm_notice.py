@@ -7,10 +7,14 @@ from aws_lambda_powertools import Logger
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from invoicing.application.notices.alarm_notice import AlarmNotice
 from invoicing.application.notices.alarm_origin import AlarmOrigin
 from invoicing.application.notices.console_access import ConsoleAccess
+from invoicing.application.notices.console_links import ConsoleLinks
 from invoicing.application.notices.link_console import link_console
+from invoicing.application.notices.link_costs import link_costs
 from invoicing.application.notices.read_alarm import read_alarm
+from invoicing.application.notices.read_budget import read_budget
 from invoicing.application.notices.render_alarm import render_alarm
 from invoicing.application.templates.email_template import EmailTemplate
 
@@ -28,12 +32,20 @@ LOGGER = Logger(service="invoicing")
 
 
 def handler(event: dict[str, object], context: object) -> None:
-    notice = read_alarm(event)
+    notice, links = _read(event, _console_access())
     origin = AlarmOrigin(os.environ[ALARM_SYSTEM], os.environ[ALARM_ENVIRONMENT])
-    links = link_console(notice, _console_access())
     mail = render_alarm(notice, origin, links, _DESIGN.read_text(encoding="utf-8"))
     if not _sent(mail):
         _publish(mail)
+
+
+def _read(event: dict[str, object], access: ConsoleAccess) -> tuple[AlarmNotice, ConsoleLinks]:
+    match event:
+        case {"Records": [{"Sns": {"Message": str(message), "Timestamp": str(timestamp)}}]}:
+            return read_budget(message, timestamp), link_costs(access)
+        case _:
+            notice = read_alarm(event)
+            return notice, link_console(notice, access)
 
 
 def _console_access() -> ConsoleAccess:

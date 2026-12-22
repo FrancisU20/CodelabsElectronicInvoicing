@@ -1,0 +1,100 @@
+{
+  "INVALID_REQUEST": {
+    "example": "invalidRequest",
+    "summary": "Formato o datos inválidos",
+    "beside": {
+      "INVALID_FEED_REQUEST": {
+        "example": "invalidIdentifier",
+        "summary": "Identificador de emisor inválido"
+      }
+    }
+  },
+  "INVALID_FEED_REQUEST": {
+    "example": "invalidRequest",
+    "summary": "Parámetros inválidos"
+  },
+  "INVALID_FEED_CURSOR": {
+    "example": "invalidCursor",
+    "summary": "Cursor inválido"
+  },
+  "INVALID_TOKEN": {
+    "example": "revokedToken",
+    "summary": "Token rechazado por la aplicación"
+  },
+  "INSUFFICIENT_SCOPE": {
+    "example": "insufficientScope",
+    "summary": "Permiso insuficiente"
+  },
+  "CLIENT_DISABLED": {
+    "example": "clientDisabled",
+    "summary": "Cliente deshabilitado"
+  },
+  "ISSUER_NOT_PERMITTED": {
+    "example": "issuerNotPermitted",
+    "summary": "Emisor no permitido"
+  },
+  "NOT_FOUND": {
+    "example": "notFound",
+    "summary": "Documento no encontrado"
+  },
+  "ARTIFACT_NOT_AVAILABLE": {
+    "example": "artifactNotAvailable",
+    "summary": "Archivo aún no disponible"
+  },
+  "ADMISSION_NOT_CONFIRMED": {
+    "example": "notConfirmed",
+    "summary": "Admisión sin confirmar"
+  },
+  "IDEMPOTENCY_KEY_REUSED": {
+    "example": "idempotencyKeyReused",
+    "summary": "Clave reutilizada con otro contenido"
+  },
+  "BUSINESS_KEY_CONFLICT": {
+    "example": "businessKeyConflict",
+    "summary": "Identificador externo usado con otro contenido"
+  },
+  "ADMISSION_IN_PROGRESS": {
+    "example": "admissionInProgress",
+    "summary": "Admisión en curso"
+  },
+  "ADMISSION_ABANDONED": {
+    "example": "admissionAbandoned",
+    "summary": "Admisión abandonada"
+  },
+  "SERIES_EXHAUSTED": {
+    "example": "seriesExhausted",
+    "summary": "Serie agotada"
+  },
+  "FEED_RESYNC_REQUIRED": {
+    "example": "resyncRequired",
+    "summary": "Cursor vencido"
+  },
+  "DOCUMENT_TOO_LARGE": {
+    "example": "documentTooLarge",
+    "summary": "Supera el tamaño permitido"
+  },
+  "INVALID_INVOICE": {
+    "example": "invalidInvoice",
+    "summary": "Datos del emisor incompletos"
+  },
+  "RIMPE_PROFILE_NOT_ENABLED": {
+    "example": "rimpeProfileNotEnabled",
+    "summary": "Régimen del emisor no habilitado"
+  },
+  "AUTHORIZATION_UNAVAILABLE": {
+    "example": "authorizationUnavailable",
+    "summary": "Autorización no disponible"
+  },
+  "ADMISSION_UNAVAILABLE": {
+    "example": "admissionUnavailable",
+    "summary": "Admisión no disponible"
+  },
+  "FEED_UNAVAILABLE": {
+    "example": "feedUnavailable",
+    "summary": "Cambios no disponibles"
+  },
+  "FEED_SNAPSHOT_NOT_READY": {
+    "example": "snapshotNotReady",
+    "summary": "Copia en preparación"
+  }
+}

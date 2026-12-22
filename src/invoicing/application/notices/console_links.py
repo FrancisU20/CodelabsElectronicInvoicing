@@ -3,5 +3,6 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True, slots=True)
 class ConsoleLinks:
-    alarm: str
-    logs: str
+    review: str
+    details: str
+    details_label: str = "Ver registros"

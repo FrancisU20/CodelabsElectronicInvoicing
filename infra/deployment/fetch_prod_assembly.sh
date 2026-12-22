@@ -4,7 +4,9 @@ invoicing_repo='FrancisU20/CodelabsElectronicInvoicing'
 invoicing_repo_id=1490581780
 invoicing_run_id="${1:?Specify the build run ID}"
 invoicing_workdir="${2:?Specify a new directory for the assembly}"
+invoicing_revision="${4:-current}"
 [[ "$invoicing_run_id" =~ ^[1-9][0-9]*$ ]]
+[[ "$invoicing_revision" == current || "$invoicing_revision" == merged ]]
 
 invoicing_workflow_id=$(gh api "repos/$invoicing_repo/actions/workflows/quality.yml" --jq .id)
 invoicing_run=$(gh api "repos/$invoicing_repo/actions/runs/$invoicing_run_id")
@@ -22,7 +24,7 @@ if [[ $# -ge 3 && "$invoicing_commit" != "$3" ]]; then
 fi
 
 invoicing_master=$(gh api "repos/$invoicing_repo/git/ref/heads/master" --jq .object.sha)
-if [[ "$invoicing_commit" != "$invoicing_master" ]]; then
+if [[ "$invoicing_revision" == current && "$invoicing_commit" != "$invoicing_master" ]]; then
   printf '%s\n' 'The build commit is not the current master HEAD.' >&2
   exit 1
 fi
