@@ -32,6 +32,11 @@ from tests.contracts.public_contract import (
 
 OPERATIONS = tuple(PUBLIC_OPERATIONS)
 
+PREVIEW_ROUTES = {
+    **ROUTE_EXPOSURE,
+    **dict.fromkeys((entry.route for entry in PUBLIC_OPERATIONS.values()), Exposure.PREVIEW),
+}
+
 
 def test_export_twice_returns_the_same_bytes() -> None:
     first, second = (
@@ -128,14 +133,22 @@ def test_conflict_codes_are_the_ones_a_document_receives() -> None:
     assert schema["enum"] == [code for code in SeriesErrorCode if code.name in assigned]
 
 
-def test_production_rejects_a_contract_without_released_operations() -> None:
+def test_production_publishes_the_public_operations() -> None:
+    published = node(build_contract(Channel.PRODUCTION, API_VERSION), "paths")
+    assert published.keys() == {entry.path for entry in PUBLIC_OPERATIONS.values()}
+
+
+def test_production_rejects_a_contract_without_released_operations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(builder, "ROUTE_EXPOSURE", PREVIEW_ROUTES)
     with pytest.raises(ContractError, match="No operation is published"):
         build_contract(Channel.PRODUCTION, API_VERSION)
 
 
 def test_production_publishes_only_released_operations(monkeypatch: pytest.MonkeyPatch) -> None:
     route = PUBLIC_OPERATIONS["getDocument"].route
-    monkeypatch.setattr(builder, "ROUTE_EXPOSURE", {**ROUTE_EXPOSURE, route: Exposure.RELEASED})
+    monkeypatch.setattr(builder, "ROUTE_EXPOSURE", {**PREVIEW_ROUTES, route: Exposure.RELEASED})
     published = build_contract(Channel.PRODUCTION, "1.0.0")
     assert list(node(published, "paths")) == ["/v1/documents/{documentId}"]
 
@@ -158,7 +171,7 @@ def test_partial_release_hides_the_schemas_of_other_operations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     released = {PUBLIC_OPERATIONS["getDocument"].route: Exposure.RELEASED}
-    monkeypatch.setattr(builder, "ROUTE_EXPOSURE", {**ROUTE_EXPOSURE, **released})
+    monkeypatch.setattr(builder, "ROUTE_EXPOSURE", {**PREVIEW_ROUTES, **released})
     partial = node(build_contract(Channel.PRODUCTION, API_VERSION))
     schemas = node(partial, "components", "schemas")
     assert schemas.keys() >= {"Document", "FiscalStatus", "Error"}
