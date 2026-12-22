@@ -4,7 +4,6 @@ from invoicing.application.notices.alarm_notice import AlarmNotice
 from invoicing.application.notices.alarm_urgency import AlarmUrgency
 
 ECUADOR = timezone(timedelta(hours=-5))
-MAIL_NAMESPACE = "AWS/SES"
 
 
 def read_alarm(event: dict[str, object]) -> AlarmNotice:
@@ -13,7 +12,7 @@ def read_alarm(event: dict[str, object]) -> AlarmNotice:
             "alarmData": {
                 "alarmName": str(name),
                 "state": {"timestamp": str(timestamp)},
-                "configuration": {"description": str(description), "metrics": list(metrics)},
+                "configuration": {"description": str(description)},
             }
         }:
             title, happened, action, urgency = description.splitlines()
@@ -24,7 +23,6 @@ def read_alarm(event: dict[str, object]) -> AlarmNotice:
                 _content(action),
                 AlarmUrgency(_content(urgency)),
                 datetime.fromisoformat(timestamp).astimezone(ECUADOR),
-                any(map(_measures_mail, metrics)),
             )
         case _:
             raise ValueError("Unexpected alarm event")
@@ -35,11 +33,3 @@ def _content(line: str) -> str:
     if not separator:
         raise ValueError("Unexpected alarm description")
     return content
-
-
-def _measures_mail(metric: object) -> bool:
-    match metric:
-        case {"metricStat": {"metric": {"namespace": str(namespace)}}}:
-            return namespace == MAIL_NAMESPACE
-        case _:
-            return False
