@@ -70,7 +70,7 @@ def _check_destination(
     url = httpx.URL(endpoint)
     dev = type(auth) is DevDispatcherAuth
     if (
-        environment != FiscalEnvironment.CERTIFICATION
+        (dev and environment != FiscalEnvironment.CERTIFICATION)
         or (auth is not None and not dev)
         or url.scheme != "https"
         or url.port is not None
