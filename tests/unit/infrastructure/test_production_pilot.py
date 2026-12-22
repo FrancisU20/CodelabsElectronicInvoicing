@@ -10,6 +10,7 @@ from infra.app import create_app
 from infra.settings import SETTINGS_VARIABLE, Targets
 from invoicing.adapters.recovery.stage2_package import read_package
 from invoicing.composition.production_pilot import BREVO_PARAMETER, BREVO_SEND_KEY, PILOT_READER
+from invoicing.domain.document_family import DocumentFamily
 from tests.unit.infrastructure.test_stage2 import _template
 from tools.check_pilot_template import WORKER_PREFIX, blockers
 
@@ -351,7 +352,7 @@ def test_invoice_pilot_limits_writes_on_source_and_restored_table(
     policy = _policy(template, "api")
     assert "admissions/PRODUCTION/codelabs/*" in policy
     assert set(findall(r"SERIES#PRODUCTION#[?]+#[0-9#*]+", policy)) == {
-        f"SERIES#PRODUCTION#?????????????#001#001#{kind}" for kind in ("01", "04")
+        f"SERIES#PRODUCTION#?????????????#001#001#{kind}" for kind in DocumentFamily
     }
     writes = {
         entry["Properties"]["RouteKey"]
@@ -361,6 +362,11 @@ def test_invoice_pilot_limits_writes_on_source_and_restored_table(
     assert writes == {
         "POST /v1/issuers/{issuerId}/invoices",
         "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/issuers/{issuerId}/debit-notes",
+        "POST /v1/issuers/{issuerId}/purchase-settlements",
+        "POST /v1/issuers/{issuerId}/waybills",
+        "POST /v1/issuers/{issuerId}/withholding-certificates",
+        "POST /v1/issuers/{issuerId}/batches",
         "POST /v1/documents/{documentId}/corrections",
         "POST /v1/documents/{documentId}/deliveries",
         "POST /v1/documents/{documentId}/cancellation-requests",
@@ -374,7 +380,7 @@ def test_invoice_pilot_limits_writes_on_source_and_restored_table(
     )
     assert "pilot-route" in blockers(Template.from_json(loads(broadened)))
     batch = dumps(template.to_json()).replace(
-        "SERIES#PRODUCTION#?????????????#001#001#01", "BATCH#*"
+        "SERIES#PRODUCTION#?????????????#001#001#01", "CLIENT#*"
     )
     missing_profile = dumps(template.to_json()).replace("CLIENT#*", "DOC#*")
     with pytest.raises(ValueError, match="invoice read partitions"):

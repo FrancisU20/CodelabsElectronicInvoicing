@@ -32,7 +32,6 @@ from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.domain.states.reservation_state import ReservationState
 from invoicing.ports.services.clock import Clock
-from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.state.state_changes import StateChanges
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
@@ -52,8 +51,8 @@ class BatchCapacityCutover:
     clock: Clock
 
     def __post_init__(self) -> None:
-        if self.target.environment != FiscalEnvironment.CERTIFICATION or not self.target.issuer_id:
-            raise ValueError("Expected a certification issuer")
+        if not self.target.issuer_id:
+            raise ValueError("Expected an issuer")
 
     def seed(self) -> StatePut:
         record = StateItem(

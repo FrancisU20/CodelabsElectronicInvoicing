@@ -13,7 +13,6 @@ from invoicing.adapters.signing.sri_invoice_xml import INVOICE_ID, SriInvoiceXml
 from invoicing.adapters.signing.sri_profile_signer import DS
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.application.admission.admission_target import AdmissionTarget
-from invoicing.application.admission.family_gate import environment_allows_family
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.fiscal_generation import STALE_GENERATION_WORK, generation_can_process
 from invoicing.application.signing.custody_policy import CustodyPolicy
@@ -158,8 +157,6 @@ def _check_xml_identity(request: SigningRequest, access_key: str) -> etree._Elem
         profile = DocumentXmlProfile.identify(root)
     except (ValueError, etree.LxmlError):
         raise SigningError(SigningErrorCode.INVALID_INVOICE) from None
-    if not environment_allows_family(key.document_type, request.environment):
-        raise SigningError(SigningErrorCode.DOCUMENT_TYPE_NOT_ALLOWED)
     if (
         key.fiscal_environment != request.environment.sri_code
         or root.findtext("infoTributaria/ambiente") != key.fiscal_environment

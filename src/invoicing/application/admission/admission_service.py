@@ -11,7 +11,6 @@ from invoicing.application.admission.admission_error import (
     IN_PROGRESS,
     INVALID_REQUEST,
     KEY_REUSED,
-    PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED,
     UNAVAILABLE,
     AdmissionError,
 )
@@ -29,7 +28,6 @@ from invoicing.application.admission.credit_note_limit import NoteReservation
 from invoicing.application.admission.custody_guard import custody_guard
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.family_gate import (
-    environment_allows_family,
     require_family_enabled,
 )
 from invoicing.application.admission.invoice_request import InvoiceRequest
@@ -119,8 +117,6 @@ class AdmissionService:
         *,
         before_anchor: Callable[[InvoiceRequest], None] | None = None,
     ) -> AdmissionOutcome:
-        if not environment_allows_family(request.family, request.scope.environment):
-            raise AdmissionError(PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED)
         try:
             reserved = self.reserve(request, before_anchor)
             if isinstance(reserved, AdmissionOutcome):
@@ -267,7 +263,7 @@ class AdmissionService:
 
     def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)
-        require_family_enabled(profile, request.family, request.scope.environment)
+        require_family_enabled(profile, request.family)
         if request.number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
             raise AdmissionError(INVALID_REQUEST)
 

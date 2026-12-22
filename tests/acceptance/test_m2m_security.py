@@ -715,7 +715,7 @@ def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admissi
     crossed = BODY.replace('"ptoEmi":"001"', '"ptoEmi":"002"')
     assert handler.handle({**event, "body": crossed}).status_code == 403
     assert handler.handle(_mapped_invoice_event(rig, OTHER)).status_code == 403
-    denied = ("batches", "debit-notes", "withholding-certificates", "waybills")
+    denied = ("batch-uploads", "series/001-001/gap-resolutions")
     assert {
         handler.handle(rig.event("POST", f"/v1/issuers/codelabs/{path}")).status_code
         for path in denied
