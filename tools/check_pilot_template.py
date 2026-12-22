@@ -7,7 +7,7 @@ from re import fullmatch
 from aws_cdk.assertions import Match, Template
 
 from infra.deployment_names import PRODUCTION_FOUNDATION
-from infra.pilot_api import BREVO_ROUTE, INVOICE_ROUTE, RESOURCE_SERVER, ROUTE_BINDINGS
+from infra.pilot_api import BREVO_ROUTE, INVOICE_ROUTES, RESOURCE_SERVER, ROUTE_BINDINGS
 from infra.stage2_functions import ADMISSION_SWEEPER, CUSTODY, TEMPLATE_PUBLISHER, WORKERS
 from infra.stage2_queues import QUEUE_NAMES
 from infra.stage2_settings import MANAGED_CERTIFICATION_CLIENT, Stage2Settings
@@ -252,8 +252,7 @@ def _pilot_routes(template: Template, authorizer: str, writing: bool) -> bool:
     }
     routes = template.find_resources("AWS::ApiGatewayV2::Route")
     if writing:
-        route, scope = ROUTE_BINDINGS[INVOICE_ROUTE]
-        expected[route] = scope
+        expected.update(dict.fromkeys(INVOICE_ROUTES, WRITE))
     expected[BREVO_ROUTE] = ""
     actual = {entry["Properties"]["RouteKey"]: entry["Properties"] for entry in routes.values()}
     if len(routes) != len(expected) or actual.keys() != expected.keys():

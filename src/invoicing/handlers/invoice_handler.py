@@ -49,6 +49,7 @@ from invoicing.application.admission.prepare_correction import correction_reques
 from invoicing.application.document_actions.cancellation_state import (
     MODIFIED_DOCUMENT_CANCELLATION_PENDING,
 )
+from invoicing.application.restore.switch_package import APPROVED_FAMILIES
 from invoicing.application.security.access_error_code import AccessErrorCode
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
@@ -177,11 +178,7 @@ class InvoiceHandler:
             payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             validated = self._validate_invoice(payload)
             request = InvoiceRequest.from_payload(scope, idempotency_key, validated, family)
-            series = request.number.series
-            if self.pilot_series is not None and (
-                request.family is not DocumentFamily.INVOICE
-                or f"{series.establishment}-{series.point}" != self.pilot_series
-            ):
+            if not self._permits(request):
                 return json_response(403, {"code": AccessErrorCode.INSUFFICIENT_SCOPE})
         except AdmissionError as error:
             return _error(error)
@@ -200,6 +197,13 @@ class InvoiceHandler:
             return json_response(422, {"code": error.code})
         return _accepted(outcome)
 
+    def _permits(self, request: InvoiceRequest) -> bool:
+        series = request.number.series
+        return self.pilot_series is None or (
+            request.family in APPROVED_FAMILIES
+            and f"{series.establishment}-{series.point}" == self.pilot_series
+        )
+
     def correct(self, scope: AdmissionScope, identifier: str, request: HttpRequest) -> HttpResponse:
         keys = [
             value
@@ -211,6 +215,8 @@ class InvoiceHandler:
         try:
             payload: PayloadValue = json.loads(request.body, object_pairs_hook=json_object)
             admission = correction_request(scope, identifier, keys[0], payload)
+            if not self._permits(admission):
+                return json_response(403, {"code": AccessErrorCode.INSUFFICIENT_SCOPE})
             outcome = self._service.admit(admission)
         except (ValueError, RecursionError):
             return json_response(400, {"code": INVALID_REQUEST})
