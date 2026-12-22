@@ -3,7 +3,7 @@ from dataclasses import replace
 from datetime import timedelta
 from hashlib import sha256
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from lxml import etree
@@ -34,6 +34,10 @@ from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutco
 from invoicing.application.outbox.outbox_publisher import OutboxPublisher
 from invoicing.application.outbox.outbox_timing import OutboxTiming
 from invoicing.application.signing.signing_error import SigningError
+from invoicing.application.templates.template_archive import TemplateArchive
+from invoicing.application.templates.template_revision import TemplateRevision
+from invoicing.application.templates.template_scope import TemplateScope
+from invoicing.application.templates.template_snapshot import TemplateSnapshot
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.admission_key import AdmissionKey
@@ -68,9 +72,11 @@ from tests.fakes.memory_object_store import MemoryObjectStore
 from tests.fakes.memory_queue import MemoryQueue
 from tests.fakes.memory_state_store import MemoryStateStore
 from tests.integration.acceptance_stores import AcceptanceStores
+from tools.preview_delivery_templates import ride_template
 
 SOURCE = "00000000000000000000000001"
 SEQUENCE = "000001042"
+BRANDED_PDF = b"%PDF-branded"
 CREDIT_BUYER: dict[str, JsonValue] = {
     "tipoIdentificacionComprador": "06",
     "identificacionComprador": "TEST-BUYER-01",
@@ -422,7 +428,7 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
         json.loads(replay.body)["id"] == document and replay.headers["Idempotent-Replay"] == "true"
     )
 
-    source = _delivery_source(rig)
+    source = _branded_source(rig)
     progress = DocumentProgress(SCOPE.target, document, 1)
     signed = source.signed_content(progress)
     rig.xml.validate_signed(signed, rig.access_key(document))
@@ -550,6 +556,24 @@ def _delivery_source(rig: SigningTestRig) -> DeliverySource:
     )
 
 
+def _branded_source(rig: SigningTestRig) -> DeliverySource:
+    objects = rig.series.objects
+    scope = TemplateScope(SCOPE.environment, SCOPE.issuer_id)
+    revision = TemplateRevision(1, ride_template())
+    branded = Mock(render=Mock(return_value=BRANDED_PDF))
+    return DeliverySource(
+        rig.series.state,
+        objects,
+        AdmissionJournal(objects),
+        RideArchive(objects, InvoiceRide(), Mock(return_value=branded)),
+        Mock(
+            evidence=Mock(
+                return_value=TemplateArchive(objects).save(TemplateSnapshot(scope, revision))
+            )
+        ),
+    )
+
+
 def _deliver(
     rig: SigningTestRig, delivery: GuardRig, source: DeliverySource, progress: DocumentProgress
 ) -> None:
@@ -563,7 +587,7 @@ def _deliver(
     archived = delivery.journal.restore(progress, "initial-rev1")
     assert archived is not None and archived.family is DocumentFamily.CREDIT_NOTE
     ride = delivery.objects.get(archived.attachments[1].key)
-    assert ride is not None and ride.content.startswith(b"%PDF-")
+    assert ride is not None and ride.content == BRANDED_PDF
 
 
 @pytest.mark.arch("§2.2 §6.2")

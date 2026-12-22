@@ -12,7 +12,7 @@
 |---|---|---|
 | C011, C043 · §9 y P-10 | [M2M](../../src/invoicing/handlers/m2m_handler.py) descuenta la duración de las consultas de autorización al emitir URL de carga y descarga | Una lectura de siete segundos concedía 300 segundos adicionales. Ahora concede 293. Se conserva la lectura fuerte y el rechazo ante agotamiento |
 | C103 · §10 e invariante 12 | [Selección de correo](../../src/invoicing/application/delivery/guarded_email_sender.py) exige la disponibilidad del adaptador de SES | Sin adaptador se elige Brevo solo con permiso, saldo y circuito disponible. Sin alternativa se difiere. La cuota sigue separada de la admisión |
-| C073 · §10.5 | [Prueba de plantilla](../../tests/unit/test_codelabs_templates.py) para 04 | Se mantiene el correo genérico sin fijar la plantilla de factura según [T3.1](../reviews/T3.1.md). El servicio conserva el RIDE base. La marca específica de 04 exige un catálogo por familia |
+| C073 · §10.5 | [Prueba de plantilla](../../tests/unit/test_codelabs_templates.py) para 04 | El correo y el RIDE usan la plantilla publicada del emisor. La selección se fija por documento |
 | C104, C105 · §11 | [Diagnóstico independiente de Stage 2](../../tools/check_pilot_template.py) | Distingue funciones, origen de los eventos, audiencia y configuración de contingencia. No cambia la síntesis, la promoción ni el estado de las funciones |
 
 ## Pruebas
