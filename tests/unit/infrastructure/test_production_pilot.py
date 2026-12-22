@@ -390,3 +390,20 @@ def test_invoice_pilot_rejects_an_unapproved_series(
     monkeypatch.setenv(SETTINGS_VARIABLE, dumps(configuration))
     with pytest.raises(ValueError):
         Targets.from_environment()
+
+
+def test_production_mail_is_limited_to_its_sender_in_the_verified_domain(
+    pilot_targets: Targets,
+) -> None:
+    pilot = pilot_targets.stage2.production_pilot
+    assert pilot is not None
+    template = _template(create_app(pilot_targets), "ProdStage", "production")
+    (grant,) = (
+        statement
+        for policy in template.find_resources("AWS::IAM::Policy").values()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if statement.get("Condition") == {"StringEquals": {"ses:FromAddress": pilot.sender}}
+    )
+    resources = dumps(grant["Resource"])
+    assert f':identity/{pilot.sender.rpartition("@")[2]}"' in resources
+    assert f"identity/{pilot.sender}" not in resources
