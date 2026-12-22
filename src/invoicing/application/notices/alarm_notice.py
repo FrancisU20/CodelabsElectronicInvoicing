@@ -12,4 +12,3 @@ class AlarmNotice:
     action: str
     urgency: AlarmUrgency
     moment: datetime
-    concerns_mail_service: bool

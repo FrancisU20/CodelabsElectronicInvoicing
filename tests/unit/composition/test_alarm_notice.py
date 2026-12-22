@@ -32,16 +32,12 @@ TEXT = (
 )
 
 
-def _event(description: str, namespace: str = "Codelabs/Invoicing") -> dict[str, object]:
-    metric = {"metricStat": {"metric": {"namespace": namespace, "name": "sample"}}}
+def _event(description: str) -> dict[str, object]:
     return {
         "alarmData": {
             "alarmName": "sample-alarm",
             "state": {"value": "ALARM", "timestamp": "2026-12-22T02:30:00.490+0000"},
-            "configuration": {
-                "metrics": [{"expression": "FILL(m1, 0)"}, metric],
-                "description": description,
-            },
+            "configuration": {"description": description},
         }
     }
 
@@ -78,10 +74,8 @@ def test_alarm_is_mailed_with_the_design(clients: dict[str, Mock]) -> None:
     html = content["Body"]["Html"]["Data"]
     assert "Falló &lt;un&gt; envío</h1>" in html and "Urgencia alta" in html
     assert "Revisa." in html and "${" not in html
-    (logo,) = content["Attachments"]
-    assert logo["ContentDisposition"] == "INLINE"
-    assert f'src="cid:{logo["ContentId"]}"' in html
-    assert logo["RawContent"].startswith(b"\x89PNG")
+    assert 'src="https://codelabsecuador.com/email/codelabs-logo.png"' in html
+    assert "Attachments" not in content
     clients["sns"].publish.assert_not_called()
 
 
@@ -104,19 +98,18 @@ def test_buttons_open_the_alarm_and_the_logs_around_it(
 
 
 @pytest.mark.parametrize(
-    ("failure", "namespace"),
+    "failure",
     [
-        (ClientError({"Error": {"Code": "MessageRejected"}}, "SendEmail"), "Codelabs/Invoicing"),
-        (ReadTimeoutError(endpoint_url="https://example.com"), "Codelabs/Invoicing"),
-        (None, "AWS/SES"),
+        ClientError({"Error": {"Code": "AccountSendingPausedException"}}, "SendEmail"),
+        ReadTimeoutError(endpoint_url="https://example.com"),
     ],
-    ids=["mail rejected", "mail timeout", "mail service at risk"],
+    ids=["mail suspended", "mail timeout"],
 )
 def test_plain_notice_covers_a_mail_service_problem(
-    clients: dict[str, Mock], failure: Exception | None, namespace: str
+    clients: dict[str, Mock], failure: Exception
 ) -> None:
     clients["sesv2"].send_email.side_effect = failure
-    _handle(clients, _event(DESCRIPTION, namespace))
+    _handle(clients, _event(DESCRIPTION))
     clients["sesv2"].send_email.assert_called_once()
     clients["sns"].publish.assert_called_once_with(
         TopicArn="sample-topic", Subject="Facturacion: Fallo <un> envio", Message=TEXT
