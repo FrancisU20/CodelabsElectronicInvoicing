@@ -1,0 +1,149 @@
+{
+  "summary": "Consultar un documento",
+  "description": "Devuelve el estado fiscal actual del documento.",
+  "tags": [
+    "facturas"
+  ],
+  "parameters": [
+    {
+      "name": "documentId",
+      "in": "path",
+      "required": true,
+      "description": "Identificador del comprobante.",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "responses": {
+    "200": {
+      "description": "Estado del documento",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Document"
+          },
+          "examples": {
+            "authorized": {
+              "summary": "Autorizado",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "AUTHORIZED",
+                "secuencial": "000001042"
+              }
+            },
+            "authorizedExternal": {
+              "summary": "Autorizado, numeración externa",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "AUTHORIZED"
+              }
+            },
+            "pending": {
+              "summary": "Pendiente de autorización",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "AUTH_PENDING",
+                "secuencial": "000001042"
+              }
+            },
+            "reconciling": {
+              "summary": "En verificación con el SRI",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "RECONCILING",
+                "secuencial": "000001042"
+              }
+            },
+            "returned": {
+              "summary": "Devuelto por el SRI",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "RETURNED",
+                "secuencial": "000001042"
+              }
+            },
+            "notAuthorized": {
+              "summary": "No autorizado por el SRI",
+              "value": {
+                "id": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                "fiscalStatus": "NOT_AUTHORIZED",
+                "secuencial": "000001042"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-codelabs-scenarios": [
+    {
+      "id": "authorized",
+      "title": "Autorizado, numeración automática",
+      "status": 200,
+      "example": "authorized",
+      "next": {
+        "operation": "createDownloadUrl",
+        "scenario": "issued"
+      }
+    },
+    {
+      "id": "authorized-external",
+      "title": "Autorizado, numeración externa",
+      "status": 200,
+      "example": "authorizedExternal",
+      "next": {
+        "operation": "createDownloadUrl",
+        "scenario": "issued"
+      }
+    },
+    {
+      "id": "pending",
+      "title": "Pendiente de autorización",
+      "status": 200,
+      "example": "pending"
+    },
+    {
+      "id": "sri-code-70",
+      "title": "Código 70 del SRI, en procesamiento",
+      "status": 200,
+      "example": "reconciling"
+    },
+    {
+      "id": "returned",
+      "title": "Rechazo del SRI: devuelto",
+      "status": 200,
+      "example": "returned"
+    },
+    {
+      "id": "not-authorized",
+      "title": "Rechazo del SRI: no autorizado",
+      "status": 200,
+      "example": "notAuthorized"
+    },
+    {
+      "id": "not-found",
+      "title": "No encontrado",
+      "status": 404,
+      "example": "notFound"
+    },
+    {
+      "id": "invalid-token",
+      "title": "Token inválido",
+      "status": 401,
+      "example": "invalidToken"
+    },
+    {
+      "id": "insufficient-scope",
+      "title": "Permisos insuficientes",
+      "status": 403,
+      "example": "insufficientScope"
+    },
+    {
+      "id": "unavailable",
+      "title": "Servicio temporalmente no disponible",
+      "status": 503,
+      "example": "authorizationUnavailable"
+    }
+  ]
+}

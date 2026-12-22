@@ -1,0 +1,112 @@
+name: Activate public contract
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_run_id:
+        description: Quality run ID of the deployed master build
+        required: true
+        type: string
+      rollback_of:
+        description: Activation sequence to restore (leave empty to publish the current contract)
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: activate-contract
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: vars.CONTRACT_ACTIVATION == 'enabled' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    env:
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      ROLLBACK_OF: ${{ inputs.rollback_of }}
+    steps:
+      - name: Check out master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.8"
+      - name: Install Python and dependencies
+        run: uv sync --locked
+      - name: Fetch the deployed build and the published contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=current
+          commit="$GITHUB_SHA"
+          bash contract/fetch_activation.sh "$RUNNER_TEMP/published"
+          if [[ -n "$ROLLBACK_OF" ]]; then
+            bash contract/fetch_activation.sh "$RUNNER_TEMP/restored" "$ROLLBACK_OF"
+            revision=merged
+            [[ "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN_ID" --jq .head_sha)
+          fi
+          bash infra/deployment/fetch_prod_assembly.sh \
+            "$BUILD_RUN_ID" "$RUNNER_TEMP/release" "$commit" "$revision"
+      - name: Export the activation
+        run: |
+          sequence=1
+          if [[ -f "$RUNNER_TEMP/published/manifest.json" ]]; then
+            sequence=$(jq -er '.activationSequence + 1' "$RUNNER_TEMP/published/manifest.json")
+          fi
+          rollback=()
+          if [[ -n "$ROLLBACK_OF" ]]; then
+            rollback=(--restored "$RUNNER_TEMP/restored" --rollback-of "$ROLLBACK_OF")
+          fi
+          template=$(find "$RUNNER_TEMP/release/cdk.out" -name '*productionstage2*.template.json')
+          uv run --locked python -m contract.export_activation --output "$RUNNER_TEMP/contract" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --sequence "$sequence" \
+            --build-run-id "$BUILD_RUN_ID" --template "$template" \
+            --assembly "$RUNNER_TEMP/release/cdk.out.zip" "${rollback[@]}"
+      - name: Compare with the published contract
+        run: |
+          mode=()
+          [[ -z "$ROLLBACK_OF" ]] || mode=(--informative)
+          bash contract/install_oasdiff.sh "$RUNNER_TEMP/oasdiff"
+          uv run --locked python -m contract.compare_contracts --published "$RUNNER_TEMP/published" \
+            --candidate "$RUNNER_TEMP/contract" --oasdiff "$RUNNER_TEMP/oasdiff/oasdiff" "${mode[@]}"
+      - name: Hand over the activation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: contract-activation
+          path: ${{ runner.temp }}/contract
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Publish the immutable activation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          contract="$RUNNER_TEMP/contract"
+          gh run download "$GITHUB_RUN_ID" --name contract-activation --dir "$contract"
+          tag=$(jq -er '"\(.activationSequence)\t\(.apiVersion)"' "$contract/manifest.json" |
+            awk -F '\t' '{printf "contract-%04d-v%s", $1, $2}')
+          gh release create "$tag" "$contract"/*.json --target "$GITHUB_SHA" \
+            --title "$tag" --notes "Public API contract" --latest=false
+          immutable=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq .immutable)
+          if [[ "$immutable" == false ]]; then
+            gh release delete "$tag" --cleanup-tag --yes
+            printf '%s\n' 'Immutable releases must be enabled before activating a contract.' >&2
+            exit 1
+          fi
+          [[ "$immutable" == true ]]

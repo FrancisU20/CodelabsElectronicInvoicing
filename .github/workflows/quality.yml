@@ -33,9 +33,35 @@ jobs:
       - name: Check formatting
         run: uv run --locked ruff format --check .
       - name: Check types
-        run: uv run --locked mypy src infra simulators tests
+        run: uv run --locked mypy src infra simulators contract tests
       - name: Run non-integration tests
         run: uv run --locked pytest -m "not integration"
+      - name: Export the public contract
+        run: |
+          uv run --locked python -m contract.export_preview --output "$RUNNER_TEMP/contract" \
+            --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"
+      - name: Lint the public contract
+        env:
+          SPECTRAL_VERSION: "6.17.1"
+        run: |
+          npx --yes --package "@stoplight/spectral-cli@$SPECTRAL_VERSION" spectral lint \
+            "$RUNNER_TEMP/contract/openapi.json" --ruleset contract/spectral.yaml --fail-severity warn
+      - name: Compare with the published contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash contract/install_oasdiff.sh "$RUNNER_TEMP/oasdiff"
+          bash contract/fetch_activation.sh "$RUNNER_TEMP/published"
+          uv run --locked python -m contract.compare_contracts --published "$RUNNER_TEMP/published" \
+            --candidate "$RUNNER_TEMP/contract" --oasdiff "$RUNNER_TEMP/oasdiff/oasdiff"
+      - name: Publish the contract preview
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: contract-preview-${{ github.sha }}
+          path: ${{ runner.temp }}/contract
+          if-no-files-found: error
+          retention-days: 14
       - name: Synthesize using test accounts
         run: |
           INVOICING_CDK_TARGETS="$(cat infra/targets.example.json)" \

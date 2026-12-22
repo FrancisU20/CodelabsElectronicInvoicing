@@ -1,0 +1,424 @@
+{
+  "FiscalStatus": {
+    "type": "string",
+    "description": "Estado fiscal del comprobante.\n\n- `ACCEPTED`: Admitido de forma durable.\n- `ABANDONED`: Admisión abandonada.\n- `ORDER_HOLD`: Espera su turno en la serie.\n- `GAP_DECISION_REQUIRED`: Falta un secuencial anterior.\n- `NUMBER_CLAIMED`: Número reservado.\n- `CONFLICT`: Conflicto que requiere atención.\n- `SIGNED`: XML firmado.\n- `SUBMITTING`: Enviándose al SRI.\n- `SRI_RECEIVED`: Recibido por el SRI.\n- `RETURNED`: Devuelto por el SRI.\n- `RECONCILING`: Resultado en verificación con el SRI.\n- `AUTH_PENDING`: Pendiente de autorización.\n- `AUTHORIZED`: Autorizado por el SRI.\n- `NOT_AUTHORIZED`: No autorizado por el SRI.",
+    "enum": {
+      "$code": "fiscal_statuses"
+    }
+  },
+  "InvoiceTax": {
+    "type": "object",
+    "required": [
+      "codigo",
+      "codigoPorcentaje",
+      "tarifa"
+    ],
+    "properties": {
+      "codigo": {
+        "type": "string",
+        "description": "Código de impuesto del SRI: `2` IVA, `3` ICE, `5` IRBPNR.",
+        "enum": [
+          "2",
+          "3",
+          "5"
+        ]
+      },
+      "codigoPorcentaje": {
+        "type": "string",
+        "description": "Código de tarifa del SRI.",
+        "pattern": "^[0-9]{1,4}$"
+      },
+      "tarifa": {
+        "type": "string",
+        "description": "Porcentaje de la tarifa, con hasta dos decimales y cuatro cifras significativas.",
+        "pattern": "^[0-9]{1,4}(\\.[0-9]{1,2})?$"
+      }
+    }
+  },
+  "InvoiceLine": {
+    "type": "object",
+    "required": [
+      "codigoPrincipal",
+      "descripcion",
+      "cantidad",
+      "precioUnitario",
+      "descuento",
+      "impuestos"
+    ],
+    "properties": {
+      "codigoPrincipal": {
+        "type": "string",
+        "description": "Código del producto o servicio.",
+        "minLength": 1,
+        "maxLength": 25,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "codigoAuxiliar": {
+        "type": "string",
+        "description": "Código alterno.",
+        "minLength": 1,
+        "maxLength": 25,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "descripcion": {
+        "type": "string",
+        "description": "Descripción del producto o servicio.",
+        "minLength": 1,
+        "maxLength": 300,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "cantidad": {
+        "type": "string",
+        "description": "Cantidad mayor que cero, con hasta seis decimales y 18 cifras.",
+        "pattern": "^[0-9]{1,14}(\\.[0-9]{1,6})?$"
+      },
+      "precioUnitario": {
+        "type": "string",
+        "description": "Precio unitario sin impuestos, con hasta seis decimales y 18 cifras.",
+        "pattern": "^[0-9]{1,14}(\\.[0-9]{1,6})?$"
+      },
+      "descuento": {
+        "type": "string",
+        "description": "Descuento de la línea, con hasta dos decimales.",
+        "pattern": "^[0-9]{1,14}(\\.[0-9]{1,2})?$"
+      },
+      "impuestos": {
+        "type": "array",
+        "description": "Impuestos de la línea, sin repetir código y tarifa.",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/components/schemas/InvoiceTax"
+        }
+      }
+    },
+    "description": "La base es `cantidad` × `precioUnitario` − `descuento` y no puede ser negativa. La base y cada impuesto se redondean a dos decimales; la mitad sube."
+  },
+  "InvoicePayment": {
+    "type": "object",
+    "required": [
+      "formaPago",
+      "total"
+    ],
+    "properties": {
+      "formaPago": {
+        "type": "string",
+        "description": "Código de forma de pago del SRI, de `01` a `21`.",
+        "pattern": "^(0[1-9]|1[0-9]|2[01])$"
+      },
+      "total": {
+        "type": "string",
+        "description": "Valor pagado con esta forma de pago.",
+        "pattern": "^[0-9]{1,14}(\\.[0-9]{1,2})?$"
+      }
+    }
+  },
+  "InvoiceRequest": {
+    "type": "object",
+    "description": "Los importes son cadenas decimales con hasta 14 cifras. Los números JSON con decimales se rechazan, igual que los textos con espacios al inicio o al final. Los textos van en una sola línea, sin saltos, tabulaciones ni espacios de no separación.\n\nUn campo que no aparece aquí no se rechaza si su nombre usa solo caracteres ASCII, pero forma parte del contenido: cambiarlo con la misma clave devuelve `409`.",
+    "required": [
+      "documentType",
+      "externalId",
+      "estab",
+      "ptoEmi",
+      "fechaEmision",
+      "tipoIdentificacionComprador",
+      "razonSocialComprador",
+      "identificacionComprador",
+      "detalles",
+      "pagos",
+      "total"
+    ],
+    "properties": {
+      "documentType": {
+        "type": "string",
+        "description": "Tipo de comprobante. Siempre `01` para factura.",
+        "const": {
+          "$code": "invoice_document_type"
+        }
+      },
+      "externalId": {
+        "type": "string",
+        "description": "Identificador de la venta en tu sistema. Es la clave de negocio: no puede repetirse en otra factura del mismo emisor.",
+        "minLength": 1,
+        "maxLength": 255
+      },
+      "estab": {
+        "type": "string",
+        "description": "Código de establecimiento.",
+        "pattern": "^[0-9]{3}$"
+      },
+      "ptoEmi": {
+        "type": "string",
+        "description": "Código de punto de emisión.",
+        "pattern": "^[0-9]{3}$"
+      },
+      "secuencial": {
+        "type": "string",
+        "description": "Número secuencial de nueve dígitos. Envíalo en una serie con numeración externa y omítelo en una serie con numeración automática.",
+        "pattern": "^(?!0{9}$)[0-9]{9}$"
+      },
+      "fechaEmision": {
+        "type": "string",
+        "description": "Fecha de emisión con formato `dd/mm/aaaa`. En una serie con numeración automática no puede ser futura, según la hora de Ecuador continental.",
+        "pattern": "^[0-9]{2}/[0-9]{2}/20[0-9]{2}$"
+      },
+      "tipoIdentificacionComprador": {
+        "type": "string",
+        "description": "Tipo de identificación del SRI: `04` RUC, `05` cédula, `06` pasaporte, `07` consumidor final, `08` identificación del exterior.",
+        "enum": [
+          "04",
+          "05",
+          "06",
+          "07",
+          "08"
+        ]
+      },
+      "razonSocialComprador": {
+        "type": "string",
+        "description": "Nombre o razón social del comprador.",
+        "minLength": 1,
+        "maxLength": 300,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "identificacionComprador": {
+        "type": "string",
+        "description": "Número de identificación del comprador.",
+        "minLength": 1,
+        "maxLength": 20,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "detalles": {
+        "type": "array",
+        "description": "Líneas de la factura.",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/components/schemas/InvoiceLine"
+        }
+      },
+      "pagos": {
+        "type": "array",
+        "description": "Formas de pago. Su suma debe coincidir con `total`.",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/components/schemas/InvoicePayment"
+        }
+      },
+      "total": {
+        "type": "string",
+        "description": "Total de la factura: suma de las bases y de los impuestos de las líneas, a dos decimales. Debe coincidir con la suma de los pagos.",
+        "pattern": "^[0-9]{1,14}(\\.[0-9]{1,2})?$"
+      },
+      "placa": {
+        "type": "string",
+        "description": "Placa del vehículo, cuando corresponde.",
+        "minLength": 1,
+        "maxLength": 20,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
+      "deliveryEmail": {
+        "type": "string",
+        "description": "Correo del comprador para enviarle el comprobante autorizado. Si lo omites, la API no envía correo.",
+        "maxLength": 254,
+        "pattern": "^[^\\s@]+@[^\\s@]+$"
+      }
+    }
+  },
+  "Document": {
+    "type": "object",
+    "required": [
+      "id",
+      "fiscalStatus"
+    ],
+    "properties": {
+      "id": {
+        "type": "string",
+        "description": "Identificador del comprobante en la API."
+      },
+      "fiscalStatus": {
+        "$ref": "#/components/schemas/FiscalStatus"
+      },
+      "errorCode": {
+        "$ref": "#/components/schemas/ConflictCode"
+      },
+      "secuencial": {
+        "type": "string",
+        "description": "Número secuencial de nueve dígitos asignado por la API. Solo aparece en series con numeración automática, cuando el documento ya tiene número.",
+        "pattern": "^[0-9]{9}$"
+      }
+    }
+  },
+  "Error": {
+    "type": "object",
+    "required": [
+      "code"
+    ],
+    "properties": {
+      "code": {
+        "type": "string",
+        "description": "Código estable del error."
+      }
+    }
+  },
+  "DownloadRequest": {
+    "type": "object",
+    "required": [
+      "variant"
+    ],
+    "properties": {
+      "variant": {
+        "type": "string",
+        "description": "Archivo solicitado: `signed` XML firmado, `authorized` XML autorizado o `ride` representación impresa.",
+        "enum": {
+          "$code": "download_variants"
+        }
+      }
+    }
+  },
+  "DownloadUrl": {
+    "type": "object",
+    "required": [
+      "url"
+    ],
+    "properties": {
+      "url": {
+        "type": "string",
+        "description": "Enlace temporal de descarga, válido por un máximo de cinco minutos.",
+        "format": "uri"
+      }
+    }
+  },
+  "FeedEntry": {
+    "type": "object",
+    "required": [
+      "seq",
+      "eventId",
+      "documentId",
+      "revision",
+      "fiscalStatus"
+    ],
+    "properties": {
+      "seq": {
+        "type": "string",
+        "description": "Posición del cambio."
+      },
+      "eventId": {
+        "type": "string",
+        "description": "Identificador del evento. Úsalo para descartar repetidos."
+      },
+      "documentId": {
+        "type": "string",
+        "description": "Identificador del comprobante."
+      },
+      "revision": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Revisión del comprobante."
+      },
+      "fiscalStatus": {
+        "$ref": "#/components/schemas/FiscalStatus"
+      },
+      "errorCode": {
+        "$ref": "#/components/schemas/ConflictCode"
+      },
+      "eventType": {
+        "type": "string",
+        "description": "Tipo de evento adicional.",
+        "enum": {
+          "$code": "feed_event_types"
+        }
+      },
+      "missingSequential": {
+        "type": "integer",
+        "description": "Secuencial que falta en la serie."
+      }
+    }
+  },
+  "ChangePage": {
+    "type": "object",
+    "required": [
+      "events",
+      "cursor",
+      "hasMore"
+    ],
+    "properties": {
+      "events": {
+        "type": "array",
+        "description": "Cambios en orden.",
+        "items": {
+          "$ref": "#/components/schemas/FeedEntry"
+        }
+      },
+      "cursor": {
+        "type": "string",
+        "description": "Guárdalo y envíalo en la siguiente consulta."
+      },
+      "hasMore": {
+        "type": "boolean",
+        "description": "Indica si quedan más cambios."
+      }
+    }
+  },
+  "Snapshot": {
+    "type": "object",
+    "required": [
+      "documents",
+      "feedCursor",
+      "nextPage"
+    ],
+    "properties": {
+      "documents": {
+        "type": "array",
+        "description": "Estado actual de los comprobantes.",
+        "items": {
+          "$ref": "#/components/schemas/FeedEntry"
+        }
+      },
+      "feedCursor": {
+        "type": "string",
+        "description": "Cursor para continuar con los cambios al terminar la copia."
+      },
+      "nextPage": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Cursor de la siguiente página o `null` si terminó."
+      }
+    }
+  },
+  "ConflictCode": {
+    "type": "string",
+    "description": "Motivo del conflicto. Solo aparece cuando `fiscalStatus` es `CONFLICT`.\n\n- `SEQUENTIAL_ALREADY_CLAIMED`: El secuencial ya pertenece a otro documento.\n- `SERIES_EXHAUSTED`: La serie no tiene más números.\n- `DATE_ORDER_VIOLATION`: La fecha es anterior a la última de la serie.",
+    "enum": {
+      "$code": "conflict_codes"
+    }
+  },
+  "AccessRejection": {
+    "type": "object",
+    "description": "Rechazo de acceso. La puerta de entrada responde con `message`; la aplicación responde con `code`.",
+    "minProperties": 1,
+    "properties": {
+      "code": {
+        "type": "string",
+        "description": "Código estable del error."
+      },
+      "message": {
+        "type": "string",
+        "description": "Mensaje de la puerta de entrada."
+      }
+    }
+  },
+  "GatewayError": {
+    "type": "object",
+    "description": "Error de la puerta de entrada, antes o después de la aplicación.",
+    "required": [
+      "message"
+    ],
+    "properties": {
+      "message": {
+        "type": "string",
+        "description": "Mensaje de la puerta de entrada."
+      }
+    }
+  }
+}

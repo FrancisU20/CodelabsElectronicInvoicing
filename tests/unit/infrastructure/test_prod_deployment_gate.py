@@ -60,6 +60,7 @@ def test_only_quality_can_leave_the_hosted_runner() -> None:
         for path in WORKFLOWS.glob("*.yml")
     }
     assert runners == {
+        "activate-contract.yml": {"ubuntu-24.04"},
         "deploy-prod-dispatch.yml": set(),
         "deploy-prod.yml": {"ubuntu-24.04"},
         "quality.yml": {"${{ vars.QUALITY_RUNNER || 'ubuntu-24.04' }}"},
@@ -72,6 +73,8 @@ def test_only_quality_can_leave_the_hosted_runner() -> None:
         ("approved", True),
         ("approved-sso", True),
         ("stale", False),
+        ("stale-merged", True),
+        ("unmerged-merged", False),
         ("stale-dispatcher", False),
         ("quality-failed", False),
         ("no-pr", False),
@@ -84,6 +87,8 @@ def test_only_quality_can_leave_the_hosted_runner() -> None:
 def test_fetch_production_assembly_requires_current_merged_quality_build(
     tmp_path: Path, case: str, accepted: bool
 ) -> None:
+    case, marker, _ = case.partition("-merged")
+    merged = [marker.removeprefix("-")] if marker else []
     archive = tmp_path / "fixture.zip"
     with ZipFile(archive, "w") as package:
         package.writestr("manifest.json", "{}")
@@ -92,6 +97,7 @@ def test_fetch_production_assembly_requires_current_merged_quality_build(
     arguments = [str(SCRIPT), str(BUILD_ID), str(release)]
     if case != "approved-sso":
         arguments.append(dispatcher)
+    arguments.extend(merged)
 
     build = run(
         ["bash", "-c", MOCK_GITHUB, "gate", *arguments],

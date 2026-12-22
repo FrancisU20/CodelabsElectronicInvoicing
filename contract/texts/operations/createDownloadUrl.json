@@ -1,0 +1,106 @@
+{
+  "summary": "Obtener un enlace de descarga",
+  "description": "Genera un enlace temporal para descargar un archivo del documento. Los XML se descargan comprimidos con gzip. El XML autorizado solo existe después de la autorización del SRI.",
+  "tags": [
+    "facturas"
+  ],
+  "parameters": [
+    {
+      "name": "documentId",
+      "in": "path",
+      "required": true,
+      "description": "Identificador del comprobante.",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "requestBody": {
+    "required": true,
+    "content": {
+      "application/json": {
+        "schema": {
+          "$ref": "#/components/schemas/DownloadRequest"
+        },
+        "examples": {
+          "authorized": {
+            "summary": "XML autorizado",
+            "value": {
+              "variant": "authorized"
+            }
+          },
+          "ride": {
+            "summary": "RIDE",
+            "value": {
+              "variant": "ride"
+            }
+          },
+          "signed": {
+            "summary": "XML firmado",
+            "value": {
+              "variant": "signed"
+            }
+          }
+        }
+      }
+    }
+  },
+  "responses": {
+    "200": {
+      "description": "Enlace generado",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/DownloadUrl"
+          },
+          "examples": {
+            "issued": {
+              "summary": "Enlace temporal",
+              "value": {
+                "url": "https://downloads.example.com/documento.xml.gz"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-codelabs-scenarios": [
+    {
+      "id": "issued",
+      "title": "Enlace generado",
+      "status": 200,
+      "example": "issued"
+    },
+    {
+      "id": "artifact-not-available",
+      "title": "Archivo aún no disponible",
+      "status": 404,
+      "example": "artifactNotAvailable"
+    },
+    {
+      "id": "format-error",
+      "title": "Error de formato",
+      "status": 400,
+      "example": "invalidRequest"
+    },
+    {
+      "id": "invalid-token",
+      "title": "Token inválido",
+      "status": 401,
+      "example": "invalidToken"
+    },
+    {
+      "id": "insufficient-scope",
+      "title": "Permisos insuficientes",
+      "status": 403,
+      "example": "insufficientScope"
+    },
+    {
+      "id": "unavailable",
+      "title": "Servicio temporalmente no disponible",
+      "status": 503,
+      "example": "authorizationUnavailable"
+    }
+  ]
+}

@@ -1,0 +1,107 @@
+{
+  "summary": "Obtener una copia completa",
+  "description": "Devuelve el estado actual de los documentos para iniciar o reparar la sincronización.",
+  "tags": [
+    "sincronizacion"
+  ],
+  "parameters": [
+    {
+      "name": "issuerId",
+      "in": "path",
+      "required": true,
+      "description": "Identificador del emisor en la API.",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "cursor",
+      "in": "query",
+      "description": "Valor de `nextPage` de la página anterior.",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "limit",
+      "in": "query",
+      "description": "Elementos por página.",
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": {
+          "$code": "page_limit"
+        },
+        "default": {
+          "$code": "page_limit"
+        }
+      }
+    }
+  ],
+  "responses": {
+    "200": {
+      "description": "Página de la copia",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/Snapshot"
+          },
+          "examples": {
+            "lastPage": {
+              "summary": "Última página",
+              "value": {
+                "documents": [
+                  {
+                    "seq": "2",
+                    "eventId": "01KD1C6S8Y9Z0ABCDEFGHJKMN2",
+                    "documentId": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                    "revision": 1,
+                    "fiscalStatus": "AUTHORIZED"
+                  }
+                ],
+                "feedCursor": "cursor-de-ejemplo",
+                "nextPage": null
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-codelabs-scenarios": [
+    {
+      "id": "last-page",
+      "title": "Última página",
+      "status": 200,
+      "example": "lastPage",
+      "next": {
+        "operation": "listChanges",
+        "scenario": "page"
+      }
+    },
+    {
+      "id": "snapshot-not-ready",
+      "title": "Copia en preparación",
+      "status": 503,
+      "example": "snapshotNotReady"
+    },
+    {
+      "id": "resync-required",
+      "title": "Cursor vencido",
+      "status": 410,
+      "example": "resyncRequired"
+    },
+    {
+      "id": "invalid-token",
+      "title": "Token inválido",
+      "status": 401,
+      "example": "invalidToken"
+    },
+    {
+      "id": "insufficient-scope",
+      "title": "Permisos insuficientes",
+      "status": 403,
+      "example": "insufficientScope"
+    }
+  ]
+}

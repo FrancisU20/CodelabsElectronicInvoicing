@@ -1,0 +1,7 @@
+extends: spectral:oas
+rules:
+  info-contact: off
+  operation-tag-defined: error
+  operation-operationId: error
+  operation-description: error
+  oas3-unused-component: error

@@ -1,0 +1,130 @@
+{
+  "summary": "Consultar cambios",
+  "description": "Devuelve los cambios de estado de los documentos del emisor, en orden. Los cambios se conservan 30 días. Si el cursor queda fuera de ese plazo, la API responde `410`: obtén una copia completa y continúa desde su `feedCursor`.",
+  "tags": [
+    "sincronizacion"
+  ],
+  "parameters": [
+    {
+      "name": "issuerId",
+      "in": "path",
+      "required": true,
+      "description": "Identificador del emisor en la API.",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "cursor",
+      "in": "query",
+      "description": "Cursor de la consulta anterior. Omítelo solo si guardas los cambios desde el inicio.",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "limit",
+      "in": "query",
+      "description": "Elementos por página.",
+      "schema": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": {
+          "$code": "page_limit"
+        },
+        "default": {
+          "$code": "page_limit"
+        }
+      }
+    }
+  ],
+  "responses": {
+    "200": {
+      "description": "Página de cambios",
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/ChangePage"
+          },
+          "examples": {
+            "page": {
+              "summary": "Con cambios",
+              "value": {
+                "events": [
+                  {
+                    "seq": "1",
+                    "eventId": "01KD1C6S8Y9Z0ABCDEFGHJKMN1",
+                    "documentId": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                    "revision": 1,
+                    "fiscalStatus": "ACCEPTED"
+                  },
+                  {
+                    "seq": "2",
+                    "eventId": "01KD1C6S8Y9Z0ABCDEFGHJKMN2",
+                    "documentId": "01KD1C5R7X8Y9Z0ABCDEFGHJKM",
+                    "revision": 1,
+                    "fiscalStatus": "AUTHORIZED"
+                  }
+                ],
+                "cursor": "cursor-de-ejemplo",
+                "hasMore": false
+              }
+            },
+            "empty": {
+              "summary": "Sin cambios",
+              "value": {
+                "events": [],
+                "cursor": "cursor-de-ejemplo",
+                "hasMore": false
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "x-codelabs-scenarios": [
+    {
+      "id": "page",
+      "title": "Con cambios",
+      "status": 200,
+      "example": "page"
+    },
+    {
+      "id": "empty",
+      "title": "Sin cambios",
+      "status": 200,
+      "example": "empty"
+    },
+    {
+      "id": "invalid-cursor",
+      "title": "Cursor inválido",
+      "status": 400,
+      "example": "invalidCursor"
+    },
+    {
+      "id": "resync-required",
+      "title": "Cursor vencido",
+      "status": 410,
+      "example": "resyncRequired"
+    },
+    {
+      "id": "invalid-token",
+      "title": "Token inválido",
+      "status": 401,
+      "example": "invalidToken"
+    },
+    {
+      "id": "insufficient-scope",
+      "title": "Permisos insuficientes",
+      "status": 403,
+      "example": "insufficientScope"
+    },
+    {
+      "id": "unavailable",
+      "title": "Servicio temporalmente no disponible",
+      "status": 503,
+      "example": "authorizationUnavailable"
+    }
+  ]
+}
