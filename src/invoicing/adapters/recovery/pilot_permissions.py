@@ -5,8 +5,12 @@ from invoicing.adapters.recovery.pilot_route import BASE_EXPORT, STREAM_EXPORT, 
 from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
 from invoicing.application.restore.pilot_binding import CONTROL
 from invoicing.application.restore.pilot_destination import PilotDestination
-from invoicing.application.restore.switch_package import APPROVED_ISSUER, APPROVED_SERIES, PUBLISHER
-from invoicing.domain.document_family import DocumentFamily
+from invoicing.application.restore.switch_package import (
+    APPROVED_FAMILIES,
+    APPROVED_ISSUER,
+    APPROVED_SERIES,
+    PUBLISHER,
+)
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
@@ -23,8 +27,9 @@ FISCAL = FiscalEnvironment.PRODUCTION
 PILOT_ADMISSIONS = f"admissions/{FISCAL}/{APPROVED_ISSUER}/*"
 PILOT_BUSINESS = f"ISSUER#{APPROVED_ISSUER}#{FISCAL}"
 PILOT_FEED = f"FEED#{FISCAL}#{APPROVED_ISSUER}"
-PILOT_SERIES = (
-    f"SERIES#{FISCAL}#?????????????#{APPROVED_SERIES.replace('-', '#')}#{DocumentFamily.INVOICE}"
+PILOT_SERIES = tuple(
+    f"SERIES#{FISCAL}#?????????????#{APPROVED_SERIES.replace('-', '#')}#{family}"
+    for family in APPROVED_FAMILIES
 )
 INVOICE_READS = {
     GET: (
@@ -45,12 +50,12 @@ INVOICE_WRITES = {
         "DOC#*",
         "ADMISSION#*",
         PILOT_BUSINESS,
-        PILOT_SERIES,
+        *PILOT_SERIES,
         PILOT_FEED,
         "IDEM#*",
     ),
     "dynamodb:UpdateItem": ("DOC#*", "ADMISSION#*", PILOT_BUSINESS, PILOT_FEED),
-    CHECK: (f"ISSUER#{APPROVED_ISSUER}",),
+    CHECK: (f"ISSUER#{APPROVED_ISSUER}", "DOC#*"),
 }
 JOURNAL_WRITES = {
     "s3:PutObject",
@@ -98,9 +103,8 @@ def _invoice_access(actions: set[str], condition: JsonValue) -> set[str]:
     if len(actions) != 1 or not actions <= INVOICE_WRITES.keys():
         raise ValueError("Unexpected invoice operation")
     (action,) = actions
-    operator = "StringEquals" if action == CHECK else "StringLike"
     if condition != {
-        f"ForAllValues:{operator}": {"dynamodb:LeadingKeys": list(INVOICE_WRITES[action])},
+        "ForAllValues:StringLike": {"dynamodb:LeadingKeys": list(INVOICE_WRITES[action])},
         "Null": CONTROL_CONDITION["Null"],
         "ForAnyValue:StringEquals": CONTROL_CONDITION["ForAnyValue:StringEquals"],
     }:

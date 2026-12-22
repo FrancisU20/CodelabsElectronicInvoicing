@@ -40,6 +40,7 @@ from invoicing.handlers.m2m_route import (
     DOWNLOAD,
     FEED,
     INVOICE,
+    PILOT_ACTIONS,
     PURCHASE_SETTLEMENT,
     READ,
     REDELIVERIES,
@@ -118,7 +119,7 @@ class M2mHandler:
                 and route.scope not in (READ, FEED)
                 and not (
                     route.scope == WRITE
-                    and route.action == INVOICE
+                    and route.action in PILOT_ACTIONS
                     and token.client_id == self._pilot_client
                 )
             ):

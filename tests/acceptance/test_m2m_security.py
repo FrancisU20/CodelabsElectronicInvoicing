@@ -715,7 +715,13 @@ def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admissi
     crossed = BODY.replace('"ptoEmi":"001"', '"ptoEmi":"002"')
     assert handler.handle({**event, "body": crossed}).status_code == 403
     assert handler.handle(_mapped_invoice_event(rig, OTHER)).status_code == 403
-    assert handler.handle(rig.event("POST", "/v1/issuers/codelabs/batches")).status_code == 403
+    denied = ("batches", "debit-notes", "withholding-certificates", "waybills")
+    assert {
+        handler.handle(rig.event("POST", f"/v1/issuers/codelabs/{path}")).status_code
+        for path in denied
+    } == {403}
+    reached = handler.handle(rig.event("POST", "/v1/issuers/codelabs/credit-notes"))
+    assert reached.status_code == 400
     assert (
         handler.handle(
             rig.event("POST", "/v1/issuers/codelabs/invoices", client_id="other")
@@ -724,3 +730,40 @@ def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admissi
     )
     rig.store.transact((StateDelete(permission),))
     assert handler.handle(event).status_code == 403
+
+
+@pytest.mark.arch("§9 §15")
+@pytest.mark.parametrize("action", ["corrections", "deliveries", "cancellation-requests"])
+def test_pilot_changes_documents_only_for_its_managed_client(action: str) -> None:
+    rig = SecurityRig()
+    rig.invoice.pilot_series = "001-001"
+    rig.invoice.correct.return_value.status_code = 202
+    actions = Mock()
+    actions.handle.return_value.status_code = 202
+    production = FiscalEnvironment.PRODUCTION
+    access = Mock(spec=ClientAccess)
+    access.read_strong.side_effect = [
+        StateItem(
+            document_header_key("fiscal-fixture"),
+            {"issuerId": "codelabs", "fiscalEnvironment": production},
+        ),
+        StateItem(
+            StateKey("ISSUER#codelabs", f"PROFILE#{production}"),
+            {"ruc": SCOPE.issuer_ruc, "activationGeneration": 1},
+        ),
+    ]
+    handler = M2mHandler(
+        access,
+        production,
+        pilot_issuer="codelabs",
+        pilot_client=SCOPE.client_id,
+        invoice=rig.invoice,
+        feed=rig.feed,
+        gaps=Mock(),
+        downloads=rig.downloads,
+        document_actions=actions,
+    )
+    path = f"{DOC}/{action}"
+    assert handler.handle(rig.event("POST", path, client_id="other")).status_code == 403
+    assert not access.mock_calls
+    assert handler.handle(rig.event("POST", path)).status_code == 202

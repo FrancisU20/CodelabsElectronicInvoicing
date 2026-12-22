@@ -26,9 +26,8 @@ from invoicing.handlers.m2m_route import (
     WRITE,
 )
 
-INVOICE_ROUTE = "PilotRoute0"
 ROUTE_BINDINGS = {
-    INVOICE_ROUTE: ("POST /v1/issuers/{issuerId}/invoices", WRITE),
+    "PilotRoute0": ("POST /v1/issuers/{issuerId}/invoices", WRITE),
     "PilotRoute1": ("GET /v1/documents/{documentId}", READ),
     "PilotRoute2": ("POST /v1/documents/{documentId}/download-urls", READ),
     "PilotRoute3": (f"GET /v1/issuers/{{issuerId}}/{DELIVERY_CAPACITY}", READ),
@@ -48,6 +47,15 @@ ROUTE_BINDINGS = {
     "PilotRoute17": (f"GET /v1/{BATCHES}/{{batchId}}", READ),
     "PilotRoute18": (f"GET /v1/{BATCHES}/{{batchId}}/items", READ),
 }
+INVOICE_ROUTES = frozenset(
+    {
+        "POST /v1/issuers/{issuerId}/invoices",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/documents/{documentId}/corrections",
+        "POST /v1/documents/{documentId}/deliveries",
+        "POST /v1/documents/{documentId}/cancellation-requests",
+    }
+)
 CERTIFICATION_ROUTES = frozenset(
     {
         "POST /v1/issuers/{issuerId}/invoices",
@@ -107,7 +115,7 @@ def create_pilot_api(
             and (
                 not target.production_pilot
                 or binding[1] in (READ, FEED)
-                or (series and name == INVOICE_ROUTE)
+                or (series and binding[0] in INVOICE_ROUTES)
             )
         },
     )
