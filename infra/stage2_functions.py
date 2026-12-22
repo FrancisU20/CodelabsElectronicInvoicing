@@ -39,7 +39,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
-ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 10)
+ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 25)
 CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
     WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
