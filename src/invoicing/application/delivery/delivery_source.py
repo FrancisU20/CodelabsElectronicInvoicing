@@ -100,17 +100,14 @@ class DeliverySource:
                 authorized,
                 number if authorized and isinstance(number, str) else None,
                 timestamp if authorized and isinstance(timestamp, str) else None,
-            ),
-            family,
+            )
         )
         return DeliveryNotice(
             progress, request_id, intent_id, recipient, (fiscal, ride), authorized, family=family
         )
 
-    def _generate_ride(
-        self, request: RideRequest, family: DocumentFamily = DocumentFamily.INVOICE
-    ) -> ObjectRef:
-        if self._templates is None or family is DocumentFamily.CREDIT_NOTE:
+    def _generate_ride(self, request: RideRequest) -> ObjectRef:
+        if self._templates is None:
             return self._ride.generate(request)
         try:
             return self._ride.generate(replace(request, recover_only=True))

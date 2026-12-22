@@ -101,7 +101,7 @@ El 18 de diciembre de 2026, Desarrollo ejecutó 186 casos sintéticos en local s
 
 ## T3.10 · Entrega al 18 de diciembre
 
-[Presentación con marca](../../tests/acceptance/test_branded_ride.py), seis casos locales, `5612f9f143aa`. El RIDE de retención repite el sustento al cambiar de página. En 04 el generador admite marca y el servicio de entrega conserva la plantilla base según [#97](issue-97.md). Operaciones debe cotejar por cliente el HTML, texto, XML, PDF, destinatario e importes antes de habilitar cada familia. No consta en esta ejecución una republicación de correo.
+[Presentación con marca](../../tests/acceptance/test_branded_ride.py), seis casos locales, `5612f9f143aa`. El RIDE de retención repite el sustento al cambiar de página. En 04 el generador admite marca y el servicio de entrega conservaba la plantilla base en esa fecha. El comportamiento vigente está en [#97](issue-97.md). Operaciones debe cotejar por cliente el HTML, texto, XML, PDF, destinatario e importes antes de habilitar cada familia. No consta en esta ejecución una republicación de correo.
 
 ## T3.12 y T3.13 · Referencias de la campaña
 

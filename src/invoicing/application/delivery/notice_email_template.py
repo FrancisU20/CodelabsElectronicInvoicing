@@ -10,7 +10,6 @@ from invoicing.application.templates.template_archive import TemplateArchive
 from invoicing.application.templates.template_catalog import TemplateCatalog
 from invoicing.application.templates.template_channel import TemplateChannel
 from invoicing.application.templates.template_scope import TemplateScope
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.services.email_content import EmailContent
 
 
@@ -28,8 +27,6 @@ class NoticeEmailTemplate:
         self._invoice_fields = invoice_fields
 
     def render(self, notice: DeliveryNotice) -> EmailContent | None:
-        if notice.family is DocumentFamily.CREDIT_NOTE:
-            return None
         target = notice.progress.target
         scope = TemplateScope(target.environment, target.issuer_id)
         snapshot = self._journal.pin_email(
