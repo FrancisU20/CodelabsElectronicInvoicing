@@ -2,7 +2,7 @@ from lxml import etree
 
 from invoicing.adapters.signing.xml_parser import parse_invoice
 from invoicing.adapters.sri_soap.authorization_entry import AuthorizationEntry
-from invoicing.adapters.sri_soap.soap_protocol import SOAP, one_child, scalar
+from invoicing.adapters.sri_soap.soap_protocol import SOAP, SRI_ENVIRONMENT_NAMES, one_child, scalar
 from invoicing.application.authorization.authorization_settings import AUTHORIZE_OPERATION
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.services.authorization_decision import AuthorizationDecision
@@ -80,7 +80,7 @@ def _signature(signed: etree._Element, access_key: str) -> str:
 def _match(
     entry: etree._Element, environment: FiscalEnvironment, access_key: str, signature: str
 ) -> AuthorizationEntry | None:
-    if environment != FiscalEnvironment.CERTIFICATION or scalar(entry, "ambiente") != "PRUEBAS":
+    if scalar(entry, "ambiente") != SRI_ENVIRONMENT_NAMES[environment]:
         raise ValueError("Unverified fiscal environment in authorization")
     invoice = parse_invoice(scalar(entry, "comprobante").encode())
     if _signature(invoice, access_key) != signature:
