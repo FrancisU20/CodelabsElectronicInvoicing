@@ -18,13 +18,15 @@ from aws_cdk import aws_lambda_event_sources as sources
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
-from infra.operations_topic import create_operations_topic
+from infra.alarm_mail import allow_alarm_mail, link_alarm_console
+from infra.operations_topic import create_operations_topic, operations_email
 from infra.pilot_api import create_pilot_api
 from infra.stage2_alarms import create_alarms
 from infra.stage2_functions import (
     ADMISSION_SWEEPER,
     BATCH_IMPORTER,
     RECONCILER_FANOUT,
+    RIDE_WORKER,
     create_alarm_notifier,
     create_codelabs_mapper,
     create_functions,
@@ -94,8 +96,9 @@ class Stage2Stack(Stack):
             )
         self._wire_ride_generator(target, functions["delivery-worker"], code)
         self._wire_template_publisher(target, code, functions["delivery-worker"])
+        alarm_email = operations_email(self, target.settings.alarm_email)
         alarm_topic = create_operations_topic(
-            self, target.name, target.foundation.storage_key, target.settings.alarm_email
+            self, target.name, target.foundation.storage_key, alarm_email
         )
         staging = target.foundation.buckets[StorageKind.STAGING]
         target.foundation.export_value(staging.bucket_name)
@@ -118,11 +121,21 @@ class Stage2Stack(Stack):
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
         if target.fiscal == FiscalEnvironment.PRODUCTION:
+            notifier = create_alarm_notifier(self, target.name, code, alarm_topic)
+            allow_alarm_mail(notifier, alarm_email)
+            link_alarm_console(
+                notifier,
+                target.settings.alarm_portal,
+                [
+                    f"/aws/lambda/invoicing-{target.name}-{component}"
+                    for component in (*functions, RIDE_WORKER.component)
+                ],
+            )
             create_alarms(
                 self,
                 target.name,
                 functions,
-                create_alarm_notifier(self, target.name, code, alarm_topic),
+                notifier,
                 api_id=api_id,
                 scheduled=target.interactive,
             )

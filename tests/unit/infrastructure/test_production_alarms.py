@@ -1,14 +1,20 @@
+from dataclasses import replace
 from json import dumps
 
 import pytest
 from aws_cdk import Stack
 from aws_cdk.assertions import Match, Template
 
+from infra.alarm_mail import SENDER, SENDER_DOMAIN
+from infra.alarm_portal import AlarmPortal
 from infra.alarm_texts import ALARM_TEXTS
 from infra.app import create_app
 from infra.deployment_names import PRODUCTION_FOUNDATION
 from infra.settings import Targets
-from invoicing.composition.alarm_notice import compose
+from invoicing.application.notices.alarm_origin import AlarmOrigin
+from invoicing.application.notices.console_links import ConsoleLinks
+from invoicing.application.notices.read_alarm import read_alarm
+from invoicing.application.notices.render_alarm import render_alarm
 from tests.unit.infrastructure.test_production_pilot import pilot_targets
 from tests.unit.infrastructure.test_stage2 import _template
 
@@ -44,7 +50,10 @@ def production(pilot_targets: Targets) -> Template:
     return _template(create_app(pilot_targets), "ProdStage", "production")
 
 
-def test_production_has_twelve_alarms_that_notify_operations(production: Template) -> None:
+def test_production_has_twelve_alarms_that_notify_operations(
+    production: Template, pilot_targets: Targets
+) -> None:
+    recipient = pilot_targets.stage2.alarm_email
     topic = production.get_resource_id(
         "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-production-alarms"}}
     )
@@ -82,6 +91,28 @@ def test_production_has_twelve_alarms_that_notify_operations(production: Templat
                     [
                         Match.object_like({"Action": "sns:Publish", "Resource": {"Ref": topic}}),
                         Match.object_like({"Action": ["kms:Decrypt", "kms:GenerateDataKey*"]}),
+                        Match.object_like(
+                            {
+                                "Action": "ses:SendEmail",
+                                "Resource": {
+                                    "Fn::Join": [
+                                        "",
+                                        Match.array_with(
+                                            [
+                                                Match.string_like_regexp(
+                                                    f":identity/{SENDER_DOMAIN}$"
+                                                )
+                                            ]
+                                        ),
+                                    ]
+                                },
+                                "Condition": {
+                                    "StringEquals": {"ses:FromAddress": SENDER},
+                                    "ForAllValues:StringEquals": {"ses:Recipients": [recipient]},
+                                    "Null": {"ses:Recipients": "false"},
+                                },
+                            }
+                        ),
                     ]
                 )
             }
@@ -100,24 +131,61 @@ def test_production_has_twelve_alarms_that_notify_operations(production: Templat
     assert alarms["ReconcilerStoppedOrMailPaused"]["Statistic"] == "Minimum"
 
 
+def test_notifier_links_to_the_logs_of_its_account(pilot_targets: Targets) -> None:
+    portal = AlarmPortal.read({"address": "https://example.awsapps.com/start", "role": "Operator"})
+    targets = replace(pilot_targets, stage2=replace(pilot_targets.stage2, alarm_portal=portal))
+    template = _template(create_app(targets), "ProdStage", "production")
+    functions = {
+        entry["Properties"]["FunctionName"]: entry["Properties"]
+        for entry in template.find_resources("AWS::Lambda::Function").values()
+        if "FunctionName" in entry["Properties"]
+    }
+    variables = functions["invoicing-production-alarm-notifier"]["Environment"]["Variables"]
+    assert variables["ALARM_GATEWAY"] == (
+        "https://example.awsapps.com/start/#/console"
+        f"?account_id={targets.prod_account}&role_name=Operator&destination="
+    )
+    groups = {
+        name.removeprefix("/aws/lambda/") for name in variables["ALARM_LOG_GROUPS"].split(",")
+    }
+    assert functions.keys() - groups == {
+        "invoicing-production-alarm-notifier",
+        "invoicing-production-template-publisher",
+    }
+    assert groups <= functions.keys()
+
+
+@pytest.mark.parametrize(
+    "value",
+    [{"address": "https://example.com/start", "role": "Operator"}, {"role": "Operator"}, "portal"],
+)
+def test_untrusted_portal_is_rejected(value: object) -> None:
+    with pytest.raises(ValueError):
+        AlarmPortal.read(value)
+
+
 @pytest.mark.parametrize("name", ALARM_TEXTS)
 def test_alarm_text_becomes_a_complete_notice(name: str) -> None:
     text = ALARM_TEXTS[name]
     alarm = {
         "alarmName": name,
         "state": {"timestamp": "2026-12-22T02:30:00.000+0000"},
-        "configuration": {"description": text.description},
+        "configuration": {"description": text.description, "metrics": []},
     }
-    subject, body = compose({"alarmData": alarm}, "Facturación")
-    assert subject.isascii() and len(subject) < 100
-    assert body.splitlines() == [
+    origin = AlarmOrigin("Facturación", "Producción")
+    links = ConsoleLinks("alarm-link", "logs-link")
+    mail = render_alarm(read_alarm({"alarmData": alarm}), origin, links, "${title}|${action}")
+    assert mail.subject == f"Facturación: {text.title}"
+    assert mail.text.splitlines() == [
         text.title,
+        "Facturación, Producción",
         "",
         f"Qué pasó: {text.happened}",
-        "Cuándo: 21/12/2026, 21:30 (hora de Ecuador)",
+        "Cuándo: 21/12/2026, 21:30, hora de Ecuador",
         f"Qué hacer: {text.action}",
         f"Urgencia: {text.urgency}",
         "",
+        "Revisar en AWS: alarm-link",
         f"Alarma: {name}",
     ]
 

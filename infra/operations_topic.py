@@ -7,23 +7,22 @@ from aws_cdk import aws_sns_subscriptions as subscriptions
 from infra.stage2_settings import ALARM_EMAIL_PATTERN
 
 
-def create_operations_topic(
-    stack: Stack, deployment: str, key: kms.IKey, email: str | None
-) -> sns.Topic:
+def operations_email(stack: Stack, email: str | None) -> str:
+    if email is not None:
+        return email
+    return CfnParameter(
+        stack,
+        "AlarmEmail",
+        type="String",
+        no_echo=True,
+        allowed_pattern=ALARM_EMAIL_PATTERN,
+    ).value_as_string
+
+
+def create_operations_topic(stack: Stack, deployment: str, key: kms.IKey, email: str) -> sns.Topic:
     name = f"invoicing-{deployment}-alarms"
     topic = sns.Topic(stack, "OperationsAlarms", topic_name=name, master_key=key, enforce_ssl=True)
-    endpoint = (
-        email
-        if email is not None
-        else CfnParameter(
-            stack,
-            "AlarmEmail",
-            type="String",
-            no_echo=True,
-            allowed_pattern=ALARM_EMAIL_PATTERN,
-        ).value_as_string
-    )
-    topic.add_subscription(subscriptions.EmailSubscription(endpoint))
+    topic.add_subscription(subscriptions.EmailSubscription(email))
     topic.add_to_resource_policy(
         iam.PolicyStatement(
             principals=[iam.ServicePrincipal("cloudwatch.amazonaws.com")],

@@ -10,7 +10,7 @@ from aws_cdk import aws_sns as sns
 from constructs import Construct
 
 from infra.worker_spec import WorkerSpec
-from invoicing.composition.alarm_notice import ALARM_PROJECT, ALARM_TOPIC
+from invoicing.composition.alarm_notice import ALARM_ENVIRONMENT, ALARM_SYSTEM, ALARM_TOPIC
 from invoicing.composition.dev_celcer import DEV_CELCER
 from invoicing.composition.import_halt import HALT_POSITION, HALT_SETTING
 from invoicing.composition.production_pilot import PILOT_ISSUER, PRODUCTION
@@ -39,7 +39,7 @@ RECONCILER_RESERVED = RECONCILER_FANOUT + 2
 CODELABS_MAPPER = WorkerSpec("client-codelabs", "codelabs_invoice_mapper.handler", 3)
 RIDE_WORKER = WorkerSpec("ride-generator", "ride.handler", 12)
 TEMPLATE_PUBLISHER = WorkerSpec("template-publisher", "template_publisher.handler", 20)
-ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 10)
+ALARM_NOTIFIER = WorkerSpec("alarm-notifier", "alarm_notice.handler", 25)
 CUSTODY = WorkerSpec("custody", "custody.handler", 28)
 WORKERS = (
     WorkerSpec(ADMISSION_SWEEPER, "admission_sweep.handler", 840, 1),
@@ -129,7 +129,11 @@ def create_alarm_notifier(
         scope,
         deployment,
         code,
-        {ALARM_PROJECT: "Facturación", ALARM_TOPIC: topic.topic_arn},
+        {
+            ALARM_SYSTEM: "Facturación electrónica",
+            ALARM_ENVIRONMENT: "Producción",
+            ALARM_TOPIC: topic.topic_arn,
+        },
         spec=ALARM_NOTIFIER,
     )
     notifier.configure_async_invoke(on_failure=destinations.SnsDestination(topic))
