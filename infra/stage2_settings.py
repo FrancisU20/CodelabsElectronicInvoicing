@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from re import fullmatch
 from typing import Self
 
+from infra.alarm_portal import AlarmPortal
 from infra.management_trail import ManagementTrail
 from infra.production_pilot import ProductionPilot
 from invoicing.application.delivery.dev_ses_settings import DevSesSettings
@@ -31,6 +32,7 @@ class Stage2Settings:
     dev_celcer_delivery: DevSesSettings | None = None
 
     production_pilot: ProductionPilot | None = None
+    alarm_portal: AlarmPortal | None = None
 
     def __post_init__(self) -> None:
         if self.production_pilot and (
@@ -96,6 +98,7 @@ class Stage2Settings:
             else UNASSIGNED_GROUPS,
             DevSesSettings.read(value.get("devCelcerDelivery")),
             ProductionPilot.read(value.get("productionPilot")),
+            AlarmPortal.read(value.get("alarmPortal")),
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:

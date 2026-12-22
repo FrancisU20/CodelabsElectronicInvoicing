@@ -19,7 +19,9 @@ Las alarmas quedan solo en producción. Pasan de 65 a 12 en producción y de 41 
 
 Primera entrega, ya instalada en dev y producción: 65 alarmas pasan a 12 en producción y 41 a 0 en dev, con la función `alarm-notifier`.
 
-Correo con diseño, pendiente de instalar. Producción: código de las 20 funciones y, en `alarm-notifier`, dos variables, el plazo y `ses:SendEmail` limitado al remitente y al destinatario de operaciones. Dev: solo código. Sin cambios de alarmas, colas, tablas, rutas ni secretos.
+El correo lleva el logotipo incrustado, el sistema y el ambiente, y dos botones: la alarma y los registros de todas las funciones desde una hora antes hasta diez minutos después. Los botones usan `stage2.alarmPortal` y requieren iniciar sesión en AWS.
+
+Correo con diseño, pendiente de instalar en producción. Producción: código de las 20 funciones y, en `alarm-notifier`, las variables del correo y de los enlaces, el plazo y `ses:SendEmail` limitado al remitente y al destinatario de operaciones. Dev: solo código. Sin cambios de alarmas, colas, tablas, rutas ni secretos.
 
 ## Riesgos
 

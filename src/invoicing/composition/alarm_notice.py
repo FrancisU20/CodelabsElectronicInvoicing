@@ -7,15 +7,23 @@ from aws_lambda_powertools import Logger
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
+from invoicing.application.notices.alarm_origin import AlarmOrigin
+from invoicing.application.notices.console_access import ConsoleAccess
+from invoicing.application.notices.link_console import link_console
 from invoicing.application.notices.read_alarm import read_alarm
 from invoicing.application.notices.render_alarm import render_alarm
 from invoicing.application.templates.email_template import EmailTemplate
 
-ALARM_PROJECT = "ALARM_PROJECT"
+ALARM_SYSTEM = "ALARM_SYSTEM"
+ALARM_ENVIRONMENT = "ALARM_ENVIRONMENT"
+ALARM_GATEWAY = "ALARM_GATEWAY"
+ALARM_LOG_GROUPS = "ALARM_LOG_GROUPS"
 ALARM_TOPIC = "ALARM_TOPIC"
 ALARM_SENDER = "ALARM_SENDER"
 ALARM_RECIPIENT = "ALARM_RECIPIENT"
 _DESIGN = Path(__file__).with_suffix(".html")
+_LOGO = Path(__file__).with_name("alarm_logo.png")
+_LOGO_ID = "codelabs-logo"
 _CLIENT = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
 _SUBJECT_LIMIT = 99
 LOGGER = Logger(service="invoicing")
@@ -23,9 +31,19 @@ LOGGER = Logger(service="invoicing")
 
 def handler(event: dict[str, object], context: object) -> None:
     notice = read_alarm(event)
-    mail = render_alarm(notice, os.environ[ALARM_PROJECT], _DESIGN.read_text(encoding="utf-8"))
+    origin = AlarmOrigin(os.environ[ALARM_SYSTEM], os.environ[ALARM_ENVIRONMENT])
+    links = link_console(notice, _console_access())
+    mail = render_alarm(notice, origin, links, _DESIGN.read_text(encoding="utf-8"))
     if not _sent(mail) or notice.concerns_mail_service:
         _publish(mail)
+
+
+def _console_access() -> ConsoleAccess:
+    return ConsoleAccess(
+        os.environ["AWS_REGION"],
+        os.environ[ALARM_GATEWAY],
+        tuple(os.environ[ALARM_LOG_GROUPS].split(",")),
+    )
 
 
 def _sent(mail: EmailTemplate) -> bool:
@@ -40,6 +58,15 @@ def _sent(mail: EmailTemplate) -> bool:
                         "Text": {"Data": mail.text, "Charset": "UTF-8"},
                         "Html": {"Data": mail.html, "Charset": "UTF-8"},
                     },
+                    "Attachments": [
+                        {
+                            "FileName": _LOGO.name,
+                            "RawContent": _LOGO.read_bytes(),
+                            "ContentType": "image/png",
+                            "ContentDisposition": "INLINE",
+                            "ContentId": _LOGO_ID,
+                        }
+                    ],
                 }
             },
         )
