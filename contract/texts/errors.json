@@ -65,6 +65,10 @@
     "example": "seriesExhausted",
     "summary": "Serie agotada"
   },
+  "DATE_ORDER_VIOLATION": {
+    "example": "dateOrderViolation",
+    "summary": "Fecha anterior a la última de la serie"
+  },
   "FEED_RESYNC_REQUIRED": {
     "example": "resyncRequired",
     "summary": "Cursor vencido"
