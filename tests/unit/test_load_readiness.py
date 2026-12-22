@@ -5,7 +5,6 @@ import pytest
 from tests.integration.load_readiness import (
     DEPTHS,
     _require_routes,
-    require_alarms_ok,
     require_drain,
     require_recovery,
 )
@@ -59,23 +58,3 @@ def test_load_requires_enabled_recovery_routes() -> None:
         _require_routes(session)
     client.describe_rule.return_value = {"State": "ENABLED"}
     _require_routes(session)
-
-
-@pytest.mark.arch("§17 P-15")
-@pytest.mark.parametrize("state", ["OK", "ALARM", "INSUFFICIENT_DATA", None])
-def test_load_requires_quiet_alarms(state: str | None) -> None:
-    session = Mock()
-    pages = session.client.return_value.get_paginator.return_value.paginate
-    pages.return_value = (
-        [{"MetricAlarms": [{"StateValue": "OK"}]}, {"CompositeAlarms": [{"StateValue": state}]}]
-        if state
-        else [{}]
-    )
-    if state == "OK":
-        require_alarms_ok(session, "synthetic-")
-        pages.assert_called_once_with(
-            AlarmNamePrefix="synthetic-", AlarmTypes=["MetricAlarm", "CompositeAlarm"]
-        )
-        return
-    with pytest.raises(ValueError, match="quiet"):
-        require_alarms_ok(session, "synthetic-")

@@ -108,10 +108,12 @@ _TRANSITION_METRICS = frozenset(
         "DEFERRED_QUOTA",
     }
 )
+_REJECTIONS = frozenset({FiscalStatus.RETURNED, FiscalStatus.NOT_AUTHORIZED})
+_DOCUMENT_HEADER = {"S": "HEADER"}
 
 
 _BULK_PROGRESS_STATES = frozenset({FiscalStatus.SRI_RECEIVED, FiscalStatus.RETURNED})
-STREAM_METRIC_STATES = _TRANSITION_METRICS | _BULK_PROGRESS_STATES
+STREAM_METRIC_STATES = _TRANSITION_METRICS | _BULK_PROGRESS_STATES | _REJECTIONS
 
 
 def _observe(runtime: Runtime, record: JsonValue) -> None:
@@ -128,4 +130,7 @@ def _observe(runtime: Runtime, record: JsonValue) -> None:
             }
             if "batchId" in new and states.intersection(_BULK_PROGRESS_STATES):
                 runtime.observer.increment("BulkFiscalProgress")
-            tuple(map(runtime.observer.increment, states & _TRANSITION_METRICS))
+            keys = stream.get("Keys")
+            document = isinstance(keys, dict) and keys.get("SK") == _DOCUMENT_HEADER
+            reported = _TRANSITION_METRICS | _REJECTIONS if document else _TRANSITION_METRICS
+            tuple(map(runtime.observer.increment, states & reported))
