@@ -8,6 +8,10 @@ SRI_HOSTS = {
     FiscalEnvironment.CERTIFICATION: "celcer.sri.gob.ec",
     FiscalEnvironment.PRODUCTION: "cel.sri.gob.ec",
 }
+SRI_ENVIRONMENT_NAMES = {
+    FiscalEnvironment.CERTIFICATION: "PRUEBAS",
+    FiscalEnvironment.PRODUCTION: "PRODUCCIÓN",
+}
 TIMEOUT = httpx.Timeout(20, connect=3)
 LIMITS = httpx.Limits(max_keepalive_connections=0)
 

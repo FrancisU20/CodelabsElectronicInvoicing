@@ -52,6 +52,20 @@ def test_authorization_is_classified_for_the_signed_revision(
     )
 
 
+@pytest.mark.arch("§7.3")
+@pytest.mark.parametrize(
+    ("name", "status"), [("PRODUCCIÓN", FiscalStatus.AUTHORIZED), ("PRUEBAS", None)]
+)
+def test_production_authorization_requires_the_production_label(
+    name: str, status: FiscalStatus | None
+) -> None:
+    response = _soap(KEY, _entry(SIGNED)).replace(b"PRUEBAS", name.encode())
+    decision = AuthorizationClassifier().classify(
+        FiscalEnvironment.PRODUCTION, KEY, SIGNED, response
+    )
+    assert (decision.status, decision.unclassified) == (status, status is None)
+
+
 def _with_fault(response: bytes) -> bytes:
     envelope = etree.fromstring(response)
     etree.SubElement(envelope[0], "{http://schemas.xmlsoap.org/soap/envelope/}Fault")

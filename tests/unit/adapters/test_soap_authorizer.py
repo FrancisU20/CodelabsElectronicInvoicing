@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, Mock
 import httpx
 import pytest
 
+from invoicing.adapters.sri_soap.dev_dispatcher_auth import DevDispatcherAuth
 from invoicing.adapters.sri_soap.soap_authorizer import AUTHORIZATION_PATH, SoapAuthorizer
 from invoicing.adapters.sri_soap.soap_protocol import LIMITS, TIMEOUT
 from invoicing.ports.services.environment_mismatch import EnvironmentMismatch
@@ -54,6 +55,21 @@ def test_authorizer_opens_an_isolated_connection_per_call() -> None:
 def test_authorizer_rejects_an_unbound_destination(endpoint: str) -> None:
     with pytest.raises(EnvironmentMismatch):
         SoapAuthorizer(CERTIFICATION, endpoint)
+
+
+@pytest.mark.arch("§1.1")
+def test_production_authorizer_uses_only_the_production_host() -> None:
+    client = MagicMock()
+    connection = client.return_value.__enter__.return_value
+    connection.post.return_value = httpx.Response(200, content=b"reply")
+    endpoint = ENDPOINT.replace("celcer", "cel")
+    authorizer = SoapAuthorizer(FiscalEnvironment.PRODUCTION, endpoint, client=client)
+    assert authorizer.authorize(FiscalEnvironment.PRODUCTION, "test-key") == b"reply"
+    assert connection.post.call_args.args == (endpoint,)
+    with pytest.raises(EnvironmentMismatch):
+        SoapAuthorizer(FiscalEnvironment.PRODUCTION, ENDPOINT)
+    with pytest.raises(EnvironmentMismatch):
+        SoapAuthorizer(FiscalEnvironment.PRODUCTION, endpoint, auth=Mock(spec=DevDispatcherAuth))
 
 
 @pytest.mark.arch("§1.1")
