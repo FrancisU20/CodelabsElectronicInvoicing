@@ -170,7 +170,7 @@ def test_alarm_text_becomes_a_complete_notice(name: str) -> None:
     alarm = {
         "alarmName": name,
         "state": {"timestamp": "2026-12-22T02:30:00.000+0000"},
-        "configuration": {"description": text.description, "metrics": []},
+        "configuration": {"description": text.description},
     }
     origin = AlarmOrigin("Facturación", "Producción")
     links = ConsoleLinks("alarm-link", "logs-link")

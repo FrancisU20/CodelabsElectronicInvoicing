@@ -22,8 +22,6 @@ ALARM_TOPIC = "ALARM_TOPIC"
 ALARM_SENDER = "ALARM_SENDER"
 ALARM_RECIPIENT = "ALARM_RECIPIENT"
 _DESIGN = Path(__file__).with_suffix(".html")
-_LOGO = Path(__file__).with_name("alarm_logo.png")
-_LOGO_ID = "codelabs-logo"
 _CLIENT = Config(connect_timeout=2, read_timeout=3, retries={"total_max_attempts": 1})
 _SUBJECT_LIMIT = 99
 LOGGER = Logger(service="invoicing")
@@ -34,7 +32,7 @@ def handler(event: dict[str, object], context: object) -> None:
     origin = AlarmOrigin(os.environ[ALARM_SYSTEM], os.environ[ALARM_ENVIRONMENT])
     links = link_console(notice, _console_access())
     mail = render_alarm(notice, origin, links, _DESIGN.read_text(encoding="utf-8"))
-    if not _sent(mail) or notice.concerns_mail_service:
+    if not _sent(mail):
         _publish(mail)
 
 
@@ -58,15 +56,6 @@ def _sent(mail: EmailTemplate) -> bool:
                         "Text": {"Data": mail.text, "Charset": "UTF-8"},
                         "Html": {"Data": mail.html, "Charset": "UTF-8"},
                     },
-                    "Attachments": [
-                        {
-                            "FileName": _LOGO.name,
-                            "RawContent": _LOGO.read_bytes(),
-                            "ContentType": "image/png",
-                            "ContentDisposition": "INLINE",
-                            "ContentId": _LOGO_ID,
-                        }
-                    ],
                 }
             },
         )
