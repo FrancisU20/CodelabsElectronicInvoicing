@@ -108,13 +108,15 @@ def _wire_ses(
         worker.add_environment(DEV_SES_CONFIGURATION_SET, configuration.ref)
         conditions["ForAllValues:StringEquals"] = {"ses:Recipients": settings.recipients()}
         conditions["Null"] = {"ses:Recipients": "false"}
+        identity = settings.sender
     else:
         worker.add_environment(SES_SENDER, settings.sender)
         worker.add_environment(SES_CONFIGURATION, configuration.ref)
+        identity = settings.sender.rpartition("@")[2]
     worker.add_to_role_policy(
         iam.PolicyStatement(
             actions=["ses:SendEmail"],
-            resources=[_ses_arn(Stack.of(topic), "identity", settings.sender), configuration_arn],
+            resources=[_ses_arn(Stack.of(topic), "identity", identity), configuration_arn],
             conditions=conditions,
         )
     )
