@@ -7,6 +7,7 @@ import pytest
 from aws_cdk import Stack
 from aws_cdk.assertions import Template
 
+from infra.alarm_mail import SENDER
 from infra.app import create_app
 from infra.deployment_names import DEV_CELCER_FOUNDATION
 from infra.management_trail import ManagementTrail
@@ -132,11 +133,11 @@ def _check_workers(template: Template) -> None:
         for key in (
             "SRI_SIMULATOR_URL",
             "EMAIL_SIMULATOR_ARN",
-            "ses:SendEmail",
             "BREVO_API_KEY",
             "lambda:InvokeFunctionUrl",
         )
     )
+    assert body.count("ses:SendEmail") == body.count(f'"ses:FromAddress": "{SENDER}"') == 1
 
 
 @pytest.mark.parametrize(
@@ -235,7 +236,8 @@ def test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer(target
     template.has_resource_properties("AWS::SES::ConfigurationSet", {"Name": PREFIX + "delivery"})
     template.resource_count_is("AWS::SES::ConfigurationSetEventDestination", 1)
     policies = dumps(template.find_resources("AWS::IAM::Policy"))
-    assert policies.count("ses:SendEmail") == 1
+    assert policies.count("ses:SendEmail") == 2
+    assert policies.count(f'"ses:FromAddress": "{SENDER}"') == 1
     assert "TEMPLATE#CERTIFICATION#test-issuer" in policies
     assert '"ses:Recipients": ["approved@example.invalid"]' in policies
     assert "BREVO_WEBHOOK_KEY" not in dumps(template.to_json())

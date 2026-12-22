@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from invoicing.application.notices.alarm_notice import AlarmNotice
 from invoicing.application.notices.console_access import ConsoleAccess
+from invoicing.application.notices.console_address import console_address
 from invoicing.application.notices.console_links import ConsoleLinks
 
 BEFORE_ALARM = timedelta(hours=1)
@@ -24,9 +25,7 @@ def link_console(notice: AlarmNotice, access: ConsoleAccess) -> ConsoleLinks:
 
 
 def _link(access: ConsoleAccess, page: str) -> str:
-    host = f"https://{access.region}.console.aws.amazon.com"
-    destination = f"{host}/cloudwatch/home?region={access.region}#{page}"
-    return f"{access.gateway}{quote(destination, safe='')}" if access.gateway else destination
+    return console_address(access, f"cloudwatch/home?region={access.region}#{page}")
 
 
 def _log_search(notice: AlarmNotice, access: ConsoleAccess) -> str:
