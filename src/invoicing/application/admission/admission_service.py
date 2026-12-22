@@ -42,6 +42,9 @@ from invoicing.application.admission.prepare_correction import prepare_correctio
 from invoicing.application.admission.source_payload import SourcePayload
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.import_row import ImportRow
+from invoicing.application.series.numbering_mode import NumberingMode
+from invoicing.application.series.series_error_code import SeriesErrorCode
+from invoicing.application.series.series_identity import MAX_SEQUENTIAL
 from invoicing.application.signing.issuer_profile import load_issuer_profile
 from invoicing.domain.civil_date import EstablishmentZone, civil_date
 from invoicing.domain.document_family import DocumentFamily
@@ -216,6 +219,8 @@ class AdmissionService:
         self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> tuple[InvoiceRequest, NoteReservation | None]:
         limit = None
+        if request.family is DocumentFamily.INVOICE:
+            self._require_numbering(request)
         if request.correction is not None:
             request = prepare_correction(self._source, request, self._clock.now())
         if request.family is DocumentFamily.DEBIT_NOTE:
@@ -236,6 +241,29 @@ class AdmissionService:
         if before_anchor is not None:
             before_anchor(request)
         return request, limit
+
+    def _require_numbering(self, request: InvoiceRequest) -> None:
+        number = request.number
+        if request.correction:
+            if number.sequential is None:
+                raise AdmissionError(INVALID_REQUEST)
+            return
+        counter = self._store.get_strong(number.series.counter)
+        automatic = NumberingMode.read(counter) is NumberingMode.AUTOMATIC
+        if automatic != (number.sequential is None):
+            raise AdmissionError(INVALID_REQUEST)
+        if automatic and counter:
+            following = counter.attributes.get("nextToDispatch")
+            if type(following) is int and following == MAX_SEQUENTIAL + 1:
+                raise AdmissionError(SeriesErrorCode.EXHAUSTED)
+            if (
+                type(following) is not int
+                or not 1 <= following <= MAX_SEQUENTIAL
+                or counter.attributes.get("frozen") is not False
+            ):
+                raise AdmissionError(UNAVAILABLE)
+            if number.issue_date > civil_date(self._clock.now(), EstablishmentZone.GUAYAQUIL):
+                raise AdmissionError(INVALID_REQUEST)
 
     def _require_enabled_and_not_future(self, request: InvoiceRequest) -> None:
         profile = load_issuer_profile(self._store, request.scope.target)

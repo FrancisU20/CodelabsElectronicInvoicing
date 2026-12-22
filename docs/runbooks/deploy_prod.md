@@ -85,6 +85,18 @@ Para la base productiva el comando solo prepara el conjunto UPDATE. Esperar CREA
 
 Registrar el resultado de CloudFormation junto con el registro de aprobación. Rechazar paquetes que incluyan pilas de certificación en ProdStage. [CDK diff](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-diff.html) · [CDK deploy](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-deploy.html)
 
+## Cambiar la modalidad de una serie
+
+Operación administrativa para una serie 01 inicializada y sin uso. Requiere autorización expresa del titular para la cuenta y la serie. No abre la emisión.
+
+1. Verificar por STS la cuenta y que las funciones usen el paquete aprobado. Confirmar el ingreso cerrado, es decir, la API sin ruta de emisión, el conector sin concesión del emisor y el perfil sin generación fiscal. Confirmar colas y DLQ vacías. Si la API admitía escrituras, cerrar el acceso y esperar al menos el mayor plazo de ejecución de los escritores.
+2. Leer con consistencia fuerte la partición de la serie. Exigir un único registro `COUNTER` con el corte aprobado, siguiente número igual a corte más uno, versión cero, sin congelar, sin turno ni hueco. Exigir ausencia de `NUMBER#`, `GRANT#` y cabeceras con ese `seriesKey`. Exigir cero versiones y marcadores de borrado en `claim/` desde el siguiente número. En un reintento o una reversión también se espera `NUMBERING`. Detener la operación ante cualquier diferencia.
+3. Registrar la autorización en el inventario privado con una referencia opaca. Invocar `initialize-series` con los mismos `seriesKey`, `cutSequential`, `cutDate` y `cutEvidence` del alta, más `operation=change_numbering`, `numberingMode=AUTOMATIC` y `authorization` con esa referencia. El resultado `changed=true` confirma el cambio. Repetir la misma invocación devuelve `changed=false`. `SERIES_NUMBERING_LOCKED` indica uso previo, otro corte, otra referencia o una escritura concurrente. No se escribió nada. Repetir el inventario antes de otro intento. `SERIES_NUMBERING_REVIEW_REQUIRED` indica que la modalidad cambió y que apareció una reserva durante el cambio. Mantener el ingreso cerrado y conciliar ese documento antes de cualquier otra operación.
+4. Repetir el inventario. Exigir `COUNTER` con el mismo corte y siguiente número, `numberingMode=AUTOMATIC` y `NUMBERING` con la referencia. Mantener el ingreso cerrado si aparece otra diferencia.
+5. Registrar la hora UTC del cambio. Antes de abrir la emisión, esperar a que `LatestRestorableDateTime` de la tabla la supere. No restaurar a un punto anterior una serie que ya emitió en la modalidad nueva. La conciliación rechaza esa copia con `Incompatible restored numbering mode` y el contador congelado impide repetir el cambio.
+
+Para volver antes de la primera reserva, repetir los pasos con `numberingMode=EXTERNAL` y otra referencia. Tras la primera reserva no hay retorno de modalidad. Pausar el acceso y conciliar. No borrar ni recrear el contador. No instalar un paquete anterior a la numeración automática mientras exista una serie en esa modalidad.
+
 ## Piloto interactivo en Celcer
 
 El [ADR 013](../architecture/decisions/dev_celcer.md) traslada esta operación al [procedimiento de dev](dev_celcer.md). Queda retirado el procedimiento del piloto de certificación en la cuenta productiva.

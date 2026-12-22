@@ -17,12 +17,15 @@ from invoicing.application.restore.verified_dispatch import VerifiedDispatch
 from invoicing.application.series.bulk_turns import wake_waiting_row
 from invoicing.application.series.grant_reason import GrantReason
 from invoicing.application.series.grant_state import GrantState
+from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.release_series_turn import IN_FLIGHT_FIELDS
 from invoicing.application.series.series_counter import SeriesCounter
-from invoicing.application.series.series_document import SeriesDocument
+from invoicing.application.series.series_document import UNASSIGNED, SeriesDocument
 from invoicing.application.series.series_number import indexed_document
 from invoicing.application.series.series_updates import HOLD_FIELDS, update_document
+from invoicing.domain.access_key import AccessKey
 from invoicing.ports.state.state_changes import StateChanges
+from invoicing.ports.state.state_check import StateCheck
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
 from invoicing.ports.state.state_patch import StatePatch
@@ -63,7 +66,15 @@ class RestoreSeries:
             raise ValueError("Unresolved gap")
         self._evidence.require_cut(series, ledger.cut.sequential)
         history = tuple(self._history(ledger, entry) for entry in ledger.entries)
-        update = _cursor(counter, ledger, history)
+        if not history and NumberingMode.read(stored) is NumberingMode.AUTOMATIC:
+            if (
+                stored.attributes.get("initializedFrom") != ledger.cut.to_record()
+                or counter.version
+            ):
+                raise ValueError("Missing automatic series history")
+            update = StateChanges(assign={"turnVersion": _version(counter, history)})
+        else:
+            update = _cursor(counter, ledger, history)
         tuple(map(self._repair, ledger.entries, history))
         update.assign[RECONCILED_RUN] = run.run_id.hex
         condition = _condition(counter)
@@ -90,9 +101,8 @@ class RestoreSeries:
             or header.attributes.get("accessKey", entry.access_key) != entry.access_key
         ):
             raise ValueError("Missing prior fiscal identity")
-        if indexed_document(self._store, document.series, document.sequential) != prior:
-            raise ValueError("Missing prior series index")
-        verified = self._evidence.verify(document, entry, header)[prior.revision - 1]
+        verified = self._verified_history(document, entry, header)[prior.revision - 1]
+        document = replace(document, sequential=verified.attempt.document.sequential)
         fields: dict[str, StateValue] = {"accessKey": entry.access_key, **verified.fields}
         patch = update_document(document, StateChanges(assign=fields))
         self._store.transact((patch,))
@@ -102,8 +112,6 @@ class RestoreSeries:
         document = SeriesDocument.read(header, entry.progress) if header else None
         if not header or not document or document.series != ledger.series:
             raise ValueError("ERP document does not match restored series")
-        if indexed_document(self._store, ledger.series, document.sequential) != entry.progress:
-            raise ValueError("Incorrect restored series index")
         if header.attributes.get("accessKey", entry.access_key) != entry.access_key:
             raise ValueError("Conflicting restored access key")
         if entry.pending and not (
@@ -111,12 +119,37 @@ class RestoreSeries:
             and header.attributes.get(CORRECTION_OWNER) == header.attributes.get("admissionKey")
         ):
             raise ValueError("Missing correction reference")
-        history = self._evidence.verify(document, entry, header)
+        history = self._verified_history(document, entry, header)
         if any(
             dispatch.fields["fiscalStatus"] not in CORRECTABLE_STATES
             for dispatch in history[: entry.progress.revision - 1]
         ):
             raise ValueError("Correction lacks prior rejection")
+        return history
+
+    def _verified_history(
+        self, document: SeriesDocument, entry: ErpEntry, header: StateItem
+    ) -> tuple[VerifiedDispatch, ...]:
+        series = document.series
+        stored = self._store.get_strong(series.counter)
+        if document.automatic != (NumberingMode.read(stored) is NumberingMode.AUTOMATIC):
+            raise ValueError("Incompatible restored numbering mode")
+        if document.sequential != UNASSIGNED:
+            if indexed_document(self._store, series, document.sequential) != document.progress:
+                raise ValueError("Incorrect restored series index")
+            return self._evidence.verify(document, entry, header)
+        sequential = int(AccessKey.decode(entry.access_key).sequential)
+        assigned = replace(document, sequential=sequential)
+        history = self._evidence.verify(assigned, entry, header)
+        owner = StateItem(series.number(sequential), {"documentId": document.progress.identifier})
+        guard = StateCondition(equal={MODE: NumberingMode.AUTOMATIC})
+        self._store.transact(
+            (
+                StateCheck(series.counter, (guard,)),
+                StatePut(owner, (ABSENT,)),
+                update_document(document, StateChanges(assign={"sequential": sequential})),
+            )
+        )
         return history
 
     def _repair(self, entry: ErpEntry, history: tuple[VerifiedDispatch, ...]) -> None:
