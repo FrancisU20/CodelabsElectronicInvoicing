@@ -1,8 +1,10 @@
 from uuid import UUID
 
 from aws_cdk import App, CliCredentialsStackSynthesizer, RemovalPolicy, Stack
+from aws_cdk import aws_cloudwatch as cloudwatch
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_sqs as sqs
+from constructs import Construct
 
 from infra.settings import Targets
 from infra.stage2_functions import WORKERS
@@ -52,9 +54,22 @@ class RehearsalTransport(Stack):
 
     def _failures(self, label: str, source: str | None = None) -> sqs.Queue:
         suffix = f"{label}-dlq"
-        queue = dead_letter_queue(self, suffix, self.prefix + suffix, None)
+        queue = dead_letter_queue(self, suffix, self.prefix + suffix)
+        _monitor(self, suffix, queue, self.prefix + suffix)
         _seal(queue, source)
         return queue
+
+
+def _monitor(scope: Construct, identifier: str, queue: sqs.Queue, name: str) -> None:
+    queue.metric_approximate_number_of_messages_visible(statistic="Maximum").create_alarm(
+        scope,
+        f"{identifier}-alarm",
+        alarm_name=f"{name}-visible",
+        threshold=1,
+        evaluation_periods=1,
+        comparison_operator=cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+        treat_missing_data=cloudwatch.TreatMissingData.NOT_BREACHING,
+    )
 
 
 def _seal(queue: sqs.Queue, source: str | None = None) -> None:

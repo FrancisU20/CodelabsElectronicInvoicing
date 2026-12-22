@@ -37,8 +37,6 @@ from tests.integration.batch_traffic import invoice, receipt, reference, submit,
 from tests.integration.dev_batch import DevBatch, settings
 from tests.integration.load_metrics import LoadMetrics
 from tests.integration.load_readiness import (
-    PREFIX,
-    require_alarms_ok,
     require_drain,
     require_recovery,
 )
@@ -83,7 +81,6 @@ def _upload(dev: DevBatch, client: httpx.Client, config: LoadRun) -> tuple[str, 
 def _submit(dev: DevBatch, config: LoadRun) -> None:
     if len(set(config.series)) != 4 or len(config.series) != 4 or config.first != 1:
         raise ValueError("Expected four fresh series starting at one")
-    require_alarms_ok(dev.session, PREFIX)
     require_recovery(dev, environ["INVOICING_DEV_BATCH_PREVIOUS_RUN"])
     if restart_run(settings(dev.session, "batch-importer"), dev.scope.environment) != dev.run:
         raise ValueError("Expected the isolated halfway test configuration")

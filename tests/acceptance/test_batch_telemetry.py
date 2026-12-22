@@ -72,16 +72,13 @@ def _sources() -> tuple[Mock, dict[str, Mock]]:
     pages = {
         name: Mock()
         for name in (
-            "describe_alarms",
-            "describe_alarm_history",
             "lookup_events",
             "list_object_versions",
             "filter_log_events",
         )
     }
     service.get_paginator.side_effect = pages.__getitem__
-    pages["describe_alarms"].paginate.return_value = [{"MetricAlarms": [{"AlarmName": "dev-dlq"}]}]
-    pages["describe_alarm_history"].paginate.return_value = [{"AlarmHistoryItems": []}]
+    service.get_metric_statistics.return_value = {"Datapoints": []}
 
     def identity(role: str) -> str:
         return dumps({"userIdentity": {"sessionContext": {"sessionIssuer": {"arn": role}}}})
@@ -199,16 +196,9 @@ def test_load_telemetry_builds_metrics_from_window_sources(tmp_path: Path) -> No
     assert source.build(path).sts_seconds == []
     with pytest.raises(AssertionError, match="Signer sources"):
         source.build(path).measure(2, timings)
-    pages["describe_alarm_history"].paginate.return_value = [
-        {
-            "AlarmHistoryItems": [
-                {
-                    "Timestamp": _instant(3),
-                    "HistoryData": dumps({"newState": {"stateValue": "ALARM"}}),
-                }
-            ]
-        }
-    ]
+    dev.session.client.return_value.get_metric_statistics.return_value = {
+        "Datapoints": [{"Maximum": 1}]
+    }
     with pytest.raises(ValueError, match="DLQ"):
         source.build(path)
     pages["filter_log_events"].paginate.return_value = []

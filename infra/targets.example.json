@@ -9,7 +9,6 @@
   "stage2": {
     "managementTrail": "create",
     "devAudiences": ["managed-dev-client"],
-    "tokenAlarmThreshold": 12,
     "brevoCreditCapacity": 0,
     "alarmEmail": "operations@example.invalid"
   }

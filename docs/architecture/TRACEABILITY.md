@@ -16,8 +16,8 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | §7.1 §8 · Acuse de cola | `OutboxIntent.retry_persisted`, `intent_batch.consume` | `test_retry_distinguishes_publication_from_persisted_work`, `test_consume_shortens_visibility_of_early_unpersisted_retries` | #77 |
 | §5.1 §7.2 §7.3 ADR 014 P-14(f) | `SoapReceiver`, `AttemptResult`, `DispatchCompletion`, `SeriesEvidence` | `test_processing_receipt_requires_signed_access_key`, `test_processing_receipt_advances_once_before_delayed_authorization`, `test_reconcile_codes_keep_the_turn_even_with_other_returned_codes`, `test_restore_reconciles_an_already_authorized_correction_as_done` | #77 |
 | §1.1 §11 · Único dev y auditoría | `infra/app.py`, `infra/ci_oidc_stack.py` | `test_default_dev_contains_only_audit_and_deployment_identity`, `test_existing_trail_omits_dev_audit_stack`, `test_dev_role_isolate_deploy_permissions_from_prod_and_evidence` | #77 |
-| §9 §11 · Seguimiento en dev-celcer | `CelcerReadAuth`, `_sample_control`, `_throttle_alarms` | `test_celcer_read_auth.py`, `test_scheduled_celcer_skips_mail_sampling_and_keeps_reconciliation`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
-| §11 · Alertas de dev | `infra/stage2_alarms.py` | `test_brevo_reconciliation_alarm_requires_capacity`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §9 §11 · Seguimiento en dev-celcer | `CelcerReadAuth`, `_sample_control` | `test_celcer_read_auth.py`, `test_scheduled_celcer_skips_mail_sampling_and_keeps_reconciliation`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
+| §11 · Alertas de dev | `infra/stage2_alarms.py` | `test_dev_has_no_alarms_and_keeps_the_operations_topic`, `test_dev_celcer_contains_only_new_dev_resources` | #77 |
 | §1.1 §7.3 §9 ADR 013 | [Dev fiscal](decisions/dev_celcer.md), Runtime, Stage2Stack, CertificateScope | `test_dev_celcer.py`, `test_dev_celcer_stack.py` | #77 |
 | §7.4 · Procedencia PITR | [#225](../reports/issue-225.md), RestoreEvidence y DynamoTableRecovery | `test_restore_reuses_creation_proof_after_summary_disappears`, `test_validate_rejects_unproven_or_replaced_destination` | #225 |
 | §4.1 §6.1 §7.3 §7.4 §9 P-11 | [A5](decisions/feed_sequencing.md), `stage_events`, `FeedProjector`, `TableRestore` | `test_feed_sequencer.py`, `test_restore_table.py`, `test_stage2.py` | #175 |
@@ -118,17 +118,17 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | §4.1, §6.2, §8, §9 | `InvoiceSizeGuard`, `AdmissionService`, `LambdaXmlSigner` | `test_admission_rejects_invoice_whose_xml_exceeds_limit`, `test_worst_case_signer_envelopes_fit_lambda_limit` | T2.10 |
 | §5.1, §7.3, §9 | Simulador SOAP, `S3ReceiptObjects` | `test_simulator_authorization_returns_the_exact_received_comprobante`, `test_simulator_receipt_bucket_is_private_versioned_and_short_lived`, pruebas de timeout y repetición en `tests/unit/simulators/test_sri.py` | T2.10 |
 | §3, §5.1, §8, §9 | `Stage2Stack`, `DynamoStateStore`, `S3ObjectStore`, `FairQueue` | `test_synthesized_dispatch_timeout_is_strictly_below_send_lease`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_runtime_and_versioned_downloads_are_scoped`, `test_dynamo_forwards_condition_alternatives_as_atomic_update`, `test_dynamo_preserves_disjoint_query_consistency_and_due_cursor`, `test_object_store_writes_conditionally_and_reads_the_same_version`, `test_sqs_fair_queue_publishes_only_ids_and_preserves_delay` | T2.10 |
-| §9, §11 | `create_pilot_api`, `monitor_m2m`, `create_alarms` | `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue`, `test_existing_management_trail_has_per_client_alarms_without_another_trail`, `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` | T2.10 |
-| §11 | `M2mEvents` y `M2mBasicEvents` mutuamente excluyentes para emisión M2M | `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_existing_management_trail_has_per_client_alarms_without_another_trail` | Issue #54 |
+| §9, §11 | `create_pilot_api`, `monitor_m2m`, `create_alarms` | `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue`, `test_existing_management_trail_records_tokens_without_another_trail`, `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_combined_alarm_fires_on_any_of_its_signals` | T2.10 |
+| §11 | `M2mEvents` y `M2mBasicEvents` mutuamente excluyentes para emisión M2M | `test_cloudtrail_event_pattern_counts_only_successful_dev_client_credentials`, `test_existing_management_trail_records_tokens_without_another_trail` | Issue #54 |
 | §4.1, §6.2, §8, §9 | `AdmissionService._admit`, `InvoiceSizeGuard`, `LambdaXmlSigner`, handler de firma | `test_replay_of_admitted_invoice_is_not_rejected_by_admission_guard`, `test_admission_rejects_invoice_whose_xml_exceeds_limit`, `test_admission_rejects_an_xml_profile_that_is_not_enabled`, `test_lambda_xml_signer_rejects_large_request_before_invoking`, `test_signer_handler_rejects_large_response` | T2.10 · revisión |
 | §4.1, §6.1, §7.1, §7.3 | `DynamoStateStore`, `StateExpression`, `S3ObjectStore` | `test_dynamo_get_strong_requests_consistent_read`, `test_dynamo_translates_transaction_cancellation`, `test_dynamo_less_than_condition_is_strict`, `test_object_store_translates_conditional_put_errors`, `test_object_store_distinguishes_missing_objects_from_access_denial`, `test_object_store_routes_evidence_by_prefix`, `test_simulator_authorization_returns_the_exact_received_comprobante` (objeto alterado en la misma versión) | T2.10 · revisión |
-| §3, §8, §9, §11 | `Stage2Stack`, `wire_queues`, `create_alarms`, `monitor_m2m`, `wire_mail` | `test_certification_and_production_workloads_are_disabled`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_stage2_roles_follow_least_privilege`, `test_existing_management_trail_has_per_client_alarms_without_another_trail`, `test_every_alarm_notifies_the_operations_topic`, `test_operations_topic_allows_cloudwatch_to_publish_encrypted`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` | T2.10 · revisión |
+| §3, §8, §9, §11 | `Stage2Stack`, `wire_queues`, `create_alarms`, `monitor_m2m`, `wire_mail` | `test_certification_and_production_workloads_are_disabled`, `test_standard_queues_have_visibility_batch_failure_and_dlq`, `test_stage2_roles_follow_least_privilege`, `test_existing_management_trail_records_tokens_without_another_trail`, `test_production_has_twelve_alarms_that_notify_operations`, `test_operations_topic_allows_cloudwatch_to_publish_encrypted`, `test_combined_alarm_fires_on_any_of_its_signals` | T2.10 · revisión |
 | §8, §9, §11 | `intent_batch.consume` | `test_consume_retries_if_progress_was_not_persisted`, `test_consume_ignores_a_message_from_another_issuer`, `test_consume_reports_exception_as_a_batch_failure` | T2.10 · revisión |
 | §10.2, §17 P-13 | `GuardedEmailSender`, `BrevoReconciliation`, `BrevoAccountBalance` | `test_reconciliation_discards_snapshot_after_concurrent_reservation`, `test_reconciliation_subtracts_recent_reservations`, `test_reconciliation_refills_after_provider_reset`, `test_reconciliation_ignores_sms_and_invalid_plans`, `test_reconciliation_without_key_leaves_balance`, `test_brevo_balance_port_contract`, `test_no_brevo_credits_keeps_email_deferred`, `test_zero_brevo_balance_defers_mail_without_blocking_fiscal_admission` | T2.11 |
 | §9, §10.2 | `M2mHandler`, `DeliveryCapacity` | `test_capacity_bands`, `test_capacity_never_exposes_balance`, `test_capacity_unknown_issuer_is_identical_to_forbidden`, `test_capacity_reports_suspended_issuer` | T2.11 |
 | §10.1, §10.4 | `DeliveryAttemptIndex`, `EmailIngress`, `MailReputation` | `test_reputation_counts_are_order_and_duplicate_independent`, `test_late_event_counts_in_attempt_cohort`, `test_unbound_event_never_counts`, `test_issuer_is_suspended_only_above_thresholds`, `test_count_failure_after_s3_is_retried_without_double_count`, `test_reactivation_ignores_pre_reset_events`, `test_simulator_acceptance_counts_as_one_send` | T2.11 |
 | §4.1, §10.1, §10.5 | `DeliverNotice`, `DeliveryJournal`, `GuardedEmailSender` | `test_suspended_issuer_defers_without_failover`, `test_suspension_written_before_send_blocks_send`, `test_deferred_notices_resume_in_order_after_reactivation` | T2.11 |
-| §9, §11 | `wire_brevo_reconciliation`, `permit_data`, `create_alarms`, `create_pilot_api` | `test_certification_and_production_workloads_are_disabled`, `test_only_brevo_reconciler_can_read_brevo_api_key`, `test_brevo_reconciliation_alarm_requires_capacity`, `test_every_alarm_notifies_the_operations_topic`, `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue` | T2.11 |
+| §9, §11 | `wire_brevo_reconciliation`, `permit_data`, `create_alarms`, `create_pilot_api` | `test_certification_and_production_workloads_are_disabled`, `test_only_brevo_reconciler_can_read_brevo_api_key`, `test_production_has_twelve_alarms_that_notify_operations`, `test_dev_m2m_uses_default_stage_scopes_and_issuance_while_prod_cannot_issue` | T2.11 |
 | §10.2, §17 P-13 | `GuardedEmailSender`, `BrevoReconciliation`, `DeliveryCapacity` | `test_reconciliation_subtracts_a_reservation_made_by_the_sender`, `test_capacity_bands` (saldo exacto para un documento) | T2.11 · revisión |
 | §10.1, §10.4 | `MailReputation` | `test_concurrent_duplicate_event_counts_once`, `test_reactivated_issuer_is_not_resuspended_by_previous_counts`, `test_reputation_window_includes_day_29_and_excludes_day_30` | T2.11 · revisión |
 | §10.1, §10.5 | `DeliveryJournal`, `DeliverNotice` | `test_suspension_written_before_send_blocks_send` (fila original única y cola vacía tras reanudar) | T2.11 · revisión |
@@ -143,7 +143,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | §4.1, §6, §7.5 | `HEADER` fiscal y reserva acumulada de nota de crédito | `test_credit_note_validates_against_the_header_after_the_admission_anchor_expires`, `test_credit_note_limit_is_atomic_when_two_admissions_compete`, `test_credit_note_reconciler_releases_an_abandoned_reservation_once` | T3.2 |
 | §4.1, §6, §7.2 | Elegibilidad fiscal, bases históricas de IVA y liberación en CONFLICT | `test_credit_note_rejects_a_final_consumer_invoice`, `test_credit_note_rejects_a_tax_rate_absent_from_the_invoice`, `test_credit_note_limit_is_enforced_per_tax_rate_under_concurrency`, `test_credit_note_conflict_releases_its_reserved_amount_once` | T3.2 · N1, N2 y escenario 8 |
 | §2.2, §7.3 | RUC de proveedor en familias 01 y 04 | `test_invoice_render_rejects_an_invalid_provider_ruc`, `test_invoice_admission_key_digest_xml_and_replay_keep_original_contract`, `test_credit_note_admission_signs_and_delivers_through_shared_workers` | T3.2 · N5 |
-| §4.1, §7.5, §9, §10.5 P1 | Corrección y reentrega. Vencimiento lógico, integridad del origen, reanudación y replay | `test_source_payload_rejection_precedes_action_anchor`, `test_action_resumed_after_anchor_rechecks_source_window`, `test_source_payload_expiry_preserves_resolved_replay`, `test_stage2_synthesizes_guard_alarms_and_credit_thresholds` |
+| §4.1, §7.5, §9, §10.5 P1 | Corrección y reentrega. Vencimiento lógico, integridad del origen, reanudación y replay | `test_source_payload_rejection_precedes_action_anchor`, `test_action_resumed_after_anchor_rechecks_source_window`, `test_source_payload_expiry_preserves_resolved_replay`, `test_combined_alarm_fires_on_any_of_its_signals` |
 | §4.1, §6.2 y §17 P-09 | Corrección y replay por revisión | `test_correction_replay_returns_the_same_revision_with_same_and_new_idempotency_key`, `test_correction_with_changed_content_conflicts_on_correction_id`, `test_correction_cannot_change_access_key_sequential_or_issue_date`, `test_correction_is_rejected_when_the_profile_or_cause_is_not_enabled` | T3.2 |
 | §5.1, §7.2, §7.3 y §17 P-05 | Permiso, exclusión de turno y revisión fiscal | `test_granted_turn_release_never_moves_next_to_dispatch`, `test_granted_turn_and_next_number_never_hold_the_turn_together`, `test_granted_turn_fails_closed_when_the_claim_belongs_to_another_document`, `test_series_cursor_stays_monotonic_across_ordinary_and_granted_turns`, `test_previous_revision_worker_cannot_sign_submit_authorize_or_deliver_after_a_correction`, `test_correction_of_1042_is_dispatched_after_1044_without_moving_the_cursor` | T3.2 |
 | §5.1, §7.3, §10.5, §15 | Rechazo, cierre de expediente y rectificación | `test_nat_52_corrects_and_authorizes_with_its_original_key`, `test_closing_a_case_without_correction_releases_the_credit_note_reservation_once`, `test_deadline_alert_and_incident_use_the_first_rejection_and_do_not_block_correction`, `test_code_50_keeps_the_key_and_queries_before_a_second_send_could_return_43` | T3.2 |
@@ -262,8 +262,8 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §8 | Corrección T4.24 | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
-| §8, §10.4 | Protección del carril masivo | `test_bulk_progress_excludes_checkout_and_unchanged_receipts`, `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure` |
+| §8 | Corrección T4.24 | `test_bulk_progress_excludes_checkout_and_unchanged_receipts` |
+| §8, §10.4 | Protección del carril masivo | `test_bulk_progress_excludes_checkout_and_unchanged_receipts` |
 
 ### T4.8 · Filas, contadores y retención
 
@@ -323,16 +323,15 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §17 P-15 | Corrección T4.28 | `test_load_requires_quiet_alarms` |
 | §17 P-15 | Repetición exclusiva | `test_load_requires_all_depths_on_every_queue`, `test_load_refuses_a_previous_batch_without_closure`, `test_load_requires_enabled_recovery_routes` |
 
 ### T4.12 · Infraestructura de lotes
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §3, §7.1, §8, §11 | Consumidor de IMPORT, concurrencia, fallos parciales, DLQ, edad y republicación al carril correcto | `test_standard_queues_have_visibility_batch_failure_and_dlq[batch-importer]`, `test_import_has_bounded_concurrency_and_monitored_queues`, `test_import_intentions_can_be_published_and_resumed` |
+| §3, §7.1, §8, §11 | Consumidor de IMPORT, concurrencia, fallos parciales, DLQ y republicación al carril correcto | `test_standard_queues_have_visibility_batch_failure_and_dlq[batch-importer]`, `test_import_has_bounded_concurrency_and_a_dead_letter_queue`, `test_import_intentions_can_be_published_and_resumed` |
 | §3, §7.5, §9, §13 | Lectura por versión, retención por objeto, denegación de bypass, ciclo de vida sin etiquetas | `test_importer_reads_only_admissions_and_pinned_manifests`, `test_manifest_permissions_preserve_retention_without_tagging`, `test_manifests_expire_by_version_without_tags_or_governance_bypass`, `test_foundation_lifecycle_matches_retention_table` |
-| §6, §9, §11 | Autorización de las cuatro rutas, carga temporal y alarma de almacenamiento | `test_staging_is_scoped_and_batch_routes_require_jwt` |
+| §6, §9, §11 | Autorización de las cuatro rutas, carga temporal | `test_staging_is_scoped_and_batch_routes_require_jwt` |
 
 ### Bloque 4b · Recuperación e integridad de lotes
 
@@ -402,7 +401,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Comportamiento | Pruebas |
 | --- | --- | --- |
-| §7.1, §8, §10.4 | Corrección T4.21 | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due`, `test_reconciliation_page_serves_interactive_records_before_bulk_ones`, `test_invalid_checkpoint_restarts_the_pass_without_operator_repair`, `test_reconcile_record_failure_notifies_operations_after_one_error` |
+| §7.1, §8, §10.4 | Corrección T4.21 | `test_reconciliation_page_isolates_a_failing_record_and_keeps_it_due`, `test_reconciliation_page_serves_interactive_records_before_bulk_ones`, `test_invalid_checkpoint_restarts_the_pass_without_operator_repair`, `test_combined_alarm_fires_on_any_of_its_signals` |
 | §7.1, §8, §10.4 | Reconciliación con avance persistente | `test_reconciliation_resumes_after_a_budget_without_chasing_new_due_records`, `test_failed_page_is_replayed_without_repeating_its_predecessor`, `test_late_owner_cannot_overwrite_a_newer_reconciliation_checkpoint`, `test_reconciliation_checkpoint_access_is_exclusive_and_environment_scoped` |
 
 ### T4.18 · Amplificación masiva
@@ -434,19 +433,19 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Comportamiento | Pruebas |
 |---|---|---|
-| §7.4, §7.5, §12 | Aislamiento por grupo, métricas de operaciones efectivas y dos alarmas diarias | `test_admission_sweep_isolates_an_unexpected_object`, `test_admission_sweep_reports_deleted_and_extended_versions`, `test_admission_sweep_alarms_notify_operations` |
+| §7.4, §7.5, §12 | Aislamiento por grupo, métricas de operaciones efectivas | `test_admission_sweep_isolates_an_unexpected_object`, `test_admission_sweep_reports_deleted_and_extended_versions` |
 | §7.4, §7.5 | Fecha terminal y retirada al corregir | `test_terminal_transitions_record_final_at`, `test_correction_clears_final_at` |
 | §7.5, §9, §12 | Protección contra bypass, borrado exclusivo y réplica a 120 días | `test_admission_retention_cannot_be_bypassed`, `test_only_the_sweeper_deletes_admission_versions`, `test_replicated_admissions_outlive_object_lock_and_pitr` |
 | §7.4, §7.5, §13 | Versiones sin decisión, abandono, sustitución y propietario inactivo | `test_admission_sweep_preserves_the_final_window_and_deletes_versions` |
 | §4.1, §6.2, §7.4.3 | El escritor obsoleto conserva el avance ajeno | `test_stale_enumerator_cannot_advance_the_restore_cursor` |
 | §7.1, §8, §10.4 | WATCH continúa tras una admisión ilegible del mismo shard y registra un único fallo sanitizado | `test_watch_page_isolates_a_failing_admission` |
-| §8, §11 | Presión, rezago y saturación por carril | `test_bulk_pressure_uses_fiscal_progress_and_queue_pressure`, `test_bulk_backlog_alarm_tracks_depth_level`, `test_bulk_saturation_does_not_raise_the_interactive_alarm` |
-| §6.1, §11 | Conflictos por escritura confirmada | `test_feed_writes_are_counted_only_after_commit`, `test_feed_conflict_alarm_uses_conflicts_per_write` |
+| §8, §11 | Saturación por carril | `test_bulk_saturation_does_not_raise_the_interactive_alarm` |
+| §6.1, §11 | Conflictos por escritura confirmada | `test_feed_writes_are_counted_only_after_commit` |
 | §1.2, §9 | Política de inventario de Foundation por cuenta, sin permisos de vinculación | `test_execution_policy_covers_foundation_managed_policies` |
 | §7.1, §8 | Cobertura y rotación de WORK y WATCH | `test_round_groups_cover_every_position_exactly_once`, `test_round_rotates_so_deferred_positions_run_first_next_minute` |
 | §7.1, §8 | Plazo de grupo, cursor y liberación del lease | `test_round_defers_positions_after_the_deadline`, `test_window_stops_between_pages_at_the_deadline_and_releases_the_lease` |
 | §7.1, §10.4 | Aislamiento de posiciones y eventos en vuelo | `test_round_isolates_a_failing_position_and_continues`, `test_legacy_position_event_reconciles_its_position` |
-| §8, §11 | Concurrencia y alarmas del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency`, `test_reconciler_throttles_and_event_age_are_alarmed` |
+| §8, §11 | Concurrencia del reconciliador | `test_reconciler_fanout_fits_reserved_concurrency` |
 | §7.1, §8, §10.4 | Reserva, rotación de WATCH y plazo por modo | `test_round_keeps_watch_progress_under_sustained_work`, `test_round_defers_positions_after_the_deadline` |
 | §8 | Autopublicación limitada a seis funciones por ambiente | `test_only_self_redriving_functions_allow_recursive_loops` |
 | §8 | Visibilidad breve sin acuse para RETRY en las recepciones 1 y 2 y para PUBLICATION_PENDING solo en la 1 | `test_consume_shortens_visibility_of_early_unpersisted_retries`, `test_consume_shortens_visibility_of_a_first_pending_delivery` |
@@ -551,7 +550,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Riesgo | Prueba |
 |---|---|---|
-| §1.1, §9, §10.6 | Permitir varios destinos, un emisor sin grupo o perder alarmas SES | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
+| §1.1, §9, §10.6 | Permitir varios destinos o un emisor sin grupo | `test_celcer_delivery_binds_templates_and_email_to_the_assigned_issuer`, `test_celcer_delivery_rejects_unknown_issuer_or_multiple_recipients` |
 | §10.2, §10.4 | Desviar correo, aceptar eventos ajenos o consultar otro catálogo | `test_celcer_ses_closure_defers_only_the_allowed_pair`, `test_ses_only_ingress_rejects_webhook_and_foreign_topic`, `test_celcer_delivery_only_builds_ses_for_matching_catalog`, `test_scoped_catalog_ignores_another_issuer_before_lookup` |
 
 ## Preparación de un emisor · ADR 015
@@ -579,3 +578,5 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | §7.4, §11, §17 P-12, ADR 015 | Mantener tabla, índice, roles y stream del piloto en la misma ruta y bloquear consumidores residuales | `test_pilot_routes_every_table_consumer_and_permission_to_the_restored_stream`, `test_pilot_preflight_rejects_a_mixed_table_route`, `test_pilot_rejects_a_foreign_restored_stream`, `test_pilot_rejects_writers_that_can_change_their_own_control`, `test_pilot_package_rejects_drift_in_worker_access`, `test_pilot_topology_rejects_reassigned_publisher_role`, `test_pilot_rejects_a_consumer_left_on_the_source_stream`, `test_pilot_rejects_a_new_stream_on_the_same_table` |
 | §10.2, §10.4, §10.5, ADR 015 | Consulta limitada a Brevo del piloto, reconstrucción, queja tardía, interrupción de la barrera y pausa | `test_restored_delivery_late_complaint_retries_after_barrier`, `test_foreign_recipient_does_not_consume_other_attempt`, `test_restore_pause_preserves_due_work`, `test_c2_requires_recovery_of_future_watch_before_allowing_ses`, `test_pilot_refuses_webhook_before_loading_shared_credential` |
 | §1.1, §9, ADR 015 | El lector físico del piloto coincide con el ARN de la cuenta y ambas referencias proceden del mismo lector de la pila | `test_pilot_signer_accepts_truncated_reader_only_with_matching_arn`, `test_pilot_rejects_reader_redirected_to_another_stack_role`, `test_preflight_rejects_missing_operating_controls` |
+| §10.4, §11 | Doce alarmas solo en producción. Aviso de rechazo del SRI una vez por transición | `test_production_has_twelve_alarms_that_notify_operations`, `test_combined_alarm_fires_on_any_of_its_signals`, `test_failed_work_covers_every_dead_letter_queue`, `test_rejected_invoice_is_reported_once_and_not_when_corrected`, `test_dev_has_no_alarms_and_keeps_the_operations_topic` | #259 |
+| §11 | Aviso legible en español y entrega del evento original si la función falla | `test_alarm_with_description_publishes_a_readable_notice`, `test_alarm_without_description_fails_so_the_original_is_delivered`, `test_production_has_twelve_alarms_that_notify_operations` | #259 |

@@ -15,17 +15,17 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda as lambda_
 from aws_cdk import aws_lambda_destinations as destinations
 from aws_cdk import aws_lambda_event_sources as sources
-from aws_cdk import aws_sns as sns
 from aws_cdk import aws_sqs as sqs
 from constructs import Construct
 
 from infra.operations_topic import create_operations_topic
 from infra.pilot_api import create_pilot_api
-from infra.stage2_alarms import create_alarms, monitor_staging
+from infra.stage2_alarms import create_alarms
 from infra.stage2_functions import (
     ADMISSION_SWEEPER,
     BATCH_IMPORTER,
     RECONCILER_FANOUT,
+    create_alarm_notifier,
     create_codelabs_mapper,
     create_functions,
     create_ride_generator,
@@ -52,6 +52,7 @@ from invoicing.composition.outbox import STREAM_METRIC_STATES
 from invoicing.composition.production_pilot import PILOT_ISSUER, PILOT_STREAM, PUBLISHER_TENANT
 from invoicing.composition.reconcile_group import FANOUT_SETTING
 from invoicing.composition.rehearsal_events import QUEUE_VARIABLES
+from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.invoice_mapping_wire import (
     INVOICE_MAPPER_ARN,
     INVOICE_MAPPER_CLIENT,
@@ -97,34 +98,34 @@ class Stage2Stack(Stack):
             self, target.name, target.foundation.storage_key, target.settings.alarm_email
         )
         staging = target.foundation.buckets[StorageKind.STAGING]
+        target.foundation.export_value(staging.bucket_name)
         if not target.production_pilot:
             functions["api"].add_environment("STAGING_BUCKET", staging.bucket_name)
-        monitor_staging(self, staging.bucket_name, alarm_topic)
-        queues = wire_queues(self, target, functions, alarm_topic=alarm_topic)
-        self._wire_publishers(functions, queues, target, alarm_topic)
-        self._wire_reconciler(functions, target, alarm_topic)
+        queues = wire_queues(self, target, functions)
+        self._wire_publishers(functions, queues, target)
+        self._wire_reconciler(functions, target)
         self._wire_sweep(functions[ADMISSION_SWEEPER], target)
         self._wire_simulators(functions, target)
         wire_mail(self, target, functions)
         if not target.celcer:
             wire_brevo_reconciliation(self, functions["brevo-reconciler"], target)
-        managed_client = create_pilot_api(
+        api_id, managed_client = create_pilot_api(
             self,
             functions["api"],
             functions.get("email-events-ingress"),
             custody=functions.get("custody"),
             target=target,
-            alarm_topic=alarm_topic,
         )
         self._wire_client_mapper(target, functions["api"], code, managed_client)
-        create_alarms(
-            self,
-            target.name,
-            functions,
-            alarm_topic,
-            brevo_capacity=target.credit_capacity,
-            pilot=target.production_pilot is not None,
-        )
+        if target.fiscal == FiscalEnvironment.PRODUCTION:
+            create_alarms(
+                self,
+                target.name,
+                functions,
+                create_alarm_notifier(self, target.name, code, alarm_topic),
+                api_id=api_id,
+                scheduled=target.interactive,
+            )
         CfnOutput(self, "InitializeSeriesName", value=functions["initialize-series"].function_name)
         CfnOutput(
             self, "CloseRejectedCaseName", value=functions["close-rejected-case"].function_name
@@ -206,7 +207,6 @@ class Stage2Stack(Stack):
         functions: dict[str, lambda_.Function],
         queues: dict[str, sqs.Queue],
         target: Stage2Target,
-        alarm_topic: sns.ITopic,
     ) -> None:
         publisher = functions["outbox-publisher"]
         if target.celcer or target.production_pilot:
@@ -214,9 +214,7 @@ class Stage2Stack(Stack):
             if not stream:
                 raise ValueError("Missing table stream")
             publisher.add_environment(CELCER_STREAM if target.celcer else PILOT_STREAM, stream)
-        failed = dead_letter_queue(
-            self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq", alarm_topic
-        )
+        failed = dead_letter_queue(self, "StreamFailures", f"invoicing-{target.name}-outbox-dlq")
         publisher.add_event_source(
             sources.DynamoEventSource(
                 target.table,
@@ -274,7 +272,7 @@ class Stage2Stack(Stack):
         )
 
     def _wire_reconciler(
-        self, functions: dict[str, lambda_.Function], target: Stage2Target, alarm_topic: sns.ITopic
+        self, functions: dict[str, lambda_.Function], target: Stage2Target
     ) -> None:
         reconciler = functions["reconciler"]
         reconciler.add_environment(FANOUT_SETTING, str(RECONCILER_FANOUT))
@@ -295,7 +293,7 @@ class Stage2Stack(Stack):
         )
         reconciler.add_environment("ADMISSION_ACTIVATOR_ARN", activator.function_arn)
         failed = dead_letter_queue(
-            self, "ReconcilerFailures", f"invoicing-{target.name}-reconciler-dlq", alarm_topic
+            self, "ReconcilerFailures", f"invoicing-{target.name}-reconciler-dlq"
         )
         reconciler.configure_async_invoke(
             retry_attempts=2,

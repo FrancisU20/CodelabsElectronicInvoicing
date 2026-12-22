@@ -75,6 +75,8 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
   --profile "$invoicing_profile" --region "$invoicing_region"
 ```
 
+Antes de cambiar `brevo` a `true` en producción, desplegar sus alarmas de saldo y conciliación (arquitectura §11).
+
 ## Evidencia de cierre
 
 - IDs y regiones cotejados con la cuenta e inventario correctos.

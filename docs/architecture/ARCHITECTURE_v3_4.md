@@ -635,7 +635,7 @@ Operaciones reactiva el emisor mediante una invocación directa de Lambda con `i
 
 **Cuando se agota el saldo:**
 - **La admisión fiscal nunca se limita por la cuota de correo.** La transmisión al SRI no depende del correo.
-- Saldo `CREDITS#BREVO/BALANCE` actualizado con cada reserva y conciliado cada hora. Alarmas al 50 %, 20 % y 5 %.
+- Saldo `CREDITS#BREVO/BALANCE` actualizado con cada reserva y conciliado cada hora. Las alarmas al 50 %, 20 % y 5 % se definen antes de abrir Brevo (§11).
 - Con saldo cero, o sin proveedor disponible:
   - las entregas pasan a `DEFERRED_QUOTA`;
   - el feed emite `DELIVERY_DEFERRED`, para que el ERP imprima o entregue el RIDE si el receptor lo necesita;
@@ -683,7 +683,7 @@ El piloto compartido consulta eventos de Brevo por identificador y aplica la mis
 
   - **Los workers tratan `PENDING_BARRIER` exactamente como una supresión, para ambos proveedores.** Así, ningún evento puede quedar persistido sin efecto en la tabla.
   - Si falla el paso 1, no hay PUT ni acuse, y el proveedor reintenta.
-  - El `reconciler` concilia las barreras de más de 2 min: con objeto en S3 → paso 3; sin objeto → la barrera se mantiene hasta que el proveedor reenvíe el evento, y a las 24 h pasa a revisión manual. **Mientras no se concilie, el destinatario sigue bloqueado.** Alarma `SUPPRESSION_BARRIER_STALE`.
+  - El `reconciler` concilia las barreras de más de 2 min: con objeto en S3 → paso 3; sin objeto → la barrera se mantiene hasta que el proveedor reenvíe el evento, y a las 24 h pasa a revisión manual. **Mientras no se concilie, el destinatario sigue bloqueado.** Métrica `SUPPRESSION_BARRIER_STALE`, sin alarma.
   - Los eventos que no generan supresión (entrega, aplazamiento) no llevan barrera. Un evento autenticado que genera supresión se aplica en ámbito global aunque el intento no exista tras restaurar la tabla. Si existe, sigue siendo obligatorio verificar el proveedor y el HMAC del destinatario.
   - La generación sellada `g` en `S3_ONLY` no tiene tabla destino: se sigue cubriendo con el replay de `C1`.
 - **Procedimiento de reapertura tras PITR:**
@@ -731,8 +731,8 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 - `authorized-rev<n>` se procesa cuando el aviso inicial usó evidencia firmada. Si el comprobante no tiene destinatario, solo archiva el RIDE autorizado para descarga. El proceso no llama al proveedor ni consume cuota.
 - Eventos y webhooks por ambiente, con rechazo de cualquier evento de otro ambiente (cerrado en la v3.1).
 - Dominio: `From` verificado, `Reply-To` del emisor, DKIM por proveedor, un DMARC y MAIL FROM propio.
-- Alarmas antes de los umbrales de SES (rebotes 5 %/10 %, quejas 0,1 %/0,5 %).
-- El [piloto](decisions/production_pilot.md) usa SES como principal. Antes de activar Brevo exigir capacidad, aislamiento de eventos y control de supresiones. Si no hay proveedor habilitado, diferir la entrega.
+- Alarmas antes de la suspensión de SES (rebotes 10 %, quejas 0,5 %), en 8 % y 0,4 %. Los umbrales de revisión (5 % y 0,1 %) se consultan como métricas.
+- El [piloto](decisions/production_pilot.md) usa SES como principal. Antes de activar Brevo exigir alarmas de saldo y conciliación (§11), capacidad, aislamiento de eventos y control de supresiones. Si no hay proveedor habilitado, diferir la entrega.
 
 ---
 
@@ -740,23 +740,24 @@ El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su
 
 - Correlación por `requestId`, `admissionKey`, `documentId`, `intentId`, `attemptId`, `deliveryRequestId` y `deliveryAttemptId`.
 - EMF en grupos de log Standard; sin dimensiones por documento ni por dirección.
-- **Alarmas:**
-  - `ADMISSION_PENDING` > 5 min;
-  - decisión `COMMITTED` sin activar > 2 min;
-  - intenciones vencidas y DLQ;
-  - `RECONCILING` > `reconcileAlertAfter`;
-  - `GAP_DECISION_REQUIRED`;
-  - `CONFLICT`;
-  - limitador SOAP saturado;
-  - en dev-celcer, una alarma regional de `AWS/Lambda` sobre `Throttles` sin dimensiones, con suma ≥ 1 en cinco minutos. La cuenta y región son exclusivas del servicio. Identificar las funciones afectadas mediante `FunctionName`. Revisar el alcance antes de compartir la cuenta. Los demás despliegues conservan la alarma por función.
-  - certificados no coincidentes;
-  - `UNCERTAIN`, `DEFERRED_QUOTA` e `IssuerEmailSuspended` ≥ 1 para la entrega por correo. En dev-celcer sin perfil SES solo hay entrega física. El conciliador omite el muestreo periódico de control de correo y créditos de Brevo. La incertidumbre fiscal conserva la alerta de conciliación.
-  - saldo de Brevo al 50 %, 20 % y 5 %. No configurar Brevo en dev-celcer. Mantener `BrevoReconcileInvalid` ≥ 1 donde se ejecuta el conciliador de Brevo. Las alertas van al tema de operaciones sin dimensión por emisor.
-  - antigüedad de la conciliación si `brevoCreditCapacity > 0`. El tema de operaciones recibe la alarma cuando `BrevoReconcileSucceeded` suma menos de 1 durante tres periodos de una hora, con datos faltantes en incumplimiento. Las 26 h aplican a la banda de la API;
-  - control de correo distinto de `OPEN` > 30 min donde existe entrega electrónica por correo.
-  - conflictos del feed.
+- **Alarmas.** Solo existen con ambiente fiscal de producción. Cada una invoca `alarm-notifier`, que publica en el tema de operaciones un aviso en español con qué pasó, cuándo, qué hacer y la urgencia. El texto está en la descripción de la alarma. Si la función falla, el tema recibe el evento original. Los demás despliegues no tienen alarmas: sus métricas, colas y registros se consultan en CloudWatch.
+  1. `InvoiceRejected`: comprobante en `RETURNED` o `NOT_AUTHORIZED`.
+  2. `InvoiceStuck`: `ADMISSION_PENDING` > 5 min, decisión `COMMITTED` sin activar > 2 min, intención vencida, `RECONCILING` > `reconcileAlertAfter` o registro que el conciliador no pudo procesar.
+  3. `DecisionRequired`: `CONFLICT`, `GAP_DECISION_REQUIRED` u origen no disponible.
+  4. `SigningUnavailable`: firma bloqueada o certificado no coincidente.
+  5. `CertificateExpiring`: certificado próximo a vencer.
+  6. `FailedWork`: mensajes en cualquiera de las siete DLQ.
+  7. `ApiFailures`: respuestas 5xx de API Gateway.
+  8. `MailUndelivered`: `UNCERTAIN`, `DEFERRED_QUOTA`, `IssuerEmailSuspended` o error al recibir eventos de correo. La incertidumbre fiscal conserva la alerta de conciliación.
+  9. `SesBounceCritical`: rebotes desde 8 %.
+  10. `SesComplaintCritical`: quejas desde 0,4 %.
+  11. `ReconcilerStoppedOrMailPaused`: control de correo distinto de `OPEN` durante 30 min o conciliador sin publicar la muestra en ese plazo. Mientras el correo esté pausado a propósito, esta alarma no distingue una detención del conciliador: comprobar sus ejecuciones a mano.
+  12. `CustodyMonitorOverdue`: vigilancia de custodia sin éxito durante 15 min.
+- Una alarma agrupa señales con la misma respuesta. Mientras siga activa no avisa de una segunda señal del grupo. Al atenderla, revisar todas sus métricas.
+- Las limitaciones de Lambda, la presión y el rezago del masivo, el limitador SOAP, los conflictos del feed y el barrido de admisión se consultan como métricas. No envían avisos.
+- Mientras Brevo esté cerrado no tiene alarmas. Antes de abrirlo, definir las de saldo al 50 %, 20 % y 5 %, y la de conciliación vencida.
 - p50/p95/p99 de admisión, despacho, autorización y entrega.
-- En `dev`, la alarma M2M cuenta emisiones exitosas por cliente. EventBridge filtra `Token_POST` de CloudTrail por pool, `client_credentials` y HTTP 200. El log conserva el identificador de cliente durante siete días. La alarma usa un umbral configurable, inicialmente 12 por hora. El conector solicita el token en `/oauth2/token` y lo reutiliza hasta antes de su vencimiento.
+- EventBridge filtra `Token_POST` de CloudTrail por pool, `client_credentials` y HTTP 200. La métrica cuenta las emisiones exitosas por cliente y el log conserva el identificador durante siete días. No tiene alarma. El conector solicita el token en `/oauth2/token` y lo reutiliza hasta antes de su vencimiento.
 
 ---
 

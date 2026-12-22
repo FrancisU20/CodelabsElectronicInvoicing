@@ -45,9 +45,9 @@ with httpx.Client(
     batch = client.get(f"/v1/batches/{batch_id}").raise_for_status().json()
 ```
 
-Reutilizar el cliente dentro de la sesión. Al llegar al 75 % de la vigencia, la siguiente consulta renueva el token. Un 401 permite un único reintento de lectura. Reiniciar el proceso requiere otro token. No guardar respuestas, encabezados ni credenciales en archivos o logs. Ante una alarma de emisiones, revisar procesos paralelos y renovaciones antes de cambiar el umbral. El ERP accede exclusivamente por REST.
+Reutilizar el cliente dentro de la sesión. Al llegar al 75 % de la vigencia, la siguiente consulta renueva el token. Un 401 permite un único reintento de lectura. Reiniciar el proceso requiere otro token. No guardar respuestas, encabezados ni credenciales en archivos o logs. Si crecen las emisiones en la métrica por cliente, revisar procesos paralelos y renovaciones. El ERP accede exclusivamente por REST.
 
-La alarma regional de Lambda cubre también el RIDE. Si se activa, revisar `AWS/Lambda → Throttles` por `FunctionName` con suma de cinco minutos para todas las funciones del intervalo. Mientras permanezca en alarma, una segunda función afectada puede pasar sin un aviso adicional. Mantener los controles de DLQ, conciliación y custodia. Para la entrega física no se exige habilitar SES. Con el perfil de correo verificar los eventos y las alarmas de entrega y reputación. Comprobar por separado las invocaciones y los errores del conciliador.
+Dev no tiene alarmas. Tras cada prueba revisar en CloudWatch `AWS/Lambda → Throttles` y `Errors` por `FunctionName`, las DLQ y las métricas de conciliación y custodia. Para la entrega física no se exige habilitar SES. Con el perfil de correo verificar los eventos y las métricas de entrega y reputación. Comprobar por separado las invocaciones y los errores del conciliador.
 
 ## Indisponibilidad de Celcer
 
@@ -83,7 +83,7 @@ En un entorno instalado, contrastar inventario y diferencial antes de una actual
 2. Conservar los lectores duales y retirar el mapa de los escritores. La API sin mapa permite de nuevo la admisión anterior sin límite agregado. Si se requiere mantener cerrado el ingreso masivo, conservar el mapa en la API hasta completar la transición. Mantener saldos y revisiones. Antes de otra activación repetir el inventario absoluto bajo revisión nueva. Para retirar lectores B verificar previamente todas las particiones incluidas fechas futuras, productores y reintentos.
 3. En PITR de dev, el escritor aislado de reconstrucción conserva el control de capacidad por tabla. Antes de reconstruir una copia previa al saldo, inicializarlo en el destino aislado. Si existe, conservar la revisión y renovar la suspensión. Vincular el mapa ordenado a la solicitud PITR. Tras restaurar y validar las decisiones, volver a inventariar antes de permitir altas. Nunca modificar la tabla de origen ni emitir durante esta operación.
 
-`ReconcileOverdue` al cumplirse una hora exige revisar la antigüedad, el siguiente sondeo y si se retiene el turno. Un 70 exclusivo y cotejado mantiene la consulta sobre la misma clave. A las 24 horas se escala el caso y se continúa consultando. El retorno de la alarma a OK solo indica que la métrica dejó de superar el umbral.
+`ReconcileOverdue` al cumplirse una hora exige revisar la antigüedad, el siguiente sondeo y si se retiene el turno. Un 70 exclusivo y cotejado mantiene la consulta sobre la misma clave. A las 24 horas se escala el caso y se continúa consultando. La ausencia de nuevos valores no demuestra que el caso esté resuelto.
 
 ### Verificación de grupos de #197
 

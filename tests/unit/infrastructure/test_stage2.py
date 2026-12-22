@@ -4,10 +4,9 @@ from pathlib import Path
 
 import pytest
 from aws_cdk import App, Stack
-from aws_cdk import aws_sns as sns
 from aws_cdk.assertions import Match, Template
 
-from infra.m2m_events import ISSUED, monitor_m2m
+from infra.m2m_events import monitor_m2m
 from infra.management_trail import ManagementTrail
 from infra.pilot_api import API_ROUTES
 from infra.settings import Targets
@@ -173,14 +172,12 @@ def m2m_template() -> Template:
         "fixture-pool",
         ("fixture-a", "fixture-b"),
         ManagementTrail.EXISTING,
-        threshold=12,
-        alarm_topic=sns.Topic(stack, "FixtureTopic"),
     )
     return Template.from_stack(stack)
 
 
 @pytest.mark.arch("§11")
-def test_existing_management_trail_has_per_client_alarms_without_another_trail(
+def test_existing_management_trail_records_tokens_without_another_trail(
     m2m_template: Template,
 ) -> None:
     template = m2m_template
@@ -199,18 +196,6 @@ def test_existing_management_trail_has_per_client_alarms_without_another_trail(
     assert form["InputTemplate"] == basic["InputTemplate"]
     assert form["InputPathsMap"]["client"].endswith(".requestParameters.client_id[0]")
     assert basic["InputPathsMap"]["client"].endswith(".additionalEventData.clientId")
-    template.resource_count_is("AWS::CloudWatch::Alarm", 2)
-    alarms = [
-        entry["Properties"] for entry in template.find_resources("AWS::CloudWatch::Alarm").values()
-    ]
-    assert {alarm["Dimensions"][0]["Value"] for alarm in alarms} == {"fixture-a", "fixture-b"}
-    assert all(
-        alarm["MetricName"] == ISSUED
-        and alarm["Threshold"] == 12
-        and alarm["Period"] == 3600
-        and alarm["TreatMissingData"] == "notBreaching"
-        for alarm in alarms
-    )
 
 
 @pytest.mark.arch("§11")
@@ -322,62 +307,8 @@ def _matches(pattern: object, event: JsonValue) -> bool:
     return False
 
 
-@pytest.fixture
-def funded_stage(monkeypatch: pytest.MonkeyPatch) -> Template:
-    monkeypatch.setenv("INVOICING_CDK_TARGETS", Path("infra/targets.example.json").read_text())
-    configured = replace(
-        Targets.from_environment(), stage2=Stage2Settings(brevo_credit_capacity=300)
-    )
-    return _template(create_simulation_app(configured), "DevStage", "dev")
-
-
 @pytest.mark.arch("§11")
-def test_stage2_synthesizes_guard_alarms_and_credit_thresholds(
-    stage2: Template, funded_stage: Template
-) -> None:
-    expected = {
-        "SourcePayloadUnavailable",
-        "AdmissionPendingOverdue",
-        "CommittedAdmissionOverdue",
-        "ExpiredIntent",
-        "ReconcileOverdue",
-        "GAP_DECISION_REQUIRED",
-        "CONFLICT",
-        "SoapLimiterSaturated",
-        "Throttles",
-        "CertificateNotActive",
-        "SigningBlocked",
-        "UNCERTAIN",
-        "DEFERRED_QUOTA",
-        "EmailControlClosed",
-        "Reputation.BounceRate",
-        "Reputation.ComplaintRate",
-        "ApproximateNumberOfMessagesVisible",
-    }
-    alarms = [
-        entry["Properties"] for entry in stage2.find_resources("AWS::CloudWatch::Alarm").values()
-    ]
-    assert expected <= {alarm.get("MetricName") for alarm in alarms}
-    assert {
-        alarm["Properties"]["Threshold"]
-        for alarm in funded_stage.find_resources("AWS::CloudWatch::Alarm").values()
-        if alarm["Properties"].get("MetricName") == "BrevoCreditPercent"
-    } == {50, 20, 5}
-    error_alarms = stage2.find_resources(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Properties": {
-                "MetricName": "Errors",
-                "Statistic": "Sum",
-                "Period": 300,
-                "Threshold": 1,
-                "ComparisonOperator": "GreaterThanOrEqualToThreshold",
-            }
-        },
-    )
-    assert {
-        alarm["Properties"]["Dimensions"][0]["Value"]["Ref"] for alarm in error_alarms.values()
-    } == {_function_ref(stage2, "api")["Ref"], _function_ref(stage2, "email-events-ingress")["Ref"]}
+def test_failed_mail_events_are_retried_before_dropping(stage2: Template) -> None:
     stage2.has_resource_properties(
         "AWS::Lambda::EventInvokeConfig",
         {
@@ -448,7 +379,7 @@ def test_certification_and_production_workloads_are_disabled(
 
 
 @pytest.mark.arch("§11")
-def test_every_alarm_notifies_the_operations_topic(stage2: Template) -> None:
+def test_dev_has_no_alarms_and_keeps_the_operations_topic(stage2: Template) -> None:
     topic = stage2.get_resource_id(
         "AWS::SNS::Topic",
         {
@@ -457,10 +388,7 @@ def test_every_alarm_notifies_the_operations_topic(stage2: Template) -> None:
             }
         },
     )
-    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
-    assert alarms and all(
-        alarm["Properties"]["AlarmActions"] == [{"Ref": topic}] for alarm in alarms.values()
-    )
+    stage2.resource_count_is("AWS::CloudWatch::Alarm", 0)
     stage2.has_resource_properties(
         "AWS::SNS::Topic",
         {
@@ -633,38 +561,6 @@ def test_only_brevo_reconciler_can_read_brevo_api_key(stage2: Template) -> None:
         {
             "FunctionName": _function_ref(stage2, "brevo-reconciler"),
             "MaximumRetryAttempts": 0,
-        },
-    )
-
-
-@pytest.mark.arch("§11")
-def test_brevo_reconciliation_alarm_requires_capacity(
-    stage2: Template, funded_stage: Template
-) -> None:
-    predicate = {"Properties": {"MetricName": "BrevoReconcileSucceeded"}}
-    assert not stage2.find_resources("AWS::CloudWatch::Alarm", predicate)
-    assert not stage2.find_resources(
-        "AWS::CloudWatch::Alarm", {"Properties": {"MetricName": "BrevoCreditPercent"}}
-    )
-    template = funded_stage
-    topic = template.get_resource_id(
-        "AWS::SNS::Topic",
-        {
-            "Properties": {"TopicName": "invoicing-dev-alarms"},
-        },
-    )
-    template.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "BrevoReconcileSucceeded",
-            "Threshold": 1,
-            "Period": 3600,
-            "Statistic": "Sum",
-            "EvaluationPeriods": 3,
-            "DatapointsToAlarm": 3,
-            "TreatMissingData": "breaching",
-            "ComparisonOperator": "LessThanThreshold",
-            "AlarmActions": [{"Ref": topic}],
         },
     )
 
@@ -993,22 +889,6 @@ def _matches_partition_access(
     )
 
 
-@pytest.mark.arch("§7.1 §10.4")
-def test_reconcile_record_failure_notifies_operations_after_one_error(stage2: Template) -> None:
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "ReconcileRecordFailure",
-            "Period": 300,
-            "Statistic": "Sum",
-            "EvaluationPeriods": 1,
-            "Threshold": 1,
-            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
-            "AlarmActions": Match.any_value(),
-        },
-    )
-
-
 @pytest.mark.arch("§3 §9 §17 P-02")
 def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template) -> None:
     routes = stage2.find_resources("AWS::ApiGatewayV2::Route")
@@ -1032,37 +912,6 @@ def test_stage_two_upgrade_preserves_existing_route_identities(stage2: Template)
         == deployed
     )
     assert len(routes) == len({route["Properties"]["RouteKey"] for route in routes.values()})
-
-
-@pytest.mark.arch("§8")
-def test_bulk_pressure_uses_fiscal_progress_and_queue_pressure(stage2: Template) -> None:
-    alarms = stage2.find_resources("AWS::CloudWatch::Alarm")
-    (alarm,) = (
-        entry["Properties"] for key, entry in alarms.items() if key.startswith("BulkPressure")
-    )
-    assert alarm["EvaluationPeriods"] == 3
-    metrics = dumps(alarm["Metrics"])
-    assert all(
-        field in metrics
-        for field in (
-            "BulkFiscalProgress",
-            "ApproximateAgeOfOldestMessage",
-            "ApproximateNumberOfMessagesVisible",
-            "FILL(progress, 0)",
-            "(depth > 20000) AND (FILL(deleted, 0) < 2 * FILL(sent, 0))",
-            "age >= 360",
-            "(FILL(sent, 0) > 3 * FILL(deleted, 0)) AND (depth > 1000)",
-        )
-    )
-    sources = {
-        metric["Id"]: metric["MetricStat"] for metric in alarm["Metrics"] if "MetricStat" in metric
-    }
-    assert all(
-        sources[key]["Period"] == 300
-        and sources[key]["Stat"] == "Sum"
-        and sources[key]["Metric"]["MetricName"] == name
-        for key, name in (("sent", "NumberOfMessagesSent"), ("deleted", "NumberOfMessagesDeleted"))
-    )
 
 
 @pytest.mark.arch("§7.5 §9")
@@ -1089,110 +938,6 @@ def test_only_the_sweeper_deletes_admission_versions(stage2: Template) -> None:
         and "admissions/*" in dumps(statement["Resource"])
     ]
     assert grants == [[{"Ref": role}]]
-
-
-@pytest.mark.arch("§7.5 §12")
-def test_admission_sweep_alarms_notify_operations(stage2: Template) -> None:
-    alarms = stage2.get_resource_id(
-        "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-dev-alarms"}}
-    )
-    worker = stage2.get_resource_id(
-        "AWS::Lambda::Function", {"Properties": {"FunctionName": "invoicing-dev-admission-sweeper"}}
-    )
-    daily = {
-        "Period": 86400,
-        "EvaluationPeriods": 1,
-        "Statistic": "Sum",
-        "Threshold": 1,
-        "ComparisonOperator": "GreaterThanOrEqualToThreshold",
-        "AlarmActions": [{"Ref": alarms}],
-    }
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {**daily, "MetricName": "AdmissionSweepFailure", "Namespace": "Codelabs/Invoicing"},
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            **daily,
-            "MetricName": "Errors",
-            "Namespace": "AWS/Lambda",
-            "Dimensions": [{"Name": "FunctionName", "Value": {"Ref": worker}}],
-        },
-    )
-
-
-@pytest.mark.arch("§8")
-def test_bulk_backlog_alarm_tracks_depth_level(stage2: Template) -> None:
-    (alarm,) = (
-        entry["Properties"]
-        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
-        if key.startswith("BulkBacklog")
-    )
-    assert alarm["MetricName"] == "ApproximateNumberOfMessagesVisible"
-    assert "issuebulk" in dumps(alarm["Dimensions"]).lower()
-    assert alarm["Threshold"] == 20000 and alarm["ComparisonOperator"] == "GreaterThanThreshold"
-    assert alarm["Period"] == 300 and alarm["Statistic"] == "Maximum"
-    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
-    assert alarm["AlarmActions"]
-
-
-@pytest.mark.arch("§6.1 §11")
-def test_feed_conflict_alarm_uses_conflicts_per_write(stage2: Template) -> None:
-    (alarm,) = (
-        entry["Properties"]
-        for key, entry in stage2.find_resources("AWS::CloudWatch::Alarm").items()
-        if key.startswith("FeedWriteConflict")
-    )
-    assert alarm["EvaluationPeriods"] == 3 and alarm["TreatMissingData"] == "notBreaching"
-    assert alarm["AlarmActions"] and alarm["Threshold"] == 1
-    metrics = alarm["Metrics"]
-    assert [entry["Expression"] for entry in metrics if "Expression" in entry] == [
-        "IF((FILL(conflicts, 0) >= 10) AND (FILL(conflicts, 0) > 0.1 * FILL(writes, 0)), 1, 0)"
-    ]
-    assert {
-        entry["Id"]: (source["Metric"]["MetricName"], source["Period"], source["Stat"])
-        for entry in metrics
-        if (source := entry.get("MetricStat"))
-    } == {"conflicts": ("FeedWriteConflict", 300, "Sum"), "writes": ("FeedWrite", 300, "Sum")}
-
-
-@pytest.mark.arch("§8 §11")
-def test_reconciler_throttles_and_event_age_are_alarmed(stage2: Template) -> None:
-    reconciler = _function_ref(stage2, "reconciler")
-    reconciler_dimensions = [{"Name": "FunctionName", "Value": reconciler}]
-    assert stage2.find_resources(
-        "AWS::CloudWatch::Alarm",
-        {
-            "Properties": {
-                "MetricName": "Throttles",
-                "Dimensions": reconciler_dimensions,
-            }
-        },
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "AsyncEventAge",
-            "Dimensions": reconciler_dimensions,
-            "Statistic": "Maximum",
-            "Threshold": 60_000,
-            "Period": 60,
-            "EvaluationPeriods": 2,
-            "ComparisonOperator": "GreaterThanThreshold",
-        },
-    )
-    stage2.has_resource_properties(
-        "AWS::CloudWatch::Alarm",
-        {
-            "MetricName": "ReconcilePositionDeferred",
-            "Threshold": 1,
-            "Period": 60,
-            "EvaluationPeriods": 3,
-            "ComparisonOperator": "GreaterThanOrEqualToThreshold",
-            "AlarmActions": Match.any_value(),
-        },
-    )
 
 
 @pytest.mark.arch("§8")
