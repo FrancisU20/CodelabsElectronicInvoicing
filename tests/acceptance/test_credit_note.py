@@ -436,6 +436,7 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     fields = signed_invoice_fields(signed)
     assert fields.total == PAYLOAD["total"]
     assert fields.total_label == "Total"
+    assert fields.document_title == "Nota de crédito electrónica"
     assert _provider_rucs(signed) == [ISSUER.provider_ruc]
     _deliver(rig, delivery, source, progress)
 

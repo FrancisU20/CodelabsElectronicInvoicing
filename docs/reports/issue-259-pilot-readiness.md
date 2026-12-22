@@ -12,7 +12,7 @@
 |---|---|---|
 | C011, C043 · §9 y P-10 | [M2M](../../src/invoicing/handlers/m2m_handler.py) descuenta la duración de las consultas de autorización al emitir URL de carga y descarga | Una lectura de siete segundos concedía 300 segundos adicionales. Ahora concede 293. Se conserva la lectura fuerte y el rechazo ante agotamiento |
 | C103 · §10 e invariante 12 | [Selección de correo](../../src/invoicing/application/delivery/guarded_email_sender.py) exige la disponibilidad del adaptador de SES | Sin adaptador se elige Brevo solo con permiso, saldo y circuito disponible. Sin alternativa se difiere. La cuota sigue separada de la admisión |
-| C073 · §10.5 | [Prueba de plantilla](../../tests/unit/test_codelabs_templates.py) para 04 | El correo y el RIDE usan la plantilla publicada del emisor. La selección se fija por documento |
+| C073 · §10.5 | [Prueba de plantilla](../../tests/unit/test_codelabs_templates.py) para 04 | El correo y el RIDE usan la plantilla publicada del emisor. La selección del RIDE se fija por documento y la del correo por solicitud de entrega |
 | C104, C105 · §11 | [Diagnóstico independiente de Stage 2](../../tools/check_pilot_template.py) | Distingue funciones, origen de los eventos, audiencia y configuración de contingencia. No cambia la síntesis, la promoción ni el estado de las funciones |
 
 ## Pruebas
@@ -23,7 +23,7 @@ Los cuatro ejemplos de vigencia y proveedor fallaron sobre la base previa. Pasar
 
 Guard sin hallazgos. Ruff correcto y 991 archivos con formato válido. Mypy sin errores en 768 archivos. Distribución, síntesis con cuentas ficticias y 1.769 pruebas locales correctas. Se excluyeron las integraciones. [Trazabilidad](../architecture/TRACEABILITY.md).
 
-Para 03, 05, 06 y 07 se revisaron las pruebas locales de plantilla, destinatario y contenido, incluidos total de la nota de débito, guía sin importe y total retenido. La prueba de [RIDE con marca](../../tests/acceptance/test_branded_ride.py) examina la salida del generador. La selección efectiva de 04 conserva el diseño base. Antes de habilitar cada familia revisar la presentación para ese cliente. Se mantiene la restricción productiva de 03.
+Para 03, 05, 06 y 07 se revisaron las pruebas locales de plantilla, destinatario y contenido, incluidos total de la nota de débito, guía sin importe y total retenido. La prueba de [RIDE con marca](../../tests/acceptance/test_branded_ride.py) examina la salida del generador. La selección efectiva de 04 usa la plantilla publicada. Antes de habilitar cada familia revisar la presentación para ese cliente. Se mantiene la restricción productiva de 03.
 
 ### AWS dev, exclusivamente lectura
 
