@@ -125,7 +125,7 @@ La ficha técnica del SRI es la **2.34 (julio de 2026)**. La **transmisión inme
 | Código | Comprobante | XSD publicados | Qué valida el módulo |
 |---|---|---|---|
 | 01 | Factura | 1.0.0, 1.1.0, 2.0.0, 2.1.0 | Adquirente, detalle, descuentos, bases, impuestos, totales, pagos y campos sectoriales. Transporte: código auxiliar por ítem y placa en `infoFactura` (anexo 25). |
-| 03 | Liquidación de compra | 1.0.0, 1.1.0 | Vendedor, detalle, causal y valores. Bloqueada en `PRODUCTION` hasta el criterio de §10.3. |
+| 03 | Liquidación de compra | 1.0.0, 1.1.0 | Vendedor, detalle, causal y valores. Entrega y firma según el criterio de §10.3. |
 | 04 | Nota de crédito | 1.0.0, 1.1.0 | Documento afectado, motivo, valor y tributos. |
 | 05 | Nota de débito | 1.0.0 | Documento afectado, motivos, valores e impuestos. |
 | 06 | Guía de remisión | 1.0.0, 1.1.0 | Transportista, placa, fechas, partida, destinatarios y bienes. |
@@ -459,7 +459,7 @@ En una factura nueva individual o fila de lote se omite `secuencial`. Se rechaza
 - Al liberar se lee con consistencia fuerte el `NUMBER#` del cursor resultante. En un turno ordinario es `seq + 1`; con permiso es el `nextToDispatch` ya vigente. Si existe, la misma transacción crea su intención.
 - **La serie avanza una sola vez**, al registrar el resultado habilitante (`RECIBIDA` o `DEVUELTA`) del **intento vigente**. La condición `inFlightAttemptId = attemptId` impide que el resultado de un intento cerrado mueva la serie.
 - La autorización fiscal posterior sigue en paralelo al liberar el turno. Esta decisión de despacho se toma por serie y por intento. El código 70 indica procesamiento de la clave según la ficha del SRI. La liberación anticipada es una política de Codelabs. Siguen vigentes la consulta, las alertas y la prohibición de reenviar o renumerar ese comprobante por tiempo transcurrido.
-- `fechaEmision` menor que `lastDispatchedDate` → `CONFLICT DATE_ORDER_VIOLATION`.
+- Con secuencial externo, la admisión individual rechaza con 422 `DATE_ORDER_VIOLATION` una `fechaEmision` menor que `lastDispatchedDate`, sin reservar el número. Si la serie avanza después de admitir, o en las filas de un lote, el despacho aplica `CONFLICT DATE_ORDER_VIOLATION`.
 
 **Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
 - Si la lectura fuerte de `NUMBER#000001042` encuentra un registro cuyo documento no está en `CONFLICT`, o hay un turno vigente, el 1043 sigue en `ORDER_HOLD`. Si falta el registro, o si su documento terminó en `CONFLICT`, la transacción exige ese mismo estado (ausencia del registro, o el mismo `documentId` con el documento en `CONFLICT`) y la versión vigente de `COUNTER`, abre `openGap = 1042`, mueve el 1043 a `GAP_DECISION_REQUIRED` y publica un evento con `missingSequential` en el feed. Cada hueco recién abierto tiene un evento, incluso si el documento ya estaba en `GAP_DECISION_REQUIRED`.
@@ -655,7 +655,7 @@ Esta matriz es la referencia única para §4, §15, §16 y §18.
 | Sin correo del receptor | RIDE para entrega física por el ERP, con registro `PHYSICAL_DELIVERY` | **Habilitado** | — | — |
 | **Consumidor final** (sin identificación) | Igual que sin correo; correo si el comprador lo proporciona | **Habilitado** | Asesor tributario | Criterio escrito que confirme la regla |
 | **Solicitud de impreso** por el receptor | El ERP imprime el RIDE archivado en `delivered/` o lo descarga; sin flujo especial | **Habilitado** | Asesor tributario | Criterio escrito |
-| **Liquidación de compra** | Entrega desde la emisión en `CERTIFICATION` | **Bloqueado** | Asesor tributario | Criterio escrito de entrega y firma del vendedor |
+| **Liquidación de compra** | Se entrega al vendedor por correo, o el RIDE impreso si no tiene. Firma solo el emisor. Reglamento de Comprobantes de Venta, arts. 13 y 22 y Disposiciones Generales Sexta y Décima | **Habilitado** con `purchaseSettlementEnabled` | — | — |
 
 ### 10.4 Supresiones, pausa y reapertura tras restauración (H-13)
 
@@ -873,7 +873,7 @@ Los números de la tabla son los del diseño original. Para distinguir las decis
 | 006 | SES plan A, Brevo plan B; conmutación de envíos nuevos; dimensionamiento por pico y autonomía; la cuota de correo nunca limita la admisión fiscal |
 | 007 | Parameter Store + KMS por ARN + `signer` con ABAC y cotejo en cada firma |
 | 008 | Token de 4 h; API ≤ 60 s desde `T0`; emisión de URL sin caché; acceso por URL ≤ 5 min desde `T0` |
-| 009 | Matriz única de entrega (§10.3); liquidación bloqueada en `PRODUCTION` hasta el criterio |
+| 009 | Matriz única de entrega (§10.3), con el criterio de la liquidación de compra |
 | 010 | XML y PDF entregado con hash en S3 Standard |
 | 011 | Firmante Python 3.12 con SignXML 5.4.0 y perfil XAdES-BES 1.3.2 enveloped del SRI (RSA-SHA1, SHA-1, C14N inclusiva); conformidad demostrada con `AUTORIZADO` en `CERTIFICATION` para factura 2.1.0 (reporte T0.5); `xades4j` descartado sin ejecución en certificación. |
 | 012 | Una región, sin VPC, réplica a `evidence` |
@@ -902,7 +902,6 @@ La cuenta `evidence` opera en `us-east-1` junto con los orígenes fiscales. La p
 | Causal R2 (códigos `DEVUELTA` que admiten reenvío) | CodeLabs con asesor tributario | Lista cerrada de la ficha 2.34 | No bloquea; sin la lista, solo R1 y R3 |
 | Habilitación de correcciones | Operación de CodeLabs | Clasificación de recepción y autorización según la [matriz de T3.2](../reviews/T3.2-sri-criteria.md#4-matriz-de-códigos); `correctionEnabled` se administra en el perfil de emisor y ambiente | Deshabilitada por defecto en todos los ambientes. R2 mantiene su política. Conforme al dictamen normativo de T3.2, se registra el plazo de rectificación del art. 9 de la Res. 233. Queda pendiente el alcance del inciso de emisores masivos del art. 7. |
 | Matriz de entrega (§10.3): consumidor final, impreso | Asesor tributario | Criterio escrito | No bloquea; regla provisional habilitada |
-| Matriz de entrega: liquidación de compra | Asesor tributario | Criterio escrito | **Bloquea** liquidaciones en `PRODUCTION` |
 | Segundo punto de emisión para masivo | Emisor | Trámite SRI y configuración ERP | No bloquea la caja; sin él, el masivo comparte el límite de la serie (§7.2) |
 | Capacidad SOAP sostenible | CodeLabs con el SRI | Medición; límite acordado | **Limita** el volumen inicial |
 | Acceso a producción de SES | CodeLabs | Aprobación | Sin SES, exigir contingencia verificada antes de enviar por Brevo |

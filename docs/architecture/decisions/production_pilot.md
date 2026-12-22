@@ -32,6 +32,18 @@ La API acepta los tipos 01 y 04. En una corrección verifica el tipo y la serie 
 
 Instalar el paquete no habilita las notas de crédito ni las correcciones. Cada una exige su indicador en el perfil del emisor, `creditNoteEnabled` y `correctionEnabled`. La serie `04` se inicializa con el corte confirmado por el titular y usa numeración `EXTERNAL`, por lo que cada solicitud incluye `secuencial`. Las reentregas y las anulaciones quedan disponibles al instalar. Una anulación registra el trámite que el titular realiza en el portal del SRI y no lo sustituye.
 
+### C108 · Todos los comprobantes y lotes
+
+El candidato incorpora las rutas de nota de débito, liquidación de compra, guía de remisión, retención y lotes con el mismo cliente, emisor y serie `001-001`. Sustituye las exclusiones de C106 y C107 sobre esas operaciones. La carga de archivos y la administración de series siguen cerradas.
+
+La API acepta los seis tipos y verifica la serie en cada solicitud. En un lote exige las filas en el cuerpo y comprueba que todas pertenezcan a la serie. El rol agrega las particiones de las series nuevas y `BATCH#*`, sin acceso a `staging/` ni `manifests/`.
+
+Instalar el paquete no habilita ningún tipo. Cada uno exige su indicador en el perfil del emisor, `debitNoteEnabled`, `purchaseSettlementEnabled`, `remissionGuideEnabled` y `withholdingEnabled`, y su serie inicializada con el corte confirmado por el titular. Estas series usan numeración `EXTERNAL`. Se inicializa primero la serie y después se activa el indicador, porque la admisión de estos tipos no comprueba la serie.
+
+Los lotes responden 503 sin saldo de capacidad. Para abrirlos, con autorización del titular y respaldo de la tabla vigente, se confirma `seed()` y luego `activate(row_limit=500, batch_limit=1)` de `BatchCapacityCutover`, cada una en su transacción y con lectura posterior. Entre ambas la API responde 429. `suspend()` los cierra.
+
+Antes de volver a la versión anterior se retira `purchaseSettlementEnabled`, se suspende el saldo y se espera el cierre de las liquidaciones y los lotes en curso. La versión anterior no firma liquidaciones en producción ni permite a la API escribir en lotes.
+
 ## Trabajo pendiente y recuperación
 
 Se conectan los cinco consumidores, el flujo de cambios de DynamoDB, el conciliador y los procesos de mantenimiento. **Un despliegue de este perfil puede ejecutar efectos pendientes del emisor** aunque la API de admisión siga cerrada. Antes de usarlo se requiere inventario vacío o conciliado de tabla, colas, tareas y evidencias, autorización de operación y verificación de la cuenta. Un evento de origen ajeno se rechaza. Un mensaje de otro emisor falla individualmente, registra la métrica del consumidor y sigue la política de reintento y cola de errores. No se autoriza su efecto.

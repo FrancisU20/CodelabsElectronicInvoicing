@@ -24,7 +24,6 @@ from invoicing.application.admission.admission_error import (
     NOT_FOUND,
     PURCHASE_SETTLEMENT_DISABLED,
     PURCHASE_SETTLEMENT_FOREIGN_SUPPLIER_NOT_SUPPORTED,
-    PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED,
     PURCHASE_SETTLEMENT_REIMBURSEMENT_NOT_SUPPORTED,
     PURCHASE_SETTLEMENT_RUC_SUPPLIER_NOT_SUPPORTED,
     REMISSION_FOREIGN_CARRIER_NOT_SUPPORTED,
@@ -49,8 +48,8 @@ from invoicing.application.admission.prepare_correction import correction_reques
 from invoicing.application.document_actions.cancellation_state import (
     MODIFIED_DOCUMENT_CANCELLATION_PENDING,
 )
-from invoicing.application.restore.switch_package import APPROVED_FAMILIES
 from invoicing.application.security.access_error_code import AccessErrorCode
+from invoicing.application.series.series_error_code import SeriesErrorCode
 from invoicing.application.signing.signing_error import SigningError
 from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue, PayloadValue, json_object
@@ -82,7 +81,6 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     UNAVAILABLE: (503, {}),
     DOCUMENT_TOO_LARGE: (413, {}),
     PURCHASE_SETTLEMENT_DISABLED: (403, {}),
-    PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED: (403, {}),
     PURCHASE_SETTLEMENT_FOREIGN_SUPPLIER_NOT_SUPPORTED: (422, {}),
     PURCHASE_SETTLEMENT_REIMBURSEMENT_NOT_SUPPORTED: (422, {}),
     PURCHASE_SETTLEMENT_RUC_SUPPLIER_NOT_SUPPORTED: (422, {}),
@@ -97,6 +95,7 @@ ADMISSION_ERROR_RESPONSES: Mapping[str, tuple[int, Mapping[str, str]]] = {
     WITHHOLDING_SUPPORT_NOT_SUPPORTED: (422, {}),
     WITHHOLDING_FOREIGN_PAYMENT_NOT_SUPPORTED: (422, {}),
     INVALID_REQUEST: (400, {}),
+    SeriesErrorCode.DATE_ORDER_VIOLATION: (422, {}),
     CORRECTION_NOT_ENABLED: (422, {}),
     DOCUMENT_NOT_CORRECTABLE: (422, {}),
     REVISION_CONFLICT: (409, {}),
@@ -160,6 +159,8 @@ class InvoiceHandler:
             payload: PayloadValue = json.loads(body, object_pairs_hook=json_object)
             if not isinstance(payload, dict):
                 return json_response(400, {"code": INVALID_REQUEST})
+            if not self._permits_batch(payload):
+                return json_response(403, {"code": AccessErrorCode.INSUFFICIENT_SCOPE})
             outcome = self._service.admit_batch(scope, idempotency_key, payload)
         except (ValueError, RecursionError):
             return json_response(400, {"code": INVALID_REQUEST})
@@ -199,9 +200,17 @@ class InvoiceHandler:
 
     def _permits(self, request: InvoiceRequest) -> bool:
         series = request.number.series
+        return self.pilot_series in (None, f"{series.establishment}-{series.point}")
+
+    def _permits_batch(self, payload: dict[str, PayloadValue]) -> bool:
+        rows = payload.get("rows")
         return self.pilot_series is None or (
-            request.family in APPROVED_FAMILIES
-            and f"{series.establishment}-{series.point}" == self.pilot_series
+            isinstance(rows, list)
+            and all(
+                isinstance(row, dict)
+                and f"{row.get('estab')}-{row.get('ptoEmi')}" == self.pilot_series
+                for row in rows
+            )
         )
 
     def correct(self, scope: AdmissionScope, identifier: str, request: HttpRequest) -> HttpResponse:

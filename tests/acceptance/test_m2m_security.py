@@ -715,19 +715,18 @@ def test_invoice_pilot_checks_series_before_replay_and_revocation_before_admissi
     crossed = BODY.replace('"ptoEmi":"001"', '"ptoEmi":"002"')
     assert handler.handle({**event, "body": crossed}).status_code == 403
     assert handler.handle(_mapped_invoice_event(rig, OTHER)).status_code == 403
-    denied = ("batches", "debit-notes", "withholding-certificates", "waybills")
+    denied = ("batch-uploads", "series/001-001/gap-resolutions")
     assert {
         handler.handle(rig.event("POST", f"/v1/issuers/codelabs/{path}")).status_code
         for path in denied
     } == {403}
-    reached = handler.handle(rig.event("POST", "/v1/issuers/codelabs/credit-notes"))
-    assert reached.status_code == 400
-    assert (
-        handler.handle(
-            rig.event("POST", "/v1/issuers/codelabs/invoices", client_id="other")
-        ).status_code
-        == 403
-    )
+    kinds = ("invoices", "credit-notes", "debit-notes", "purchase-settlements", "waybills")
+    issued = (*kinds, "withholding-certificates", "batches")
+    opened = [f"/v1/issuers/codelabs/{path}" for path in issued]
+    assert {handler.handle(rig.event("POST", path)).status_code for path in opened} == {400}
+    assert {
+        handler.handle(rig.event("POST", path, client_id="other")).status_code for path in opened
+    } == {403}
     rig.store.transact((StateDelete(permission),))
     assert handler.handle(event).status_code == 403
 

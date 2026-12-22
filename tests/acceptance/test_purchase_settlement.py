@@ -18,12 +18,9 @@ from invoicing.application.delivery.ride_artifact import ride_key
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
 from invoicing.application.series.invoice_number import InvoiceNumber
-from invoicing.application.signing.signing_error import SigningError
-from invoicing.application.signing.signing_error_code import SigningErrorCode
 from invoicing.domain.access_key import AccessKey
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.delivery_status import DeliveryStatus
-from invoicing.handlers.http_request import HttpRequest
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 from invoicing.ports.services.reception_status import ReceptionStatus
 from invoicing.ports.services.signing_request import SigningRequest
@@ -101,36 +98,26 @@ def test_settlement_gate_is_strict_and_scoped(rig: SigningTestRig) -> None:
 
 
 @pytest.mark.arch("§1.1 §4.1 §10.3")
-@pytest.mark.parametrize("mode", ["absent", "enabled", "correction"])
-def test_production_blocks_settlement_before_reservation(rig: SigningTestRig, mode: str) -> None:
+@pytest.mark.parametrize(("enabled", "status"), [(False, 403), (True, 202)])
+def test_production_settlement_requires_its_gate(
+    rig: SigningTestRig, enabled: bool, status: int
+) -> None:
     scope = replace(SCOPE, environment=FiscalEnvironment.PRODUCTION)
-    if mode != "absent":
-        key = StateKey(f"ISSUER#{scope.issuer_id}", "PROFILE#PRODUCTION")
-        rig.series.state.transact((StatePut(StateItem(key, {PURCHASE_SETTLEMENT_ENABLED: True})),))
-    if mode == "correction":
-        body = json.dumps({"document": SETTLEMENT, "baseRevision": 1, "correctionId": "change"})
-        request = HttpRequest(
-            "POST", "/v1/documents/example/corrections", {"Idempotency-Key": "change"}, body
-        )
-        blocked = rig.series.invoice.correct(scope, "0" * 26, request)
-    else:
-        blocked = _post(rig, SETTLEMENT, scope, route=ROUTE)
-    assert (blocked.status_code, json.loads(blocked.body)) == (
-        403,
-        {"code": "PURCHASE_SETTLEMENT_PRODUCTION_BLOCKED"},
-    )
-    assert not rig.series.objects.list_prefix("admissions/", limit=1).objects
+    key = StateKey(f"ISSUER#{scope.issuer_id}", "PROFILE#PRODUCTION")
+    source = StateKey(key.partition_key, f"PROFILE#{SCOPE.environment}")
+    profile = {**rig.series.attributes(source), PURCHASE_SETTLEMENT_ENABLED: enabled}
+    rig.series.state.transact((StatePut(StateItem(key, profile)),))
+    rig.series.initializer.execute(InvoiceNumber.read(scope, SETTLEMENT, "03").series, CUT)
+    assert _post(rig, SETTLEMENT, scope, route=ROUTE).status_code == status
 
 
 @pytest.mark.arch("§9 §10.3")
-def test_signer_rejects_production_settlement() -> None:
+def test_signer_accepts_production_settlement() -> None:
     scope = replace(SCOPE, environment=FiscalEnvironment.PRODUCTION)
     key = InvoiceNumber.read(scope, SETTLEMENT, "03").access_key("12345678")
     unsigned = SriInvoiceXml().render(ISSUER, key, SETTLEMENT)
     request = SigningRequest("synthetic", scope.issuer_id, scope.environment, unsigned, 1)
-    with pytest.raises(SigningError) as rejected:
-        _check_xml_identity(request, key)
-    assert rejected.value.code == SigningErrorCode.DOCUMENT_TYPE_NOT_ALLOWED
+    assert _check_xml_identity(request, key).tag == "liquidacionCompra"
 
 
 @pytest.mark.arch("§2 §4.1")

@@ -76,7 +76,7 @@ El cierre de T2.12 aplica a factura individual. La secuencia 1 de P-03 requiere 
 | Tarea | Entregable | Prueba | Sección |
 |---|---|---|---|
 | **T3.7** Nota de débito | Tipo 05 con documento modificado, motivos y valores, esquema soportado, firma, RIDE y entrega. | XSD, firma, clave y serie 05, replay y rechazo de referencia ajena. | §2, §6, §7.2, §9, §10 |
-| **T3.8** Liquidación de compra | Tipo 03, esquema soportado, firma, RIDE y entrega. Bloqueo en `PRODUCTION` hasta el criterio escrito del asesor tributario. | XSD, firma, clave y serie 03, replay y bloqueo en producción. | §2, §6, §7.2, §9, §10.3 |
+| **T3.8** Liquidación de compra | Tipo 03, esquema soportado, firma, RIDE y entrega. En `PRODUCTION` exige `purchaseSettlementEnabled`. | XSD, firma, clave y serie 03, replay e indicador del emisor. | §2, §6, §7.2, §9, §10.3 |
 
 Verificar los clientes separados del perfil activo de [dev-celcer](runbooks/dev_celcer.md). No trasladar audiencias del simulador. Antes de la aceptación de etapa 3 en dev, se explica la demora de despacho del issue #38. El ensayo P-03 secuencia 1 y P-05 con restauración siguen en etapa 5.
 
@@ -101,7 +101,7 @@ Ejecutar en una sola campaña después de integrar T3.8. Cada tarea conserva sus
 | 05 | Nota autorizada sobre la factura nueva. Si Celcer devuelve el documento, corregir la devolución con la misma clave. Verificar motivos, impuestos, bloqueo de anulación y liberación del saldo al cierre o anulación confirmada. Factura histórica sin huella o contador devuelve 422. |
 | 06 | Guía autorizada con un destinatario, placa y fechas. Comprobar inicio del traslado en correo y corrección tras devolución. |
 | 07 | Retención ATS autorizada con sustento admitido. Verificar redondeo, detalle de impuestos, total retenido y corrección tras devolución. Probar obligatoriamente el 03 autorizado como sustento. |
-| 03 | Liquidación en certificación con proveedor, causal, detalle y valores. Comprobar la entrega y corrección. Simular el bloqueo de PRODUCTION aun con la puerta activa. Conservar el criterio de §10.3 como requisito independiente de salida. |
+| 03 | Liquidación en certificación con proveedor, causal, detalle y valores. Comprobar la entrega y corrección. En PRODUCTION se exige el indicador del emisor y se aplica el criterio de §10.3. |
 
 **Evidencia y dependencias.** Vincular los resultados ya aceptados de [#38](reviews/issue-38.md), [#54](reviews/issue-54.md) y [#59](reviews/issue-59.md) de los PR #58 y #64. Repetir solo ante cambios relacionados o regresión. Registrar en #77 la cobertura de #43 y #45–#47, incluidos los diez casos de simulador de T3.2, P-03 y P-05 sin restauración, P-06 individual y P-09 de corrección, reentrega y anulación con ambas claves de transporte. Usar las referencias de negocio originales y verificar replay a 30 días con reloj controlado. Revisar por separado los seguimientos técnicos #34–#36 y el registro del proveedor antes de producción.
 

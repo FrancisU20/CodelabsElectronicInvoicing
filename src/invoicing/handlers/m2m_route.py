@@ -19,8 +19,21 @@ PURCHASE_SETTLEMENT = "purchase-settlements"
 WAYBILL = "waybills"
 WITHHOLDING = "withholding-certificates"
 CORRECTIONS = "corrections"
-PILOT_ACTIONS = frozenset({INVOICE, CREDIT_NOTE, CORRECTIONS, REDELIVERIES, CANCELLATIONS})
 BATCHES = "batches"
+PILOT_ACTIONS = frozenset(
+    {
+        INVOICE,
+        CREDIT_NOTE,
+        DEBIT_NOTE,
+        PURCHASE_SETTLEMENT,
+        WAYBILL,
+        WITHHOLDING,
+        BATCHES,
+        CORRECTIONS,
+        REDELIVERIES,
+        CANCELLATIONS,
+    }
+)
 BATCH = "batch"
 BATCH_ITEMS = "items"
 BATCH_READS = {BATCH, BATCH_ITEMS}

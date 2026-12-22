@@ -395,8 +395,8 @@ def test_p14_waiting_for_dispatch_slot_keeps_the_following_number_out(rig: Serie
 
 @pytest.mark.arch("P-14")
 def test_p14_decreasing_issue_date_reports_date_order_violation(rig: SeriesTestRig) -> None:
-    rig.initializer.execute(SERIES, CUT)
     document = rig.admit(1042, issue_date="09/12/2026")
+    rig.initializer.execute(SERIES, CUT)
 
     assert rig.start(document) == OutboxEffectOutcome.APPLIED
 
@@ -621,8 +621,8 @@ def test_wait_restarts_the_hold_window_before_reporting_the_gap_again(rig: Serie
 
 @pytest.mark.arch("§7.2")
 def test_conflicted_predecessor_opens_gap_for_erp_decision(rig: SeriesTestRig) -> None:
-    rig.initializer.execute(SERIES, CUT)
     predecessor = rig.admit(1042, issue_date="09/12/2026")
+    rig.initializer.execute(SERIES, CUT)
     assert rig.start(predecessor) == OutboxEffectOutcome.APPLIED
     conflict = rig.attributes(document_header_key(predecessor))
     assert conflict["fiscalStatus"] == FiscalStatus.CONFLICT
