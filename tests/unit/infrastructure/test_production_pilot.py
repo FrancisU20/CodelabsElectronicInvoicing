@@ -1,6 +1,7 @@
 from json import dumps, loads
 from os import environ
 from pathlib import Path
+from re import findall
 
 import pytest
 from aws_cdk.assertions import Template
@@ -349,7 +350,21 @@ def test_invoice_pilot_limits_writes_on_source_and_restored_table(
     assert blockers(template) == ()
     policy = _policy(template, "api")
     assert "admissions/PRODUCTION/codelabs/*" in policy
-    assert "SERIES#PRODUCTION#?????????????#001#001#01" in policy
+    assert set(findall(r"SERIES#PRODUCTION#[?]+#[0-9#*]+", policy)) == {
+        f"SERIES#PRODUCTION#?????????????#001#001#{kind}" for kind in ("01", "04")
+    }
+    writes = {
+        entry["Properties"]["RouteKey"]
+        for entry in template.find_resources("AWS::ApiGatewayV2::Route").values()
+        if entry["Properties"].get("AuthorizationScopes") == ["invoicing/documents.write"]
+    }
+    assert writes == {
+        "POST /v1/issuers/{issuerId}/invoices",
+        "POST /v1/issuers/{issuerId}/credit-notes",
+        "POST /v1/documents/{documentId}/corrections",
+        "POST /v1/documents/{documentId}/deliveries",
+        "POST /v1/documents/{documentId}/cancellation-requests",
+    }
     assert not any(
         forbidden in policy
         for forbidden in ("claim/", "staging", "dynamodb:DeleteItem", "manifests/")

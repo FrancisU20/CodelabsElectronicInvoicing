@@ -18,11 +18,19 @@ El firmante solo puede asumir la identidad lectora con la etiqueta del emisor de
 
 ### C106 · Candidato de facturación individual
 
-La ausencia de `stage2.productionPilot.invoiceSeries` conserva la preparación cerrada. Solo se acepta el valor explícito `001-001` con emisor y titular de catálogo `codelabs`. El candidato añade al conector gestionado `invoicing/documents.write` y únicamente la ruta fiscal `POST /v1/issuers/{issuerId}/invoices`. Se excluyen lotes, otros tipos, correcciones, anulaciones y administración de series. Codelabs operará desde Postman con numeración automática según §7.2. La configuración de la ruta por sí sola no cambia la modalidad. Antes de abrir se debe verificar el corte del titular, la ausencia de trabajo y la modalidad del contador. Una serie ya inicializada requiere el [cambio de modalidad](../../runbooks/deploy_prod.md#cambiar-la-modalidad-de-una-serie) aprobado y comprobado con la escritura cerrada. Conservar el corte y prohibir la reasignación de números.
+La ausencia de `stage2.productionPilot.invoiceSeries` conserva la preparación cerrada. Solo se acepta el valor explícito `001-001` con emisor y titular de catálogo `codelabs`. El candidato añade al conector gestionado `invoicing/documents.write` y únicamente la ruta fiscal `POST /v1/issuers/{issuerId}/invoices`. Se excluyen lotes, otros tipos y administración de series. C107 amplía las operaciones admitidas. Codelabs operará desde Postman con numeración automática según §7.2. La configuración de la ruta por sí sola no cambia la modalidad. Antes de abrir se debe verificar el corte del titular, la ausencia de trabajo y la modalidad del contador. Una serie ya inicializada requiere el [cambio de modalidad](../../runbooks/deploy_prod.md#cambiar-la-modalidad-de-una-serie) aprobado y comprobado con la escritura cerrada. Conservar el corte y prohibir la reasignación de números.
 
 La API comprueba el cliente de Cognito y lee de nuevo la autorización del cliente y del emisor en cada escritura. Verifica el tipo 01 y la serie antes de admitir o recuperar una respuesta idempotente. Solo escribe en el prefijo de admisiones del emisor en el diario y en las particiones transaccionales necesarias. La adjudicación y el envío siguen en los trabajadores fiscales.
 
 El verificador con `--prepared` exige cierre. El candidato requiere comprobar por separado permisos efectivos, identificador físico del conector, generación fiscal, corte, estado del correo y decisión expresa de apertura. Antes de volver al perfil cerrado se pausa el acceso y se concilian solicitudes en curso. No se rebobina la serie ni se eliminan evidencias.
+
+### C107 · Ciclo de vida de la factura
+
+El candidato de C106 incorpora cuatro rutas de escritura con el mismo cliente, emisor y serie `001-001`: notas de crédito, correcciones, reentregas y anulaciones. Sustituye la exclusión de esas operaciones en C106. Los lotes, los demás tipos y la administración de series siguen cerrados.
+
+La API acepta los tipos 01 y 04. En una corrección verifica el tipo y la serie antes de consultar el documento. El rol agrega la partición de la serie `04` y la comprobación condicional de `DOC#*` dentro de `TransactWriteItems`, que exigen las reentregas y el resultado de una anulación.
+
+Instalar el paquete no habilita las notas de crédito ni las correcciones. Cada una exige su indicador en el perfil del emisor, `creditNoteEnabled` y `correctionEnabled`. La serie `04` se inicializa con el corte confirmado por el titular y usa numeración `EXTERNAL`, por lo que cada solicitud incluye `secuencial`. Las reentregas y las anulaciones quedan disponibles al instalar. Una anulación registra el trámite que el titular realiza en el portal del SRI y no lo sustituye.
 
 ## Trabajo pendiente y recuperación
 

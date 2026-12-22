@@ -11,6 +11,7 @@ from invoicing.application.restore.rehearsal_binding import (
     RehearsalBinding,
 )
 from invoicing.application.restore.switch_inventory import SWEEPER, SwitchInventory
+from invoicing.domain.document_family import DocumentFamily
 from invoicing.ports.services.fiscal_environment import FiscalEnvironment
 
 PRODUCTION = "production"
@@ -22,6 +23,7 @@ INVOICE_CLIENT = "PRODUCTION_PILOT_INVOICE_CLIENT"
 INVOICE_SETTINGS = frozenset({INVOICE_SERIES, INVOICE_CLIENT})
 APPROVED_SERIES = "001-001"
 APPROVED_ISSUER = "codelabs"
+APPROVED_FAMILIES = (DocumentFamily.INVOICE, DocumentFamily.CREDIT_NOTE)
 PILOT_KEYS = frozenset({PILOT_ISSUER, PILOT_STREAM, *PILOT_WRITER_KEYS, *INVOICE_SETTINGS})
 REHEARSAL_KEYS = frozenset(
     {WORKER_GENERATION, "REHEARSAL_RUN", "REHEARSAL_IDENTITY", "REHEARSAL_STREAM"}
