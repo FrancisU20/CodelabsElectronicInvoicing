@@ -1,11 +1,11 @@
 from contract.exposure import Exposure
 
 ROUTE_EXPOSURE = {
-    "POST /v1/issuers/{issuerId}/invoices": Exposure.PREVIEW,
-    "GET /v1/documents/{documentId}": Exposure.PREVIEW,
-    "POST /v1/documents/{documentId}/download-urls": Exposure.PREVIEW,
-    "GET /v1/issuers/{issuerId}/changes": Exposure.PREVIEW,
-    "GET /v1/issuers/{issuerId}/snapshot": Exposure.PREVIEW,
+    "POST /v1/issuers/{issuerId}/invoices": Exposure.RELEASED,
+    "GET /v1/documents/{documentId}": Exposure.RELEASED,
+    "POST /v1/documents/{documentId}/download-urls": Exposure.RELEASED,
+    "GET /v1/issuers/{issuerId}/changes": Exposure.RELEASED,
+    "GET /v1/issuers/{issuerId}/snapshot": Exposure.RELEASED,
     "GET /v1/issuers/{issuerId}/delivery-capacity": Exposure.INTERNAL,
     "POST /v1/issuers/{issuerId}/series/{seriesId}/gap-resolutions": Exposure.INTERNAL,
     "POST /v1/issuers/{issuerId}/credit-notes": Exposure.INTERNAL,
