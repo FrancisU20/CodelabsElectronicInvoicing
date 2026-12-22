@@ -17,6 +17,25 @@ gh api "repos/$repo/actions/oidc/customization/sub"
 
 La consulta OIDC debe mostrar `use_default: true`, `use_immutable_subject: true` y el prefijo `repo:FrancisU20@97714806/CodelabsElectronicInvoicing@1490581780`. La política usa `job_workflow_ref` como condición independiente de IAM. [Configuración OIDC de repositorios](https://docs.github.com/en/rest/actions/oidc) · [PR asociados a un commit](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit) · [Claims de IAM](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)
 
+## Ejecutar Quality sin minutos de GitHub
+
+Quality usa `ubuntu-24.04` de GitHub salvo que exista la variable `QUALITY_RUNNER`. Con el valor `codelabs-quality` el trabajo espera a un ejecutor local. Los flujos de producción permanecen en ejecutores de GitHub.
+
+El ejecutor es un contenedor de la imagen oficial fijada por digest. Atiende un trabajo, se da de baja y se elimina. Corre sin privilegios, sin carpetas del equipo y sin credenciales de AWS. La máquina virtual reside en el disco externo y tampoco monta carpetas.
+
+1. Iniciar la máquina virtual.
+
+   ```sh
+   export COLIMA_HOME=/Volumes/KINGSTON/Codelabs/runner
+   colima start ci --cpu 4 --memory 6 --disk 40 --vm-type vz --mount none --activate=false --ssh-config=false
+   ```
+
+2. Activar el ejecutor local con `gh variable set QUALITY_RUNNER --body codelabs-quality`.
+3. Ejecutar `bash infra/deployment/run_quality_runner.sh` por cada trabajo de Quality. Un PR y su fusión son dos trabajos. Un trabajo sin ejecutor queda en cola.
+4. Al terminar, `colima stop ci` con el mismo `COLIMA_HOME`.
+
+Para volver a los ejecutores de GitHub, `gh variable delete QUALITY_RUNNER`. Mantener el repositorio privado y la escritura limitada al titular, porque el trabajo ejecuta el código de la rama. El ensamblado de `master` producido así depende de la integridad de este equipo. Los controles de procedencia y digest no cambian. Actualizar el digest cuando GitHub retire la versión.
+
 ## Preparar el ensamblado de producción
 
 Seguir el [orden de aprovisionamiento de T0.4](accounts.md#orden-de-aprovisionamiento-de-t04). Configurar `INVOICING_CDK_TARGETS` con [la plantilla de cuentas y regiones](../../infra/targets.example.json) y los ARN definitivos de `EvidenceStage` en `us-east-1`. Reservar los números de cuenta de ejemplo para synth y pruebas. Quality publica el ensamblado de `master` que usa el procedimiento manual.
