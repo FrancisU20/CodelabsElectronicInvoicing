@@ -407,3 +407,16 @@ def test_production_mail_is_limited_to_its_sender_in_the_verified_domain(
     resources = dumps(grant["Resource"])
     assert f':identity/{pilot.sender.rpartition("@")[2]}"' in resources
     assert f"identity/{pilot.sender}" not in resources
+
+
+def test_authorization_worker_reads_the_issuer_profile_without_changing_it(
+    pilot_targets: Targets,
+) -> None:
+    template = _template(create_app(pilot_targets), "ProdStage", "production")
+    actions = {
+        statement["Action"]
+        for policy in loads(_policy(template, "authorization-poller")).values()
+        for statement in policy["Properties"]["PolicyDocument"]["Statement"]
+        if '"ISSUER#*"' in dumps(statement)
+    }
+    assert actions == {"dynamodb:GetItem"}
