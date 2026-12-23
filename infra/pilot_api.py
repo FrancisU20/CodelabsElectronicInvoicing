@@ -104,7 +104,7 @@ def create_pilot_api(
             issuer=pool.user_pool_provider_url,
         ),
     )
-    _default_stage(scope, api)
+    _custom_domain(scope, _default_stage(scope, api), target)
     series = target.production_pilot.invoice_series if target.production_pilot else None
     if series and managed_client:
         function.add_environment(INVOICE_SERIES, series)
@@ -270,9 +270,9 @@ def _target(
     )
 
 
-def _default_stage(scope: Construct, api: gateway.CfnApi) -> None:
+def _default_stage(scope: Construct, api: gateway.CfnApi) -> gateway.CfnStage:
     group = logs.LogGroup(scope, "ApiAccessLog", retention=logs.RetentionDays.ONE_WEEK)
-    gateway.CfnStage(
+    return gateway.CfnStage(
         scope,
         "DefaultHttpStage",
         api_id=api.ref,
@@ -284,6 +284,37 @@ def _default_stage(scope: Construct, api: gateway.CfnApi) -> None:
             '"status":"$context.status","latency":"$context.responseLatency"}',
         ),
     )
+
+
+def _custom_domain(scope: Construct, api_stage: gateway.CfnStage, target: Stage2Target) -> None:
+    domain = target.settings.api_domain if target.production_pilot else None
+    if domain is None:
+        return
+    stack = Stack.of(scope)
+    if not domain.belongs_to(stack.account, stack.region):
+        raise ValueError("The API certificate belongs to another account or region")
+    entry = gateway.CfnDomainName(
+        scope,
+        "ApiDomain",
+        domain_name=domain.name,
+        domain_name_configurations=[
+            gateway.CfnDomainName.DomainNameConfigurationProperty(
+                certificate_arn=domain.certificate,
+                endpoint_type="REGIONAL",
+                security_policy="TLS_1_2",
+            )
+        ],
+    )
+    mapping = gateway.CfnApiMapping(
+        scope,
+        "ApiDomainMapping",
+        api_id=api_stage.api_id,
+        domain_name=entry.ref,
+        stage=api_stage.ref,
+    )
+    mapping.add_dependency(api_stage)
+    CfnOutput(scope, "ApiDomainTarget", value=entry.attr_regional_domain_name)
+    CfnOutput(scope, "ApiDomainZone", value=entry.attr_regional_hosted_zone_id)
 
 
 def _machine_client(

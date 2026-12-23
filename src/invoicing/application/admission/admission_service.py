@@ -39,6 +39,7 @@ from invoicing.application.admission.modified_document_reference import (
 )
 from invoicing.application.admission.prepare_correction import prepare_correction
 from invoicing.application.admission.source_payload import SourcePayload
+from invoicing.application.admission.vat_rate_policy import require_vat_rates
 from invoicing.application.due_index import epoch_ms
 from invoicing.application.import_row import ImportRow
 from invoicing.application.series.numbering_mode import NumberingMode
@@ -178,6 +179,7 @@ class AdmissionService:
                 raise AdmissionError(IN_PROGRESS)
             return self._resolution.business_replay(request, existing).document_id, ()
         prepared, limit = self._prepare_invoice(request, None)
+        self._require_date_order(prepared)
         if limit is not None:
             limit.require_capacity()
         return None, self._state.batch_document(prepared, row, limit, self._clock.now())
@@ -217,8 +219,7 @@ class AdmissionService:
         self, request: InvoiceRequest, before_anchor: Callable[[InvoiceRequest], None] | None
     ) -> tuple[InvoiceRequest, NoteReservation | None]:
         limit = None
-        if request.family is DocumentFamily.INVOICE:
-            self._require_numbering(request)
+        self._require_numbering(request)
         if request.correction is not None:
             request = prepare_correction(self._source, request, self._clock.now())
         if request.family is DocumentFamily.DEBIT_NOTE:
@@ -234,6 +235,7 @@ class AdmissionService:
             DocumentFamily.REMISSION_GUIDE,
         ):
             self._require_enabled_and_not_future(request)
+        require_vat_rates(request.payload, request.family)
         if self._validate_size is not None:
             self._validate_size(request)
         if before_anchor is not None:
@@ -242,7 +244,7 @@ class AdmissionService:
 
     def _require_date_order(self, request: InvoiceRequest) -> None:
         number = request.number
-        if request.correction is not None or number.sequential is None:
+        if request.correction is not None:
             return
         counter = self._store.get_strong(number.series.counter)
         latest = counter.attributes.get("lastDispatchedDate") if counter else None

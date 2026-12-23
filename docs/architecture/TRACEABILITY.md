@@ -4,6 +4,9 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 
 | Sección | Módulo o función | Pruebas | Tarea |
 |---|---|---|---|
+| §2 §4.1 | `require_vat_rates`, `InvoiceBody` | `tests/acceptance/test_vat_rate_policy.py`, `tests/acceptance/test_buyer_address.py` | Mejoras de comprobantes |
+| §7.2 | `AdmissionService`, `InitializeSeries`, `BatchMaterializer` | `test_every_other_family_takes_its_number_automatically`, `test_late_batch_row_is_rejected_without_taking_a_number` | Mejoras de comprobantes |
+| §3 §9 §11 | `ApiDomain`, `create_pilot_api`, `create_alarms` | `tests/unit/infrastructure/test_api_domain.py`, `test_backup_mail_alarm_watches_credit_failures_and_silence` | Mejoras de comprobantes |
 | §4.1 §7.2 §7.4 §15 ADR 014 | `InitializeSeries`, `AdmissionState`, `SeriesTurns`, `RestoreSeries` | `tests/acceptance/test_series_numbering.py` | [#259](../reports/issue-259-series-numbering.md) |
 | §7.2 §15 ADR 015 | `ChangeSeriesNumbering`, `composition.initialize_series` | `test_converted_series_continues_from_its_cut_and_then_locks`, `test_unused_series_reverts_to_the_original_counter_and_converts_again`, `test_used_series_cannot_change_numbering`, `test_different_cut_blocks_conversion`, `test_reserved_number_blocks_conversion`, `test_series_used_after_the_check_keeps_its_numbering`, `test_reversal_reports_a_number_assigned_after_the_check`, `test_numbering_change_requires_authorization_and_reports_write_conflicts` | [#259 · Cambio de modalidad](../reports/issue-259-series-conversion.md) |
 | §9 §10.5 | `BrandedInvoiceLayout` | `test_branded_detail_keeps_a_four_digit_quantity_on_one_line` | [#259 · Cambio de modalidad](../reports/issue-259-series-conversion.md) |

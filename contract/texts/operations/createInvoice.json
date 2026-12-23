@@ -1,6 +1,6 @@
 {
   "summary": "Emitir una factura",
-  "description": "Admite una factura para su emisión. Un `202` confirma que quedó registrada de forma durable, no que el SRI la autorizó. Consulta el documento para conocer su estado.\n\nCon numeración externa, una fecha de emisión anterior a la última de la serie se rechaza con `422` y `DATE_ORDER_VIOLATION`, sin ocupar el secuencial. Con numeración automática, o si la serie avanza después de la admisión, se admite con `202` y el documento termina en `CONFLICT` con el mismo motivo.\n\nUn `409` con cabecera `Retry-After` indica que la admisión sigue en curso: espera y repite la misma solicitud. Los demás `409` no se resuelven reintentando.",
+  "description": "Admite una factura para su emisión. Un `202` confirma que quedó registrada de forma durable, no que el SRI la autorizó. Consulta el documento para conocer su estado.\n\nUna fecha de emisión anterior a la última de la serie se rechaza con `422` y `DATE_ORDER_VIOLATION`, sin ocupar un número. Si la serie avanza después de la admisión, el documento termina en `CONFLICT` con el mismo motivo.\n\nUna tarifa de IVA que no corresponde a su `codigoPorcentaje` se rechaza con `422` y `VAT_RATE_MISMATCH`.\n\nUn `409` con cabecera `Retry-After` indica que la admisión sigue en curso: espera y repite la misma solicitud. Los demás `409` no se resuelven reintentando.",
   "tags": [
     "facturas"
   ],

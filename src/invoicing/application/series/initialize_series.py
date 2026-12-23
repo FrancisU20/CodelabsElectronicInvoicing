@@ -12,9 +12,7 @@ from invoicing.ports.state.state_store import StateStore
 
 
 def initial_counter(series: SeriesIdentity, cut: SeriesCut, mode: NumberingMode) -> StateItem:
-    if not isinstance(mode, NumberingMode) or (
-        mode is NumberingMode.AUTOMATIC and series.document_type != DocumentFamily.INVOICE
-    ):
+    if not isinstance(mode, NumberingMode) or series.document_type not in DocumentFamily:
         raise ValueError("Unsupported series numbering")
     evidence = cut.to_record()
     return StateItem(

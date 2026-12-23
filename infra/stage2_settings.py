@@ -3,6 +3,7 @@ from re import fullmatch
 from typing import Self
 
 from infra.alarm_portal import AlarmPortal
+from infra.api_domain import ApiDomain
 from infra.management_trail import ManagementTrail
 from infra.production_pilot import ProductionPilot
 from invoicing.application.delivery.dev_ses_settings import DevSesSettings
@@ -33,6 +34,7 @@ class Stage2Settings:
 
     production_pilot: ProductionPilot | None = None
     alarm_portal: AlarmPortal | None = None
+    api_domain: ApiDomain | None = None
 
     def __post_init__(self) -> None:
         if self.production_pilot and (
@@ -42,6 +44,8 @@ class Stage2Settings:
             or not self.alarm_email
         ):
             raise ValueError("Production preparation requires managed access, credits and alarms")
+        if self.api_domain and not self.production_pilot:
+            raise ValueError("The API domain requires production")
         if self.dev_celcer_delivery is not None:
             issuer = self.dev_celcer_delivery.single_issuer()
             if (
@@ -99,6 +103,7 @@ class Stage2Settings:
             DevSesSettings.read(value.get("devCelcerDelivery")),
             ProductionPilot.read(value.get("productionPilot")),
             AlarmPortal.read(value.get("alarmPortal")),
+            ApiDomain.read(value.get("apiDomain")),
         )
 
     def audiences(self, environment: str) -> tuple[str, ...]:

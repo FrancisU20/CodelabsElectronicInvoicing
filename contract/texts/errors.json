@@ -69,6 +69,10 @@
     "example": "dateOrderViolation",
     "summary": "Fecha anterior a la última de la serie"
   },
+  "VAT_RATE_MISMATCH": {
+    "example": "vatRateMismatch",
+    "summary": "La tarifa no corresponde al código de IVA"
+  },
   "FEED_RESYNC_REQUIRED": {
     "example": "resyncRequired",
     "summary": "Cursor vencido"

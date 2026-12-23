@@ -215,6 +215,7 @@ def _recipient(info: etree._Element) -> Table:
             ("Dirección", "direccionProveedor"),
             ("Receptor", "razonSocialComprador"),
             ("Identificación", "identificacionComprador"),
+            ("Dirección", "direccionComprador"),
             ("Sujeto retenido", "razonSocialSujetoRetenido"),
             ("Identificación", "identificacionSujetoRetenido"),
             ("Parte relacionada", "parteRel"),
