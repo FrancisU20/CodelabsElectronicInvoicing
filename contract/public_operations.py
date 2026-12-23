@@ -34,6 +34,7 @@ PUBLIC_OPERATIONS = {
             SeriesErrorCode.EXHAUSTED,
             SeriesErrorCode.DATE_ORDER_VIOLATION,
             admission_error.DOCUMENT_TOO_LARGE,
+            admission_error.VAT_RATE_MISMATCH,
             SigningErrorCode.INVALID_INVOICE,
             SigningErrorCode.RIMPE_PROFILE_NOT_ENABLED,
             admission_error.UNAVAILABLE,
