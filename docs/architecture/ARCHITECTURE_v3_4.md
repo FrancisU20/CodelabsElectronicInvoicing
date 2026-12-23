@@ -726,7 +726,7 @@ En el piloto, el registro de un intento Brevo incorpora de forma atómica una re
 
 El catálogo interno mantiene la propiedad, las revisiones de correo y RIDE y su publicación condicional. La API administrativa y la fijación de versiones en los generadores se habilitan una vez aprobada la identidad de publicación y el mecanismo de recuperación. [Decisión del catálogo](decisions/template_catalog.md). La plantilla publicada se aplica al correo y al RIDE de las seis familias. La selección del RIDE se fija por documento, revisión y variante, y la del correo por solicitud de entrega. Una nota de crédito no comparte la de su factura.
 
-El asunto y el cuerpo del correo indican si la autorización está en proceso o confirmada, según la evidencia que adjunta cada aviso. Un reintento conserva el estado del intento original.
+El asunto y el cuerpo del correo indican si la autorización está pendiente o confirmada, según la evidencia que adjunta cada aviso. El texto de pendiente también es válido para un comprobante devuelto o no autorizado, porque un aviso inicial demorado puede salir después de esa respuesta. Un intento ya registrado conserva su estado al reanudarse.
 
 ### 10.6 Reglas generales
 

@@ -1,11 +1,13 @@
 import json
 from datetime import timedelta
+from functools import partial
 from unittest.mock import patch
 
 import pytest
 from reportlab import rl_config
 from reportlab.lib.rl_accel import escapePDF
 
+from invoicing.adapters.email.delivery_notice_fields import delivery_notice_fields
 from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.application.admission.admission_records import document_header_key
@@ -176,9 +178,7 @@ def _published_email(delivery: GuardRig, source: DeliverySource) -> NoticeEmailT
         catalog,
         archive,
         delivery.journal,
-        lambda notice: signed_invoice_fields(
-            source.signed_content(notice.progress), authorized=notice.authorized
-        ),
+        partial(delivery_notice_fields, source.signed_content),
     )
 
 

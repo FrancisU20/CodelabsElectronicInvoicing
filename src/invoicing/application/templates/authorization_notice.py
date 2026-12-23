@@ -8,8 +8,8 @@ class AuthorizationNotice:
 
 
 AUTHORIZATION_PENDING = AuthorizationNotice(
-    "Autorización en proceso",
-    "Emitimos tu comprobante y el SRI está procesando su autorización. "
+    "Pendiente de autorización",
+    "Emitimos tu comprobante y todavía no tiene la autorización del SRI. "
     "Te avisaremos por correo cuando quede autorizado.",
 )
 AUTHORIZATION_CONFIRMED = AuthorizationNotice(

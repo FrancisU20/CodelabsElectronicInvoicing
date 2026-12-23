@@ -7,6 +7,7 @@ import pytest
 from lxml import etree
 from PIL import Image
 
+from invoicing.adapters.email.delivery_notice_fields import delivery_notice_fields
 from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.application.delivery.notice_email_template import NoticeEmailTemplate
@@ -93,7 +94,8 @@ def test_codelabs_email_renders_amount_and_escapes_customer_name() -> None:
 def test_codelabs_email_states_the_authorization_progress(
     authorized: bool, shown: AuthorizationNotice, hidden: AuthorizationNotice
 ) -> None:
-    fields = invoice_fields(FIXTURE.read_bytes(), authorized=authorized)
+    content = Mock(return_value=FIXTURE.read_bytes())
+    fields = delivery_notice_fields(content, replace(NOTICE, authorized=authorized))
 
     email = render_invoice_email(email_template(), fields)
 
