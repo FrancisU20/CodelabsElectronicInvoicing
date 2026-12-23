@@ -54,6 +54,12 @@ ALARM_TEXTS: Mapping[str, AlarmText] = {
         "La validez de la factura no cambia.",
         "media",
     ),
+    "BackupMailAtRisk": AlarmText(
+        "El correo de respaldo no está listo",
+        "a Brevo le queda menos del 20 % de los envíos del día o no se pudo comprobar su estado.",
+        "revisa el saldo y la clave de Brevo. El correo principal sigue por su cuenta.",
+        "media",
+    ),
     "SesBounceCritical": AlarmText(
         "Demasiados correos rebotados",
         "los rebotes llegaron al 8 %. AWS puede suspender el envío desde el 10 %.",

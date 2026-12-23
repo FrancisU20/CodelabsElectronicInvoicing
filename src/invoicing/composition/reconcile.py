@@ -12,7 +12,7 @@ from invoicing.application.admission.admission_state import ADMISSION_TIMEOUT, A
 from invoicing.application.admission.decision_outcome import DecisionOutcome
 from invoicing.application.admission.pending_admission import PendingAdmission
 from invoicing.application.batches.batch_lifecycle import BatchLifecycle
-from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS
+from invoicing.application.delivery.brevo_credit_ledger import BREVO_CREDITS, CREDIT_PERCENT
 from invoicing.application.delivery.suppression_barrier_reconciler import (
     SuppressionBarrierReconciler,
 )
@@ -178,9 +178,7 @@ def _sample_control(runtime: Runtime) -> None:
         remaining = row.attributes.get("remaining")
         capacity = int(runtime.settings["BREVO_CREDIT_CAPACITY"])
         if type(remaining) is int and capacity > 0:
-            runtime.observer.publish(
-                "BrevoCreditPercent", 100 * remaining / capacity, MetricUnit.Percent
-            )
+            runtime.observer.publish(CREDIT_PERCENT, 100 * remaining / capacity, MetricUnit.Percent)
 
 
 def _watch_admissions(runtime: Runtime, keys: tuple[StateKey, ...]) -> None:

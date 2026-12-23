@@ -11,6 +11,7 @@ from infra.alarm_texts import ALARM_TEXTS
 from infra.app import create_app
 from infra.deployment_names import PRODUCTION_FOUNDATION
 from infra.settings import Targets
+from infra.stage2_alarms import BACKUP_MAIL
 from invoicing.application.notices.alarm_origin import AlarmOrigin
 from invoicing.application.notices.console_links import ConsoleLinks
 from invoicing.application.notices.read_alarm import read_alarm
@@ -50,9 +51,7 @@ def production(pilot_targets: Targets) -> Template:
     return _template(create_app(pilot_targets), "ProdStage", "production")
 
 
-def test_production_has_twelve_alarms_that_notify_operations(
-    production: Template, pilot_targets: Targets
-) -> None:
+def test_production_alarms_notify_operations(production: Template, pilot_targets: Targets) -> None:
     recipient = pilot_targets.stage2.alarm_email
     topic = production.get_resource_id(
         "AWS::SNS::Topic", {"Properties": {"TopicName": "invoicing-production-alarms"}}
@@ -61,7 +60,7 @@ def test_production_has_twelve_alarms_that_notify_operations(
         key[:-8]: entry["Properties"]
         for key, entry in production.find_resources("AWS::CloudWatch::Alarm").items()
     }
-    assert alarms.keys() == COMBINED.keys() | SINGLE.keys()
+    assert alarms.keys() == COMBINED.keys() | SINGLE.keys() | {BACKUP_MAIL}
     notifier = production.get_resource_id(
         "AWS::Lambda::Function",
         {"Properties": {"FunctionName": "invoicing-production-alarm-notifier"}},
@@ -206,6 +205,24 @@ def test_combined_alarm_fires_on_any_of_its_signals(production: Template, name: 
     assert set(sources.values()) == COMBINED[name]
     assert set(total.split(" + ")) == {f"FILL({signal}, 0)" for signal in sources}
     assert alarm["Threshold"] == alarm["EvaluationPeriods"] == 1
+
+
+def test_backup_mail_alarm_watches_credit_failures_and_silence(production: Template) -> None:
+    alarm = production.to_json()["Resources"]
+    (properties,) = (
+        entry["Properties"] for name, entry in alarm.items() if name[:-8] == BACKUP_MAIL
+    )
+    sources = {
+        entry["Id"]: (entry["MetricStat"]["Metric"]["MetricName"], entry["MetricStat"]["Stat"])
+        for entry in properties["Metrics"]
+        if "MetricStat" in entry
+    }
+    assert sources == {
+        "credit": ("BrevoCreditPercent", "Minimum"),
+        "failed": ("BrevoReportFailed", "Sum"),
+        "current": ("BrevoEventsCurrent", "Sum"),
+    }
+    assert properties["TreatMissingData"] == "breaching"
 
 
 def test_failed_work_covers_every_dead_letter_queue(production: Template) -> None:
