@@ -7,9 +7,15 @@ import pytest
 from lxml import etree
 from PIL import Image
 
+from invoicing.adapters.email.delivery_notice_fields import delivery_notice_fields
 from invoicing.adapters.ride.branded_invoice_layout import BrandedInvoiceLayout
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.application.delivery.notice_email_template import NoticeEmailTemplate
+from invoicing.application.templates.authorization_notice import (
+    AUTHORIZATION_CONFIRMED,
+    AUTHORIZATION_PENDING,
+    AuthorizationNotice,
+)
 from invoicing.application.templates.render_invoice_email import render_invoice_email
 from invoicing.application.templates.template_catalog import OWNER, TENANT, TemplateCatalog
 from invoicing.application.templates.template_channel import TemplateChannel
@@ -63,7 +69,9 @@ def test_codelabs_template_definitions_can_be_published_by_the_owner() -> None:
 
 @pytest.mark.arch("§9")
 def test_codelabs_email_renders_amount_and_escapes_customer_name() -> None:
-    fields = replace(invoice_fields(FIXTURE.read_bytes()), customer_name="<Client & Partner>")
+    fields = replace(
+        invoice_fields(FIXTURE.read_bytes(), authorized=True), customer_name="<Client & Partner>"
+    )
 
     email = render_invoice_email(email_template(), fields)
 
@@ -72,6 +80,28 @@ def test_codelabs_email_renders_amount_and_escapes_customer_name() -> None:
     assert ">Total</th>" in email.html and "Total: USD 103.50" in email.text
     assert "USD 103.50" in email.html and "USD 103.50" in email.text
     assert fields.invoice_number in email.subject
+
+
+@pytest.mark.arch("§9 §10.5")
+@pytest.mark.parametrize(
+    ("authorized", "shown", "hidden"),
+    [
+        (False, AUTHORIZATION_PENDING, AUTHORIZATION_CONFIRMED),
+        (True, AUTHORIZATION_CONFIRMED, AUTHORIZATION_PENDING),
+    ],
+    ids=["pending", "confirmed"],
+)
+def test_codelabs_email_states_the_authorization_progress(
+    authorized: bool, shown: AuthorizationNotice, hidden: AuthorizationNotice
+) -> None:
+    content = Mock(return_value=FIXTURE.read_bytes())
+    fields = delivery_notice_fields(content, replace(NOTICE, authorized=authorized))
+
+    email = render_invoice_email(email_template(), fields)
+
+    assert shown.label in email.subject and hidden.label not in email.subject
+    assert shown.message in email.html and shown.message in email.text
+    assert hidden.message not in email.html + email.text
 
 
 @pytest.mark.arch("§10.5")
@@ -104,7 +134,8 @@ def test_credit_note_email_uses_the_published_template() -> None:
     snapshot = TemplateSnapshot(CATALOG_SCOPE, TemplateRevision(1, email_template()))
     journal = Mock(pin_email=Mock(return_value=snapshot))
     fields = replace(
-        invoice_fields(FIXTURE.read_bytes()), document_title="Nota de crédito electrónica"
+        invoice_fields(FIXTURE.read_bytes(), authorized=True),
+        document_title="Nota de crédito electrónica",
     )
     renderer = NoticeEmailTemplate(Mock(), Mock(), journal, Mock(return_value=fields))
 

@@ -248,7 +248,7 @@ def test_guide_delivery_shows_transport_start_without_currency(
     assert sent.recipient == RECIPIENT and "DESTINO SINTETICO" in sent.content.text
     assert "Inicio del traslado: 11/12/2026" in sent.content.text
     assert "11/12/2026" in sent.content.html and "USD" not in sent.content.html + sent.content.text
-    fields = signed_invoice_fields(_signed_xml(rig, guide_id))
+    fields = signed_invoice_fields(_signed_xml(rig, guide_id), authorized=True)
     assert fields.total == "" and fields.issue_date == "10/12/2026"
 
 

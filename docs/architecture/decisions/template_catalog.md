@@ -20,4 +20,6 @@ La publicación archiva cada candidato bajo `templates/` con una clave que inclu
 
 El diario fija la plantilla de correo por solicitud antes de iniciar el intento. El generador privado fija la plantilla del RIDE por emisor, ambiente, documento, revisión fiscal y variante. Antes de fijar un candidato, ambos canales validan la referencia versionada, el ámbito y el hash. El generador valida sin acceso a DynamoDB. Una selección anterior se reutiliza y se verifica por referencia exacta. Un archivo ausente o inválido detiene la entrega. Una selección inválida existente requiere recuperar su evidencia exacta o una decisión operativa por caso. Instalar los lectores compatibles con ambas formas de clave antes de habilitar el nuevo publicador.
 
+Una plantilla con variables nuevas se publica después de instalar el código que las entrega. Antes de volver a un paquete anterior, publicar de nuevo la revisión que ese paquete admite y comprobar que no queden entregas pendientes con la revisión nueva.
+
 La primera operación administrativa de dev usa una URL de Lambda autenticada con IAM. Valida el ARN de la sesión de Operaciones, toma el actor del contexto autenticado y limita las escrituras al emisor sintético de Codelabs en certificación. El permiso de IAM Identity Center se asigna al usuario autorizado y está limitado a invocar esa URL.

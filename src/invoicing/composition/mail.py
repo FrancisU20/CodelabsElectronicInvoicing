@@ -1,6 +1,6 @@
 from collections.abc import Callable
 from contextvars import ContextVar
-from functools import cache
+from functools import cache, partial
 from json import loads
 from os import environ
 
@@ -9,10 +9,10 @@ from botocore.config import Config
 
 from invoicing.adapters.dynamodb.dynamo_state_store import DynamoStateStore
 from invoicing.adapters.email.brevo_email_sender import BrevoEmailSender
+from invoicing.adapters.email.delivery_notice_fields import delivery_notice_fields
 from invoicing.adapters.email.email_event_handler import EmailEventHandler
 from invoicing.adapters.email.kms_recipient_encryption import KmsRecipientEncryption
 from invoicing.adapters.email.ses_email_sender import SesEmailSender
-from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.email.simulated_email_sender import SimulatedEmailSender
 from invoicing.adapters.email.ssm_email_control import SsmEmailControl
 from invoicing.adapters.lambda_invoke.lambda_ride_generator import LambdaRideGenerator
@@ -108,7 +108,7 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
             catalog,
             TemplateArchive(objects),
             journal,
-            lambda progress: signed_invoice_fields(source.signed_content(progress)),
+            partial(delivery_notice_fields, source.signed_content),
         )
         if catalog is not None
         else None

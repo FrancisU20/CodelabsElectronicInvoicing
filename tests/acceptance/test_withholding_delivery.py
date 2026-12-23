@@ -1,11 +1,13 @@
 import json
 from datetime import timedelta
+from functools import partial
 from unittest.mock import patch
 
 import pytest
 from reportlab import rl_config
 from reportlab.lib.rl_accel import escapePDF
 
+from invoicing.adapters.email.delivery_notice_fields import delivery_notice_fields
 from invoicing.adapters.email.signed_invoice_fields import signed_invoice_fields
 from invoicing.adapters.ride.invoice_ride import InvoiceRide
 from invoicing.application.admission.admission_records import document_header_key
@@ -15,6 +17,7 @@ from invoicing.application.delivery.notice_email_template import NoticeEmailTemp
 from invoicing.application.document_effects import INVOICE_OPERATION
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.outbox.outbox_effect_outcome import OutboxEffectOutcome
+from invoicing.application.templates.authorization_notice import AUTHORIZATION_CONFIRMED
 from invoicing.application.templates.render_invoice_email import render_invoice_email
 from invoicing.application.templates.template_archive import TemplateArchive
 from invoicing.application.templates.template_catalog import TemplateCatalog
@@ -137,7 +140,7 @@ def test_withholding_ride_lists_each_support_and_total(signed: bytes) -> None:
 
 @pytest.mark.arch("§9 §10.5")
 def test_withholding_template_uses_profile_title_and_total(signed: bytes) -> None:
-    fields = signed_invoice_fields(signed)
+    fields = signed_invoice_fields(signed, authorized=True)
     rendered = render_invoice_email(email_template(), fields)
     assert fields.total == "22.50" and fields.customer_name == "SUJETO SINTETICO"
     assert TITLE in rendered.subject and TITLE in rendered.html and TITLE in rendered.text
@@ -175,7 +178,7 @@ def _published_email(delivery: GuardRig, source: DeliverySource) -> NoticeEmailT
         catalog,
         archive,
         delivery.journal,
-        lambda progress: signed_invoice_fields(source.signed_content(progress)),
+        partial(delivery_notice_fields, source.signed_content),
     )
 
 
@@ -196,6 +199,7 @@ def test_withholding_is_delivered_by_the_shared_worker(
     sent = delivery.sender.send.call_args.args[0]
     assert sent.recipient == RECIPIENT and TITLE in sent.content.subject
     assert "USD 22.50" in sent.content.text
+    assert AUTHORIZATION_CONFIRMED.label in sent.content.subject
     archived = delivery.journal.restore(DocumentProgress(SCOPE.target, document, 1), "initial-rev1")
     assert archived is not None and archived.family is DocumentFamily.WITHHOLDING
     assert archived.authorized and archived.attachments == sent.attachments

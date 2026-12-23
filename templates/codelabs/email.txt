@@ -1,13 +1,13 @@
 Hola, ${customer_name}:
 
-Te enviamos el comprobante emitido por Codelabs.
+${authorization_label}
+${authorization_message}
 
 Documento N.º ${invoice_number}
 Fecha de emisión: ${issue_date}
 ${total_label}: ${amount_text}
 
 ${document_title} (XML) y representación impresa (PDF/RIDE).
-Conserva ambos archivos para tu respaldo.
 
 Codelabs Ecuador
 https://codelabsecuador.com
