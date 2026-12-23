@@ -58,7 +58,6 @@ from invoicing.application.due_index import (
 from invoicing.application.import_row import ImportRow
 from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.signing.custody_policy import CustodyPolicy
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.states.admission_record_state import AdmissionRecordState
 from invoicing.domain.states.fiscal_status import FiscalStatus
@@ -184,11 +183,7 @@ class AdmissionState:
         )
 
     def _external_marker(self, request: InvoiceRequest) -> tuple[StatePut, ...]:
-        if (
-            request.family is not DocumentFamily.INVOICE
-            or request.correction
-            or request.number.sequential is None
-        ):
+        if request.correction or request.number.sequential is None:
             return ()
         series = request.number.series
         counter = self._store.get_strong(series.counter)

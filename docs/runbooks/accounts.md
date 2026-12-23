@@ -75,7 +75,7 @@ aws ssm get-parameter --name "$control_parameter" --query 'Parameter.{Name:Name,
   --profile "$invoicing_profile" --region "$invoicing_region"
 ```
 
-Antes de cambiar `brevo` a `true` en producción, desplegar sus alarmas de saldo y conciliación (arquitectura §11).
+Antes de cambiar `brevo` a `true` en producción, comprobar que `BackupMailAtRisk` esté desplegada y en `OK` (arquitectura §11) y que el remitente esté verificado en Brevo.
 
 ## Evidencia de cierre
 

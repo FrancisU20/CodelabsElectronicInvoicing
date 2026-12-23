@@ -188,6 +188,28 @@ def test_exhausted_automatic_batch_row_is_terminal() -> None:
     )
 
 
+@pytest.mark.parametrize("mode", list(NumberingMode))
+def test_late_batch_row_is_rejected_without_taking_a_number(mode: NumberingMode) -> None:
+    row = {**json.loads(LAST), "fechaEmision": "09/12/2026"}
+    series = SERIES
+    if mode is NumberingMode.AUTOMATIC:
+        del row["secuencial"]
+        row["ptoEmi"], series = AUTOMATIC_SERIES.point, AUTOMATIC_SERIES
+    batch = ManifestRig(json.dumps(row).encode())
+    batch.clock.advance(timedelta(hours=12))
+    rig = SigningTestRig(generate_identity(), AcceptanceStores(batch.store, batch.objects))
+    rig.series.initializer.execute(series, CUT, mode=mode)
+    identifier = json.loads(post_batch(batch.service(), body=batch.body).body)["id"]
+    intent = OutboxIntent.read(import_intents(batch, identifier)[0], SCOPE.environment)
+    assert intent
+    import_batch(batch, intent, rig)
+    assert any(
+        entry.attributes.get("errorCode") == SeriesErrorCode.DATE_ORDER_VIOLATION
+        for entry in batch.store.snapshot()
+    )
+    assert rig.series.state.get_strong(series.number(1042)) is None
+
+
 @pytest.fixture
 def external() -> SeriesTestRig:
     rig = SeriesTestRig()

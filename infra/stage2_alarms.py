@@ -10,6 +10,8 @@ from infra.alarm_texts import ALARM_TEXTS
 from infra.stage2_queues import QUEUE_NAMES
 from invoicing.application.admission.source_payload import SOURCE_PAYLOAD_UNAVAILABLE
 from invoicing.application.authorization.authorization_schedule import RECONCILE_OVERDUE
+from invoicing.application.delivery.brevo_credit_ledger import CREDIT_PERCENT
+from invoicing.application.delivery.brevo_poll import FAILED, HEALTHY
 from invoicing.application.delivery.mail_reputation import ISSUER_EMAIL_SUSPENDED
 from invoicing.application.reconcile_failure import FAILURE_METRIC
 from invoicing.application.signing.custody_watch import EXPIRING
@@ -19,6 +21,7 @@ from invoicing.domain.states.fiscal_status import FiscalStatus
 
 WINDOW = Duration.minutes(5)
 MAIL_EVENTS = "email-events-ingress"
+BREVO_WORKER = "brevo-reconciler"
 SIGNAL_GROUPS: Mapping[str, tuple[str, ...]] = {
     "InvoiceRejected": (FiscalStatus.RETURNED, FiscalStatus.NOT_AUTHORIZED),
     "InvoiceStuck": (
@@ -35,6 +38,9 @@ SIGNAL_GROUPS: Mapping[str, tuple[str, ...]] = {
     ),
     "SigningUnavailable": (SIGNING_BLOCKED_METRIC, "CertificateNotActive"),
 }
+BACKUP_MAIL = "BackupMailAtRisk"
+BACKUP_WINDOW = Duration.minutes(15)
+MINIMUM_CREDIT_PERCENT = 20
 MAIL_SIGNALS = ("UNCERTAIN", "DEFERRED_QUOTA", ISSUER_EMAIL_SUSPENDED)
 
 
@@ -57,6 +63,7 @@ def create_alarms(
         _api_failures(scope, api_id),
         _mail_control(scope, deployment, scheduled=scheduled),
         *_ses_reputation(scope),
+        *((_backup_mail(scope, deployment),) if BREVO_WORKER in functions else ()),
         *(_custody(scope, deployment) if "custody" in functions else ()),
     )
     action = actions.LambdaAction(notifier, use_unique_permission_id=True)
@@ -102,6 +109,24 @@ def _mail_control(scope: Construct, deployment: str, *, scheduled: bool) -> cw.A
         periods=6,
         missing=cw.TreatMissingData.BREACHING if scheduled else cw.TreatMissingData.NOT_BREACHING,
     )
+
+
+def _backup_mail(scope: Construct, deployment: str) -> cw.Alarm:
+    metrics: dict[str, cw.IMetric] = {
+        name: _metric(deployment, metric, statistic=statistic).with_(period=BACKUP_WINDOW)
+        for name, metric, statistic in (
+            ("credit", CREDIT_PERCENT, "Minimum"),
+            ("failed", FAILED, "Sum"),
+            ("current", HEALTHY, "Sum"),
+        )
+    }
+    risk = cw.MathExpression(
+        expression=f"IF(FILL(credit, 0) < {MINIMUM_CREDIT_PERCENT}, 1, 0)"
+        " + FILL(failed, 0) + IF(FILL(current, 0) < 1, 1, 0)",
+        using_metrics=metrics,
+        period=BACKUP_WINDOW,
+    )
+    return _alarm(scope, BACKUP_MAIL, risk, 1, missing=cw.TreatMissingData.BREACHING)
 
 
 def _custody(scope: Construct, deployment: str) -> tuple[cw.Alarm, ...]:

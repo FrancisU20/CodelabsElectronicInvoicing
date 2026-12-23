@@ -25,12 +25,12 @@
       },
       "codigoPorcentaje": {
         "type": "string",
-        "description": "Código de tarifa del SRI.",
+        "description": "Código de tarifa del SRI. Para el IVA (`codigo` `2`): `0` 0 %, `2` 12 %, `3` 14 %, `4` 15 %, `5` 5 %, `6` no objeto, `7` exento, `8` diferenciado y `10` 13 %.",
         "pattern": "^[0-9]{1,4}$"
       },
       "tarifa": {
         "type": "string",
-        "description": "Porcentaje de la tarifa, con hasta dos decimales y cuatro cifras significativas.",
+        "description": "Porcentaje de la tarifa, con hasta dos decimales y cuatro cifras significativas. En el IVA debe corresponder a `codigoPorcentaje`; `6` y `7` llevan `0`.",
         "pattern": "^[0-9]{1,4}(\\.[0-9]{1,2})?$"
       }
     }
@@ -187,6 +187,13 @@
         "maxLength": 20,
         "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
       },
+      "direccionComprador": {
+        "type": "string",
+        "description": "Dirección del comprador. Aparece en el XML y en el PDF.",
+        "minLength": 1,
+        "maxLength": 300,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u00a0\\u00ad\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u3000\\ufeff]+$"
+      },
       "detalles": {
         "type": "array",
         "description": "Líneas de la factura.",
@@ -217,7 +224,7 @@
       },
       "deliveryEmail": {
         "type": "string",
-        "description": "Correo del comprador para enviarle el comprobante autorizado. Si lo omites, la API no envía correo.",
+        "description": "Correo del comprador. Recibe un aviso al emitir el comprobante, con su autorización pendiente, y otro cuando el SRI lo autoriza. Si la autorización llega antes del primer aviso, recibe solo el segundo. Si lo omites, la API no envía correo.",
         "maxLength": 254,
         "pattern": "^[^\\s@]+@[^\\s@]+$"
       }

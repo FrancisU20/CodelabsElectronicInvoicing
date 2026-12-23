@@ -3,6 +3,7 @@ from collections.abc import Callable
 from invoicing.application.delivery.brevo_credit_ledger import (
     BREVO_CREDITS,
     PROVIDER_LAG,
+    RECONCILED_AT,
     RESERVATION_PARTITION,
     ledger_version,
     reservation_prefix,
@@ -64,7 +65,7 @@ class BrevoReconciliation:
                             assign={
                                 "remaining": max(0, provider_credits - reservations),
                                 "providerCredits": provider_credits,
-                                "reconciledAt": epoch_ms(instant),
+                                RECONCILED_AT: epoch_ms(instant),
                                 "version": (version or 0) + 1,
                             }
                         ),

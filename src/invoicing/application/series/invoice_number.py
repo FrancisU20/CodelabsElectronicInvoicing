@@ -7,7 +7,6 @@ from datetime import date, datetime
 from invoicing.application.admission.admission_scope import AdmissionScope
 from invoicing.application.series.series_identity import SeriesIdentity
 from invoicing.domain.access_key import AccessKey
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.hashing.canonical_json import JsonValue
 
 NORMAL_EMISSION = "1"
@@ -24,7 +23,7 @@ class InvoiceNumber:
     def read(
         cls, scope: AdmissionScope, fields: dict[str, JsonValue], document_type: str
     ) -> InvoiceNumber:
-        missing = "secuencial" not in fields and document_type == DocumentFamily.INVOICE
+        missing = "secuencial" not in fields
         match fields:
             case {
                 "estab": str(establishment),

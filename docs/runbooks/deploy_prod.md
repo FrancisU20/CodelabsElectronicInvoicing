@@ -87,7 +87,7 @@ Registrar el resultado de CloudFormation junto con el registro de aprobación. R
 
 ## Cambiar la modalidad de una serie
 
-Operación administrativa para una serie 01 inicializada y sin uso. Requiere autorización expresa del titular para la cuenta y la serie. No abre la emisión.
+Operación administrativa para una serie de cualquier tipo, inicializada y sin uso. Requiere autorización expresa del titular para la cuenta y la serie. No abre la emisión.
 
 1. Verificar por STS la cuenta y que las funciones usen el paquete aprobado. Confirmar el ingreso cerrado, es decir, la API sin ruta de emisión, el conector sin concesión del emisor y el perfil sin generación fiscal. Confirmar colas y DLQ vacías. Si la API admitía escrituras, cerrar el acceso y esperar al menos el mayor plazo de ejecución de los escritores.
 2. Leer con consistencia fuerte la partición de la serie. Exigir un único registro `COUNTER` con el corte aprobado, siguiente número igual a corte más uno, versión cero, sin congelar, sin turno ni hueco. Exigir ausencia de `NUMBER#`, `GRANT#` y cabeceras con ese `seriesKey`. Exigir cero versiones y marcadores de borrado en `claim/` desde el siguiente número. En un reintento o una reversión también se espera `NUMBERING`. Detener la operación ante cualquier diferencia.

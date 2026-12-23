@@ -20,6 +20,11 @@ PARTY_FIELDS = {
     )
 }
 BUYER_FIELDS = ("tipoIdentificacionComprador", "razonSocialComprador", "identificacionComprador")
+ADDRESS_FIELDS = {
+    DocumentFamily.INVOICE: "direccionComprador",
+    DocumentFamily.PURCHASE_SETTLEMENT: "direccionProveedor",
+}
+ADDRESS_LIMIT = 300
 ZERO = Decimal("0.00")
 
 
@@ -32,6 +37,7 @@ class InvoiceBody:
     payments: tuple[InvoicePayment, ...]
     declared_total: Decimal
     vehicle_plate: str | None
+    address: str | None = None
 
     @classmethod
     def read(
@@ -52,6 +58,7 @@ class InvoiceBody:
                     _payments(payload, family),
                     amount(total),
                     optional_text(payload.get("placa"), 20),
+                    _address(payload, family),
                 )
                 if invoice.declared_total != invoice.total or (
                     family is not DocumentFamily.CREDIT_NOTE
@@ -98,6 +105,11 @@ class InvoiceBody:
     @property
     def paid(self) -> Decimal:
         return currency(sum((payment.total for payment in self.payments), ZERO))
+
+
+def _address(payload: dict[str, JsonValue], family: DocumentFamily) -> str | None:
+    field = ADDRESS_FIELDS.get(family)
+    return None if field is None else optional_text(payload.get(field), ADDRESS_LIMIT)
 
 
 def _payments(payload: dict[str, JsonValue], family: DocumentFamily) -> tuple[InvoicePayment, ...]:
