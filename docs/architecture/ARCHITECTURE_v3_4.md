@@ -459,7 +459,8 @@ En una factura nueva individual o fila de lote se omite `secuencial`. Se rechaza
 - Al liberar se lee con consistencia fuerte el `NUMBER#` del cursor resultante. En un turno ordinario es `seq + 1`; con permiso es el `nextToDispatch` ya vigente. Si existe, la misma transacción crea su intención.
 - **La serie avanza una sola vez**, al registrar el resultado habilitante (`RECIBIDA` o `DEVUELTA`) del **intento vigente**. La condición `inFlightAttemptId = attemptId` impide que el resultado de un intento cerrado mueva la serie.
 - La autorización fiscal posterior sigue en paralelo al liberar el turno. Esta decisión de despacho se toma por serie y por intento. El código 70 indica procesamiento de la clave según la ficha del SRI. La liberación anticipada es una política de Codelabs. Siguen vigentes la consulta, las alertas y la prohibición de reenviar o renumerar ese comprobante por tiempo transcurrido.
-- Con secuencial externo, la admisión individual rechaza con 422 `DATE_ORDER_VIOLATION` una `fechaEmision` menor que `lastDispatchedDate`, sin reservar el número. Si la serie avanza después de admitir, o en las filas de un lote, el despacho aplica `CONFLICT DATE_ORDER_VIOLATION`.
+- La admisión individual rechaza con 422 `DATE_ORDER_VIOLATION` una `fechaEmision` menor que `lastDispatchedDate`, sin reservar el número. En un lote se rechaza solo esa fila. Si la serie avanza después de admitir, el despacho aplica `CONFLICT DATE_ORDER_VIOLATION`. Con numeración automática el número se asigna por orden de despacho: usar una sola fecha por lote.
+- La numeración automática está disponible para los seis tipos de comprobante. Cada serie se convierte por separado.
 
 **Cuando vence `orderHoldMax` (60 s `[MED]`) con el 1042 sin admitir y el 1043 listo:**
 - Si la lectura fuerte de `NUMBER#000001042` encuentra un registro cuyo documento no está en `CONFLICT`, o hay un turno vigente, el 1043 sigue en `ORDER_HOLD`. Si falta el registro, o si su documento terminó en `CONFLICT`, la transacción exige ese mismo estado (ausencia del registro, o el mismo `documentId` con el documento en `CONFLICT`) y la versión vigente de `COUNTER`, abre `openGap = 1042`, mueve el 1043 a `GAP_DECISION_REQUIRED` y publica un evento con `missingSequential` en el feed. Cada hueco recién abierto tiene un evento, incluso si el documento ya estaba en `GAP_DECISION_REQUIRED`.
@@ -755,9 +756,10 @@ El asunto y el cuerpo del correo indican si la autorización está pendiente o c
   10. `SesComplaintCritical`: quejas desde 0,4 %.
   11. `ReconcilerStoppedOrMailPaused`: control de correo distinto de `OPEN` durante 30 min o conciliador sin publicar la muestra en ese plazo. Mientras el correo esté pausado a propósito, esta alarma no distingue una detención del conciliador: comprobar sus ejecuciones a mano.
   12. `CustodyMonitorOverdue`: vigilancia de custodia sin éxito durante 15 min.
+  13. `BackupMailAtRisk`: saldo de Brevo menor de 20 %, consulta de eventos fallida o sin éxito durante 15 min.
 - Una alarma agrupa señales con la misma respuesta. Mientras siga activa no avisa de una segunda señal del grupo. Al atenderla, revisar todas sus métricas.
 - Las limitaciones de Lambda, la presión y el rezago del masivo, el limitador SOAP, los conflictos del feed y el barrido de admisión se consultan como métricas. No envían avisos.
-- Mientras Brevo esté cerrado no tiene alarmas. Antes de abrirlo, definir las de saldo al 50 %, 20 % y 5 %, y la de conciliación vencida.
+- Brevo se vigila aunque esté cerrado, para que el respaldo esté listo al abrirlo.
 - p50/p95/p99 de admisión, despacho, autorización y entrega.
 - EventBridge filtra `Token_POST` de CloudTrail por pool, `client_credentials` y HTTP 200. La métrica cuenta las emisiones exitosas por cliente y el log conserva el identificador durante siete días. No tiene alarma. El conector solicita el token en `/oauth2/token` y lo reutiliza hasta antes de su vencimiento.
 

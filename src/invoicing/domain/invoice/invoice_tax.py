@@ -8,6 +8,7 @@ from invoicing.domain.hashing.canonical_json import JsonValue
 from invoicing.domain.invoice.invoice_amount import amount, currency
 
 VAT = "2"
+RATE_DIGITS = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,7 +25,7 @@ class InvoiceTax:
                 "codigoPorcentaje": str(percentage),
                 "tarifa": str(rate),
             } if code in {VAT, "3", "5"} and re.fullmatch(r"[0-9]{1,4}", percentage):
-                return cls(code, percentage, amount(rate, 4))
+                return cls(code, percentage, amount(rate, RATE_DIGITS))
             case _:
                 raise ValueError("Invalid invoice tax")
 

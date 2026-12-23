@@ -7,7 +7,6 @@ from invoicing.application.admission.admission_records import INITIAL_REVISION, 
 from invoicing.application.document_progress import DocumentProgress
 from invoicing.application.series.numbering_mode import MODE, NumberingMode
 from invoicing.application.series.series_identity import MAX_SEQUENTIAL, SeriesIdentity
-from invoicing.domain.document_family import DocumentFamily
 from invoicing.domain.states.fiscal_status import FiscalStatus
 from invoicing.ports.state.state_condition import StateCondition
 from invoicing.ports.state.state_item import StateItem
@@ -75,8 +74,6 @@ class SeriesDocument:
                 and status in FiscalStatus
             ):
                 series = SeriesIdentity.read(partition)
-                if automatic and series.document_type != DocumentFamily.INVOICE:
-                    return None
                 if series.environment != document.target.environment:
                     return None
                 hold = stored.attributes.get("orderHoldUntil")
