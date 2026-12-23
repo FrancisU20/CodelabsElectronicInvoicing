@@ -121,7 +121,7 @@ def _backup_mail(scope: Construct, deployment: str) -> cw.Alarm:
         )
     }
     risk = cw.MathExpression(
-        expression=f"IF(FILL(credit, 100) < {MINIMUM_CREDIT_PERCENT}, 1, 0)"
+        expression=f"IF(FILL(credit, 0) < {MINIMUM_CREDIT_PERCENT}, 1, 0)"
         " + FILL(failed, 0) + IF(FILL(current, 0) < 1, 1, 0)",
         using_metrics=metrics,
         period=BACKUP_WINDOW,

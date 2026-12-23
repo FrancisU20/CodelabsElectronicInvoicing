@@ -222,6 +222,8 @@ def test_backup_mail_alarm_watches_credit_failures_and_silence(production: Templ
         "failed": ("BrevoReportFailed", "Sum"),
         "current": ("BrevoEventsCurrent", "Sum"),
     }
+    (risk,) = (entry["Expression"] for entry in properties["Metrics"] if "Expression" in entry)
+    assert "FILL(credit, 0) < 20" in risk and "FILL(current, 0) < 1" in risk
     assert properties["TreatMissingData"] == "breaching"
 
 
