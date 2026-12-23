@@ -433,7 +433,7 @@ def test_credit_note_admission_signs_and_delivers_through_shared_workers(
     signed = source.signed_content(progress)
     rig.xml.validate_signed(signed, rig.access_key(document))
     assert b"<numDocModificado>001-001-000001042</numDocModificado>" in signed
-    fields = signed_invoice_fields(signed)
+    fields = signed_invoice_fields(signed, authorized=True)
     assert fields.total == PAYLOAD["total"]
     assert fields.total_label == "Total"
     assert fields.document_title == "Nota de crédito electrónica"

@@ -1,1 +1,1 @@
-${document_title} ${invoice_number} | Codelabs
+${document_title} ${invoice_number} | ${authorization_label}

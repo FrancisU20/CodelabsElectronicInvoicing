@@ -110,6 +110,7 @@ El [ADR 013](decisions/dev_celcer.md#mapa-operativo) determina dónde se ejecuta
 | §1.1, §17 P-06 | Generación fiscal fijada y aislamiento de destinos | `test_certification_bulk_intent_stays_in_certification_after_promotion`, `test_previous_generation_production_work_cannot_sign_dispatch_or_authorize` | T3.4 · simulación local |
 | §1.1, §9, §10.4, §11 | `check_pilot_template` | `test_pilot_preflight_identifies_disabled_release_components`, `test_pilot_preflight_requires_the_mapping_of_the_expected_function` | #259 |
 | §10.3, §10.5 | `NoticeEmailTemplate` | `test_credit_note_email_uses_the_published_template` | #259 |
+| §9, §10.5 | `delivery_notice_fields` | `test_codelabs_email_states_the_authorization_progress` | #259 |
 | §6, §9, §17 P-10 | `M2mHandler`, `DownloadUrls`, `BatchUploads` | `test_signed_url_lifetime_includes_authorization_reads` | #259 |
 | §10.1, §10.4, invariante 12 | `GuardedEmailSender` | `test_missing_ses_sender_requires_an_available_fallback` | #259 |
 | §6, §9, §17 P-10, invariante 10 | `M2mHandler`, `DownloadUrls`, `S3DownloadUrlSigner` | `test_blocking_denies_new_download_despite_warm_api_cache`, `test_download_refuses_when_artifact_lookup_consumes_full_lifetime`, `test_download_bypasses_warm_issuer_permission_cache`, `test_authorized_download_only_uses_the_current_revision`, `test_s3_presigns_the_exact_version_without_response_caching` | T2.9 |
