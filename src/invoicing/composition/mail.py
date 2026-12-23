@@ -108,7 +108,9 @@ def _delivery() -> tuple[Runtime, DeliveryWorker, SqsMessageVisibility]:
             catalog,
             TemplateArchive(objects),
             journal,
-            lambda progress: signed_invoice_fields(source.signed_content(progress)),
+            lambda notice: signed_invoice_fields(
+                source.signed_content(notice.progress), authorized=notice.authorized
+            ),
         )
         if catalog is not None
         else None

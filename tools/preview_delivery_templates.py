@@ -40,8 +40,14 @@ def ride_template() -> RideTemplate:
     return revision.template
 
 
-def invoice_fields(invoice: bytes) -> InvoiceTemplateFields:
-    return signed_invoice_fields(invoice)
+def invoice_fields(invoice: bytes, *, authorized: bool) -> InvoiceTemplateFields:
+    return signed_invoice_fields(invoice, authorized=authorized)
+
+
+def write_email_preview(output: Path, invoice: bytes, *, authorized: bool) -> None:
+    email = render_invoice_email(email_template(), invoice_fields(invoice, authorized=authorized))
+    embedded_logo = "data:image/png;base64," + b64encode((BRAND / "logo.png").read_bytes()).decode()
+    output.write_text(email.html.replace(HOSTED_LOGO, embedded_logo))
 
 
 def main() -> None:
@@ -53,11 +59,9 @@ def main() -> None:
     arguments.output.mkdir(parents=True, exist_ok=True)
     invoice = FIXTURE.read_bytes()
     SriInvoiceXml().validate(invoice)
-    logo = (BRAND / "logo.png").read_bytes()
-    email = render_invoice_email(email_template(), invoice_fields(invoice))
-    embedded_logo = "data:image/png;base64," + b64encode(logo).decode("ascii")
-    (arguments.output / "codelabs-email.html").write_text(
-        email.html.replace(HOSTED_LOGO, embedded_logo)
+    write_email_preview(arguments.output / "codelabs-email-issued.html", invoice, authorized=False)
+    write_email_preview(
+        arguments.output / "codelabs-email-authorized.html", invoice, authorized=True
     )
     preview_style = replace(
         ride_template(), footer="Codelabs Ecuador · Muestra sin validez tributaria"
